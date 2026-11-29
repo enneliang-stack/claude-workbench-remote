@@ -1402,15 +1402,27 @@
     if (info.ref) d.appendChild(el('span', 'ref-tag', '引用对话 · 已按问题筛选'));
     if (info.fileRef) d.appendChild(el('span', 'ref-tag', '引用文件'));
 
-    // 图片放在文字前面，多张时三列小预览
-    const imgs = (m.images || []).filter(img => img && img.data);
+    // 图片放在文字前面，多张时三列小预览；手机页内联只加载缩略图，点开才取原图
+    const imgs = (m.images || []).filter(img => img && (img.data || img.url));
     if (imgs.length) {
       const grid = el('div', 'user-images' + (imgs.length === 1 ? ' one' : ''));
-      const sources = imgs.map(img => `data:${img.media_type || 'image/png'};base64,${img.data}`);
-      sources.forEach((src, idx) => {
+      const inline = imgs.map(img => img.url
+        ? toolImageSrc(img.url)
+        : `data:${img.media_type || 'image/png'};base64,${img.data}`);
+      const full = imgs.map((img, idx) => img.full_url ? toolImageSrc(img.full_url) : inline[idx]);
+      inline.forEach((src, idx) => {
         const i = el('img');
         i.src = src;
-        i.onclick = () => openImageViewer(src, sources, idx);
+        i.loading = 'lazy';
+        i.decoding = 'async';
+        // 缩略图缓存被清理时直接回退原图，避免出现破图
+        let fellBack = false;
+        i.onerror = () => {
+          if (fellBack) return;
+          fellBack = true;
+          i.src = full[idx];
+        };
+        i.onclick = () => openImageViewer(full[idx], full, idx);
         grid.appendChild(i);
       });
       d.appendChild(grid);
@@ -3779,6 +3791,17 @@
     maybeScroll();
   }
 
+  /** 任务结束先用内存里的编辑摘要补出卡片，不等 700ms 后的历史刷新；
+      刷新完成后由历史里的同位置卡片接替。 */
+  function showFinalLiveEdits() {
+    const box = $('#liveTurn');
+    if (!box || !S.live) return;
+    const files = aggregateEdits((S.live.blocks || []).filter(b => b.done || b.result != null));
+    if (!files.length) return;
+    box.querySelectorAll(':scope > .edit-card').forEach(n => n.remove());
+    box.appendChild(editCardNode(files));
+  }
+
   // 只在「最新一段白字阶段总结」末尾显示闪烁光标；后面接着工具/思考时也保留。
   // 新一轮文字出现时先清掉旧的，保证同一时间只有一个光标。
   function syncLiveCursor(box) {
@@ -4142,6 +4165,7 @@
             box.querySelectorAll(':scope > .image-view').forEach(card => S.liveProcessBody.appendChild(card));
           }
         }
+        showFinalLiveEdits();
         if (!ev.taskSnapshot) notifyPageTask(false, null, ev.stopped ? 'stopped' :
           (ev.error || ev.isError ? 'failed' : ev.subtype === 'success' ? 'completed' : undefined));
         stopLivePolling();
