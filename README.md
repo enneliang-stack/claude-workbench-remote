@@ -11,14 +11,15 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 最新 APK（2.4.159 精简 / 2.4.150 完整）
+## 最新 APK（2.4.160 精简 / 2.4.150 完整）
 
 - 完整包（新用户/未装环境）：`ClaudeWorkbench-full.apk`，2.4.150，202,873,948 字节。安装手机端环境后可在 App 内更新至本版。
   SHA-256：`86a6e52c2f2b571a1d1fedd3f20e1a553578c828964ea605c38a8eca84d6695a`
   下载：[2.4.150 完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.150/ClaudeWorkbench-full.apk)
-- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.159，8,817,728 字节。
-  SHA-256：`a11644c28fd66e1a19f34a6c98cb1e47ec3b67236e707c9074b12f2219556572`
-  下载：[2.4.159 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.159/ClaudeWorkbench-slim.apk)
+- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.160，8,817,728 字节。
+  SHA-256：`3e7efd15fcb95bdc8d5e9cacd43c7a778f1fdd6ec2098ba7a82ed3b29fd4111f`
+  下载：[2.4.160 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.160/ClaudeWorkbench-slim.apk)
+- 2.4.160：手机页编辑卡改为任务结束立即显示；连接电脑端时页内图片先显示缩略图，点开才加载原图。手机页资源版本 163，对应 PC 客户端 1.2.88。
 - 2.4.159：手机页运行中不再显示「已编辑文件」卡片，任务结束后随完成消息显示；过程条仍保留本轮改动文件数。手机页资源版本 162，对应 PC 客户端 1.2.87。
 - 2.4.158：打开对话时仅传输编辑摘要，点按「已编辑文件」中的某个文件才加载行级改动，支持目录外的文件和历史记录。
 - 2.4.157：手机本机区分任务成功、失败和停止，隐藏历史已丢失的空会话，保留真正的草稿。优化跨对话引用，修复部分输入法回车选词时提前发送的问题。
