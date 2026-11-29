@@ -675,7 +675,6 @@ details.process[open] > summary::before { content: "▾"; }
 
 .live-turn { display: flex; flex-direction: column; gap: 12px; }
 .live-turn:empty { display: none; }
-.live-turn > .live-edits { order: 1; }
 .load-older {
   align-self: center; border: 0; background: transparent;
   color: var(--muted); font-size: 12px; padding: 8px 12px;

@@ -2308,7 +2308,7 @@
     else toast('下载失败：' + (error || '未知错误'), 'err');
   };
 
-  function editCardNode(files, expanded = false) {
+  function editCardNode(files) {
     const convId = S.convId;
     let add = 0;
     let del = 0;
@@ -2330,7 +2330,7 @@
       const row = el('button', 'edit-row');
       row.type = 'button';
       if (i >= 3) {
-        row.hidden = !expanded;
+        row.hidden = true;
         hiddenRows.push(row);
       }
       const p = el('span', 'edit-path');
@@ -2350,9 +2350,9 @@
     });
 
     if (hiddenRows.length) {
-      const more = el('button', 'edit-more', expanded ? '收起' : `展开全部 ${files.length} 个文件`);
+      const more = el('button', 'edit-more', `展开全部 ${files.length} 个文件`);
       more.type = 'button';
-      let open = expanded;
+      let open = false;
       more.setAttribute('aria-expanded', String(open));
       more.onclick = () => {
         open = !open;
@@ -3726,7 +3726,6 @@
     const box = $('#liveTurn');
     if (!box || !S.live) return;
     const avatarState = liveAvatarAnims(box);
-    const editsExpanded = !!box.querySelector('.live-edits .edit-more[aria-expanded="true"]');
     box.innerHTML = '';
     S.liveEls.clear();
     resetLiveProcess();
@@ -3770,7 +3769,6 @@
       }
     }
 
-    updateLiveEdits(box, editsExpanded);
     const last = blocks[blocks.length - 1];
     if (last && last.type === 'tool_use') {
       setLiveProcessState(last.result != null ? (last.isError ? '失败' : '完成') : '运行中…');
@@ -3882,9 +3880,6 @@
       liveBlock.result = ev.content;
       liveBlock.isError = !!ev.isError;
       liveBlock.done = true;
-      if (liveBlock.editSummary || ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(liveBlock.name)) {
-        updateLiveEdits($('#liveTurn'));
-      }
     }
     if (Array.isArray(ev.images) && ev.images.length) {
       // 连续读图会合并到同一张卡（imageCardKey 可能是更早的工具调用）
@@ -3894,17 +3889,6 @@
       upsertLiveImageCard(cardKey, ev.images);
     }
     setLiveProcessState(ev.isError ? '失败' : '完成');
-  }
-
-  function updateLiveEdits(box, expanded) {
-    if (!box || !S.live) return;
-    const old = box.querySelector('.live-edits');
-    const files = aggregateEdits(S.live.blocks.filter(b => b.done || b.result != null));
-    if (!files.length) { old?.remove(); return; }
-    const card = editCardNode(files, expanded ?? !!old?.querySelector('.edit-more[aria-expanded="true"]'));
-    card.classList.add('live-edits');
-    if (old) old.replaceWith(card);
-    else box.appendChild(card);
   }
 
   // ---------------------------------------------------------------- 运行状态行
