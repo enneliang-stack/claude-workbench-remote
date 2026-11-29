@@ -177,10 +177,19 @@
 
   // ---------------------------------------------------------------- 列表
 
-  async function loadBoot() {
-    S.boot = await api('/api/bootstrap');
-    showStateSaveWarning(S.boot.stateSaveStatus);
-    renderList();
+  let bootRequest = null;
+  function loadBoot(sharePending = false) {
+    if (sharePending && bootRequest) return bootRequest;
+    const request = api('/api/bootstrap').then(data => {
+      if (bootRequest !== request) return;
+      S.boot = data;
+      showStateSaveWarning(data.stateSaveStatus);
+      renderList();
+    }).finally(() => {
+      if (bootRequest === request) bootRequest = null;
+    });
+    bootRequest = request;
+    return request;
   }
 
   function formatBalance(data) {
@@ -640,6 +649,11 @@
       persistDraftNow(S.convId, true);
     }
     const seq = ++S.loadSeq;
+    clearTimeout(olderPumpTimer);
+    olderPumpTimer = 0;
+    olderChainPending = false;
+    olderRetryAt = 0;
+    S.loadingOlder = false;
     stopConvSync();
     if (push) {
       try { history.pushState({ conv: id }, '', '#c=' + encodeURIComponent(id)); } catch { /* ignore */ }
@@ -670,15 +684,14 @@
     updateComposer();
     try {
       const data = await api('/api/conversation?id=' + encodeURIComponent(id) + '&limit=30&light=1' + MOBILE_COMPACT, { timeout: 30000 });
-      if (seq !== S.loadSeq || S.convId !== id) return;
+      if (seq !== S.loadSeq || S.convId !== id || S.conv) return;
       renderConversation(data);
-      try {
-        if (window.AndroidDownloads && AndroidDownloads.phoneChatEntered) {
-          AndroidDownloads.phoneChatEntered(S.convId || '');
-        }
-      } catch { /* 非 App 环境 */ }
     } catch (e) {
-      if (seq !== S.loadSeq || S.convId !== id) return;
+      // 首屏和回前台快照可能交错，先等仍在读取这页的快照再判断打开是否失败。
+      while (seq === S.loadSeq && !S.conv && snapshotRequest?.view === seq) {
+        await snapshotRequest.promise;
+      }
+      if (seq !== S.loadSeq || S.convId !== id || S.conv) return;
       toast('打开失败：' + e.message, 'err');
       closeChat(false);
     }
@@ -745,8 +758,6 @@
     // 任务已经结束：历史里已经有这条用户消息，本地乐观回声不能再画一次
     if (!S.running) S.pendingEcho = null;
     if (S.running) notifyPageTask(true);
-    // 打开/切换对话时才重置；后台同步不能把进行中的“加载更早消息”状态清掉。
-    if (!keepScroll) { S.loadingOlder = false; olderChainPending = false; }
     S.conv.start = Number.isFinite(data.start) ? data.start : 0;
     S.conv.hasMore = !!data.hasMore;
     S.conv.total = Number.isFinite(data.total) ? data.total : (data.messages || []).length;
@@ -762,6 +773,9 @@
     try {
       if (window.AndroidDownloads && AndroidDownloads.phoneChatVisible) {
         AndroidDownloads.phoneChatVisible(data.id || '');
+      }
+      if (!keepScroll && window.AndroidDownloads?.phoneChatEntered) {
+        AndroidDownloads.phoneChatEntered(data.id || '');
       }
     } catch { /* 非 App 环境 */ }
     updateHeader();
@@ -4220,28 +4234,58 @@
     return data;
   }
 
-  let refreshing = false;
-  async function refreshConversation() {
+  let snapshotRequest = null;
+  function refreshConversation(resuming = false) {
     // 正在补更早消息时不要用最新一页覆盖 S.conv，否则 before 游标和滚动锚点会错位。
-    if (!S.convId || refreshing || S.loadingOlder) return;
+    if (!S.convId || S.loadingOlder) return;
+    const view = S.loadSeq;
+    // 回前台会取更多历史，同一页面的普通刷新可以等这次结果。
+    if (snapshotRequest?.view === view && (!resuming || snapshotRequest.resuming))
+      return snapshotRequest.promise;
     const id = S.convId;
-    refreshing = true;
-    try {
-      const loaded = S.conv && Array.isArray(S.conv.messages) ? S.conv.messages.length : 30;
-      const limit = Math.max(30, Math.min(200, loaded + 10));
-      const data = await api('/api/conversation?id=' + encodeURIComponent(id) +
-        '&limit=' + limit + '&light=1' + MOBILE_COMPACT, { timeout: 30000 });
-      if (S.convId !== id || S.loadingOlder) return;
+    const request = { view, resuming };
+    snapshotRequest = request;
+    const wasRunning = S.running;
+    const loaded = S.conv?.messages?.length ?? 30;
+    const limit = Math.min(200, resuming ? Math.max(60, loaded + 40) : Math.max(30, loaded + 10));
+    request.promise = api('/api/conversation?id=' + encodeURIComponent(id) +
+      '&limit=' + limit + '&light=1' + MOBILE_COMPACT, { timeout: resuming ? 15000 : 30000 }).then(data => {
+      if (snapshotRequest !== request || S.loadSeq !== view || id !== S.convId || S.loadingOlder) return;
+      if (resuming && !data.running) {
+        closeStopConfirm();
+        if (wasRunning) notifyPageTask(false);
+      }
       mergeRefreshedConversation(data);
-      renderConversation(data, true);
-    } catch { /* 下次事件再试 */ }
-    finally { refreshing = false; }
+      renderConversation(data, !!S.conv);
+      if (resuming && !document.hidden) S.needsResumeSync = false;
+    }).catch(() => { /* 下次事件再试 */ }).finally(() => {
+      if (snapshotRequest === request) snapshotRequest = null;
+    });
+    return request.promise;
   }
 
   // 电脑端和手机端同时打开同一对话时，SSE 偶尔会静默丢事件。
   // 对话打开期间用很轻的 limit=1 轮询兜底：发现远端开始/结束或历史条数变化就整页对齐。
   let convSyncTimer = null;
-  let convSyncBusy = false;
+  let statePollRequest = null;
+
+  async function readPolledState() {
+    if (statePollRequest) return;
+    const conversation = S.conv;
+    const stream = S.es;
+    const lastEvent = lastSseAt;
+    const request = api('/api/conversation?id=' + encodeURIComponent(S.convId) +
+      '&limit=1&light=1' + MOBILE_COMPACT, { timeout: 8000 });
+    statePollRequest = request;
+    try {
+      const data = await request;
+      if (statePollRequest === request && S.conv === conversation && S.es === stream && lastSseAt === lastEvent) {
+        return data;
+      }
+    } finally {
+      if (statePollRequest === request) statePollRequest = null;
+    }
+  }
 
   function startConvSync() {
     if (convSyncTimer) return;
@@ -4251,22 +4295,19 @@
   function stopConvSync() {
     if (convSyncTimer) clearInterval(convSyncTimer);
     convSyncTimer = null;
-    convSyncBusy = false;
+    statePollRequest = null;
   }
 
   async function pollConversationState() {
-    if (convSyncBusy || !S.convId || !S.conv || document.hidden) return;
+    if (!S.convId || !S.conv || document.hidden) return;
     if (S.loadingOlder || S.sending) return;
     // 运行中已有 1.8 秒的实时快照轮询兜底，这里不再用同样的接口重复请求。
     if (S.running && livePollTimer) return;
     // 本地正在跑且 SSE 有事件时，实时区已经够用，不额外拉历史。
     if (S.running && Date.now() - lastSseAt < 4000) return;
-    const id = S.convId;
-    convSyncBusy = true;
     try {
-      const data = await api('/api/conversation?id=' + encodeURIComponent(id) +
-        '&limit=1&light=1' + MOBILE_COMPACT, { timeout: 8000 });
-      if (!S.convId || S.convId !== id) return;
+      const data = await readPolledState();
+      if (!data) return;
       const remoteRunning = !!data.running;
       const localRunning = !!S.running;
       const localTotal = Number(S.conv && S.conv.total) || 0;
@@ -4277,54 +4318,28 @@
           Date.now() - lastSseAt > 4000);
       if (changed) await refreshConversation();
     } catch { /* 下次再试 */ }
-    finally { convSyncBusy = false; }
   }
 
   // 回到前台/重新聚焦时强制对齐一次服务器状态。
   // 手机 WebView 在后台会暂停页面，run_end 可能整条丢掉；只靠 SSE/轮询恢复会让
   // S.running/S.live 停在旧任务上，之后发的新消息就被当成插话挂到已完成任务底部。
-  let resumeSyncing = false;
-  async function resumeSync(force = false) {
-    if (!S.convId || resumeSyncing || S.loadingOlder || document.hidden) return;
+  function resumeSync(force = false) {
+    if (!S.convId || S.loadingOlder || document.hidden) return;
+    if (snapshotRequest?.view === S.loadSeq && snapshotRequest.resuming) return snapshotRequest.promise;
     if (!force && Date.now() - (S.lastResumeSyncAt || 0) < 1200) return;
-    resumeSyncing = true;
     S.lastResumeSyncAt = Date.now();
-    const id = S.convId;
-    const seq = S.loadSeq;
-    const wasRunning = S.running;
-    try {
-      const loaded = S.conv && Array.isArray(S.conv.messages) ? S.conv.messages.length : 30;
-      // 后台期间可能完成了一整轮任务，多拉一些历史，避免回前台只看到半截。
-      const limit = Math.min(200, Math.max(60, loaded + 40));
-      const data = await api('/api/conversation?id=' + encodeURIComponent(id) +
-        '&limit=' + limit + '&light=1' + MOBILE_COMPACT, { timeout: 15000 });
-      if (S.convId !== id || seq !== S.loadSeq || S.loadingOlder) return;
-      if (!data.running) {
-        S.running = false;
-        S.live = null;
-        S.pendingEcho = null;
-        stopLivePolling();
-        closeStopConfirm();
-        setRunProgress('', '');
-        if (wasRunning) notifyPageTask(false);
-      }
-      mergeRefreshedConversation(data);
-      renderConversation(data, true);
-      S.needsResumeSync = false;
-    } catch { /* 网络没恢复：保留状态，发送时还有 steer→chat 兜底 */ }
-    finally { resumeSyncing = false; }
+    return refreshConversation(true);
   }
 
   // SSE 在手机网络/内置 Tailscale 代理上偶尔会「连接还在、事件不到」，
   // 又不会触发 onerror。运行中额外轮询实时快照，保证阶段总结和状态能更新。
   let livePollTimer = null;
-  let livePolling = false;
   let lastLiveSeq = -1;
   let lastSseAt = 0;
 
   function stopLivePolling() {
     if (livePollTimer) { clearInterval(livePollTimer); livePollTimer = null; }
-    livePolling = false;
+    statePollRequest = null;
     lastLiveSeq = -1;
   }
 
@@ -4335,15 +4350,12 @@
   }
 
   async function pollLiveSnapshot() {
-    if (livePolling || !S.convId || !S.running || document.hidden) return;
+    if (!S.convId || !S.running || document.hidden) return;
     // SSE 还在正常推事件时不重复重建 DOM；超过 4 秒没事件才启用轮询兜底
     if (Date.now() - lastSseAt < 4000) return;
-    livePolling = true;
-    const wantId = S.convId;
     try {
-      const data = await api('/api/conversation?id=' + encodeURIComponent(wantId) +
-        '&limit=1&light=1' + MOBILE_COMPACT, { timeout: 8000 });
-      if (!S.convId || S.convId !== wantId) return;
+      const data = await readPolledState();
+      if (!data) return;
       if (!data.running) {
         if (S.running) {
           S.running = false;
@@ -4397,10 +4409,8 @@
       syncProgressFromLive();
       maybeScroll();
     } catch { /* 下次再试，SSE 正常时不受影响 */ }
-    finally { livePolling = false; }
   }
 
-  let olderLoadSeq = 0;
   let olderRetryAt = 0;
   // 自动补页链还在继续：两页之间的 80ms 里按钮也要保持“正在加载”，否则会来回闪。
   let olderChainPending = false;
@@ -4440,7 +4450,7 @@
         || (!manual && Date.now() < olderRetryAt)) return;
     if (manual) olderBoundaryHit = false;
     S.loadingOlder = true;
-    const seq = ++olderLoadSeq;
+    const view = S.loadSeq;
     const convId = S.convId;
     const startAt = S.conv.start || 0;
     const box = $('#messages');
@@ -4453,8 +4463,8 @@
       const data = await api('/api/conversation?id=' + encodeURIComponent(convId) +
         '&limit=' + OLDER_PAGE_LIMIT + '&before=' + encodeURIComponent(startAt) +
         '&light=1' + MOBILE_COMPACT, { timeout: 30000 });
-      // 加载期间切了对话、重新打开了同一对话，或已有更新的一次加载：丢弃旧结果，避免串页/重复。
-      if (seq !== olderLoadSeq || S.convId !== convId || !S.conv
+      // 重新进入同一对话也会更换页面代次，旧历史页不能拼到新页面上。
+      if (view !== S.loadSeq || !S.conv
           || (S.conv.start || 0) !== startAt) return;
       olderRetryAt = 0;
       const older = data.messages || [];
@@ -4502,14 +4512,14 @@
       }
       if (willPump) scheduleOlderPump(80);
     } catch (e) {
-      if (seq !== olderLoadSeq || S.convId !== convId) return;
+      if (view !== S.loadSeq) return;
       // 网络差时滚动会持续触发补页，失败后短暂退避，避免每帧都发请求。
       olderRetryAt = Date.now() + 2500;
       olderChainPending = false;
       toast('加载更早消息失败：' + e.message, 'err');
       resetOlderButton(box, !!S.conv.hasMore);
     } finally {
-      if (seq === olderLoadSeq) S.loadingOlder = false;
+      if (view === S.loadSeq) S.loadingOlder = false;
     }
   }
 
@@ -6397,46 +6407,66 @@
   // ---------------------------------------------------------------- SSE
 
   let reconnectTimer = null;
+  let awaitingReconnect = false;
 
-  function scheduleReconnect() {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(() => {
-      if (!S.conn) hardReconnect();
-    }, 8000);
+  function syncRestoredView(fresh = false) {
+    if (fresh) {
+      // 连接中断前的响应，或订阅建立前的兜底响应，可能缺少离线期间的事件。
+      bootRequest = null;
+      snapshotRequest = null;
+      statePollRequest = null;
+    }
+    loadBoot(true).catch(() => {});
+    if (document.hidden) return refreshConversation();
+    return resumeSync(true);
   }
 
   /** 网络切换/EventSource 卡死时，手动重建连接；不重载页面 */
   function hardReconnect() {
-    if (S.conn) return;
-    try { if (S.es) S.es.close(); } catch { /* ignore */ }
-    S.es = null;
-    connect();
-    loadBoot().catch(() => {});
-    if (S.convId) refreshConversation();
+    if (!S.conn && !awaitingReconnect) connect(true);
   }
 
-  function connect() {
+  function retryReconnect() {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(hardReconnect, 8000);
+  }
+
+  function connect(reconnecting = false) {
+    clearTimeout(reconnectTimer);
     try { if (S.es) S.es.close(); } catch { /* ignore */ }
     const es = new EventSource('/api/stream?token=' + encodeURIComponent(TOKEN) + MOBILE_COMPACT);
     S.es = es;
+    awaitingReconnect = reconnecting;
+    if (reconnecting) {
+      S.wasDown = true;
+      // 正常先订阅再补历史；握手迟迟未完成时，先用 HTTP 恢复页面。
+      reconnectTimer = setTimeout(() => {
+        awaitingReconnect = false;
+        syncRestoredView(true);
+        retryReconnect();
+      }, 1200);
+    } else retryReconnect();
     es.onopen = () => {
+      if (S.es !== es) return;
       clearTimeout(reconnectTimer);
+      awaitingReconnect = false;
       lastSseAt = Date.now();
       netFailStreak = 0;
       const wasDown = S.wasDown;
       S.wasDown = false;
       setConn(true);
-      if (wasDown) {
-        loadBoot().catch(() => {});
-        if (S.convId) refreshConversation();
-      }
+      if (wasDown) syncRestoredView(true);
     };
     es.onerror = () => {
+      if (S.es !== es) return;
+      if (awaitingReconnect) syncRestoredView(true);
+      awaitingReconnect = false;
       S.wasDown = true;
       setConn(false);
-      scheduleReconnect();
+      retryReconnect();
     };
     es.onmessage = e => {
+      if (S.es !== es) return;
       lastSseAt = Date.now();
       try { handleEvent(JSON.parse(e.data)); } catch { /* 忽略坏事件 */ }
     };
@@ -6682,17 +6712,17 @@
     $('#balanceBtn').onclick = () => { loadBalance(true); };
     $('#reconnectBtn').onclick = () => location.reload();
     $('#reconnectBtn2').onclick = () => location.reload();
-    window.addEventListener('online', () => { if (!S.conn) hardReconnect(); });
-    window.addEventListener('pageshow', () => {
-      if (!S.conn) hardReconnect();
-      if (S.convId) void resumeSync(true);
+    window.addEventListener('online', hardReconnect);
+    window.addEventListener('pageshow', e => {
+      if (!S.conn && (S.wasDown || e.persisted)) hardReconnect();
+      else if (S.conn && S.convId) void resumeSync(true);
     });
     window.addEventListener('pagehide', () => {
       if (S.convId) { saveDraft(S.convId); persistDraftNow(S.convId, true); }
       S.needsResumeSync = true;
     });
     window.addEventListener('focus', () => {
-      if (S.convId && !document.hidden) void resumeSync();
+      if (S.convId && S.conn && !document.hidden) void resumeSync();
     });
     $('#downloadsBtn').onclick = openDownloadsSheet;
     $('#downloadsClose').onclick = closeDownloadsSheet;
@@ -6861,12 +6891,7 @@
         return;
       }
       if (!S.conn) hardReconnect();
-      loadBoot().catch(() => {});
-      if (S.convId) {
-        void resumeSync(true).then(() => {
-          if (S.running) startLivePolling();
-        });
-      }
+      else syncRestoredView();
     });
     startNetWatch();
   }
