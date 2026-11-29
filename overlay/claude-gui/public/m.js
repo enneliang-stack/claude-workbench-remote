@@ -1509,6 +1509,7 @@
     if (!b || b.type !== 'text') return null;
     const d = el('div', 'txt');
     d.innerHTML = formatText(b.text);
+    enhanceConclusionImages(d);
     layoutMarkdownImages(d);
     enhanceCodeBlocks(d);
     return d;
@@ -3082,6 +3083,104 @@
     return `<img class="md-image" src="${localImageSrc(p)}" alt="${safeAlt}" loading="lazy" decoding="async">`;
   }
 
+  // ------------------------------------------------------------ 结论里的本地图片
+
+  // 模型经常在结论里直接写图片路径（尤其是行内代码，如 `D:\a\route.png`），
+  // 这里把这类路径自动补成预览图，直接显示在对应段落下面。
+  const AUTO_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif)$/i;
+
+  /** 结论文字里的一段内容 → 本地图片路径；不是图片返回空串 */
+  function autoImagePath(raw, allowRelative) {
+    let p = String(raw || '').trim();
+    if (!p || p.includes('\n')) return '';
+    p = p.replace(/^[`'"“”‘’<]+/, '').replace(/[`'"“”‘’>]+$/, '').trim();
+    if (!p || /^(?:https?:|data:|blob:)/i.test(p)) return '';
+    if (/^file:\/\//i.test(p)) {
+      p = p.replace(/^file:\/\//i, '');
+      if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+    }
+    p = p.replace(/[。，；：、,;:!?)\]}>】》）]+$/, '').trim();
+    const clean = p.split(/[?#]/)[0];
+    if (!AUTO_IMAGE_EXT.test(clean)) return '';
+    if (/[<>{}|*"]/.test(clean)) return '';
+    if (!/^(?:[A-Za-z]:[\\/]|\\\\)/.test(clean) &&
+      (!allowRelative || !/[\\/]/.test(clean))) return '';
+    return p;
+  }
+
+  function enhanceConclusionImages(root) {
+    if (!root) return;
+    // 大多数结论不含本地图片路径，先做一次廉价判断，避免每条结论都遍历 DOM。
+    // AUTO_IMAGE_EXT 带 $，只能校验单个路径；整段正文要用不锚定的匹配。
+    if (!/\.(?:png|jpe?g|webp|gif)\b/i.test(root.textContent || '')) return;
+    // 已经用 Markdown 语法渲染过的图片不再重复显示
+    const seen = new Set();
+    for (const img of root.querySelectorAll('img.md-image')) {
+      const src = img.getAttribute('src') || '';
+      const q = src.indexOf('?');
+      if (q < 0) continue;
+      try {
+        const p = new URLSearchParams(src.slice(q + 1)).get('path');
+        if (p) seen.add(p.replace(/\//g, '\\').toLowerCase());
+      } catch { /* ignore */ }
+    }
+
+    let added = 0;
+    const lastHolder = new Map();
+    const add = (raw, anchor, allowRelative) => {
+      if (added >= 6) return;
+      const p = autoImagePath(raw, allowRelative);
+      if (!p) return;
+      const key = p.replace(/\//g, '\\').toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+
+      const holder = el('div', 'md-p md-image-auto-p');
+      const img = el('img', 'md-image md-image-auto');
+      img.alt = artifactSplit(p).name || '图片';
+      img.title = p;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.src = localImageUrl(p);
+      // 路径失效时整块移除，不留破图
+      img.onerror = () => holder.remove();
+      holder.appendChild(img);
+
+      const block = anchor && anchor.closest
+        ? anchor.closest('.md-p, .md-list, blockquote, table, .md-h')
+        : null;
+      if (!block) {
+        root.appendChild(holder);
+      } else {
+        // 同一段里有多张图时按原顺序排在段落后面
+        const prev = lastHolder.get(block) || block;
+        prev.parentNode.insertBefore(holder, prev.nextSibling);
+        lastHolder.set(block, holder);
+      }
+      added += 1;
+    };
+
+    // 1) 行内代码整段就是一个图片路径
+    for (const code of root.querySelectorAll('code')) {
+      if (code.closest('pre')) continue;
+      add(code.textContent, code, true);
+    }
+
+    // 2) 正文里裸写的绝对路径
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+      const text = node.nodeValue || '';
+      if (!/[A-Za-z]:[\\/]/.test(text)) continue;
+      const host = node.parentElement;
+      if (!host || host.closest('code, pre, a')) continue;
+      for (const m of text.matchAll(/(?:[A-Za-z]:[\\/]|\\\\)[^\s`'"“”‘’<>|*，。；：、（）【】《》]+/g)) {
+        add(m[0], host, false);
+      }
+    }
+  }
+
   let mdAllowImages = true;
 
   /** 扫描 Markdown 图片，支持路径里的括号 */
@@ -3369,7 +3468,10 @@
       node.innerHTML = blocks.map(b => b.html).join('');
     }
     node._mdKeys = keys;
-    if (!streaming) layoutMarkdownImages(node);
+    if (!streaming) {
+      enhanceConclusionImages(node);
+      layoutMarkdownImages(node);
+    }
     enhanceRendered(node);
   }
 
