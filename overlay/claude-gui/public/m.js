@@ -64,6 +64,17 @@
     downloadSelecting: false,
     downloadSel: new Set(),
     status: { data: null, open: false, loading: false, timer: 0 },
+    subagentEnabled: false,        // 旧服务没有子代理接口时不挂空面板
+    subagents: [],                 // 当前会话的子代理摘要
+    subagentByToolId: new Map(),
+    subagentById: new Map(),
+    subagentByPrompt: new Map(),
+    subagentByDesc: new Map(),
+    subagentUsageByTool: {},
+    subagentClaimed: new Map(),
+    subagentTimer: 0,
+    subagentFetching: false,
+    subagentRefreshQueued: false,
     loadingOlder: false,
     sends: new Map(),       // 每个会话独立等待发送回执，切换页面不会解除锁
     get sending() { return this.sends.has(this.convId); },
@@ -718,6 +729,7 @@
     resetLiveProcess();
     S.running = false;
     stopLivePolling();
+    resetSubagentDataMobile();
     S.pendingPerm = null;
     S.pendingAsk = null;
     S.askSel = null;
@@ -748,8 +760,12 @@
   }
 
   function renderConversation(data, keepScroll = false) {
+    const prevConvId = S.conv && S.conv.id;
     S.conv = data;
     S.convId = data.id;
+    if (!prevConvId || prevConvId !== data.id) resetSubagentDataMobile();
+    S.subagentEnabled = !!(data && data.subagents);
+    ingestSubagentDataMobile(data.subagents || { agents: [], usageByTool: {} });
     S.live = data.live || null;
     S.running = !!data.running;
     S.unread.delete(data.id);
@@ -927,7 +943,7 @@
     if (!b) return a;
     const ua = a.usage || {};
     const ub = b.usage || {};
-    return {
+    const out = {
       duration: (a.duration || 0) + (b.duration || 0),
       costUsd: (a.costUsd || 0) + (b.costUsd || 0),
       usage: {
@@ -940,6 +956,65 @@
       },
       ts: b.ts || a.ts
     };
+    const subagentUsage = sumUsageMobile(a.subagentUsage, b.subagentUsage);
+    if (subagentUsage) out.subagentUsage = subagentUsage;
+    const subUsage = sumUsageMobile(a.subUsage, b.subUsage);
+    if (subUsage) out.subUsage = subUsage;
+    return out;
+  }
+
+  function sumUsageMobile(a, b) {
+    if (!b) return a || null;
+    const out = a ? { ...a } : {
+      input_tokens: 0, output_tokens: 0,
+      cache_creation_input_tokens: 0, cache_read_input_tokens: 0
+    };
+    out.input_tokens = (out.input_tokens || 0) + (b.input_tokens || 0);
+    out.output_tokens = (out.output_tokens || 0) + (b.output_tokens || 0);
+    out.cache_creation_input_tokens = (out.cache_creation_input_tokens || 0) + (b.cache_creation_input_tokens || 0);
+    out.cache_read_input_tokens = (out.cache_read_input_tokens || 0) + (b.cache_read_input_tokens || 0);
+    return out;
+  }
+
+  function usageTokenTotalMobile(u) {
+    if (!u) return 0;
+    return (u.input_tokens || 0) + (u.output_tokens || 0) +
+      (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+  }
+
+  function subagentMaybeLiveMobile(a) {
+    if (!a || a.finished) return false;
+    if (a.live) return true;
+    const t = Number(a.updatedAt) || Number(a.startedAt) || 0;
+    return !!t && Date.now() - t < 10 * 60 * 1000;
+  }
+
+  /** 手机页的 compact 历史会去掉工具 id，只剩 key（tool:<id>） */
+  function toolIdOfMobileBlock(b) {
+    if (!b || b.type !== 'tool_use') return '';
+    if (b.id) return b.id;
+    if (b.data && b.data.id) return b.data.id;
+    if (typeof b.key === 'string' && b.key.startsWith('tool:')) return b.key.slice(5);
+    return '';
+  }
+
+  function subagentUsageForBlocksMobile(blocks) {
+    if (!S.subagentUsageByTool) return null;
+    let usage = null;
+    const seen = new Set();
+    for (const b of blocks || []) {
+      const id = toolIdOfMobileBlock(b);
+      if (!id || seen.has(id)) continue;
+      const u = S.subagentUsageByTool[id];
+      if (u) { seen.add(id); usage = sumUsageMobile(usage, u); }
+    }
+    return usage;
+  }
+
+  function withSubagentUsageMobile(meta, blocks) {
+    const sub = subagentUsageForBlocksMobile(blocks);
+    if (!sub) return meta;
+    return { ...(meta || {}), subUsage: sub };
   }
 
   /** 过程/最终结论的分界：最后一个过程块或最后一次插话之前。 */
@@ -1014,6 +1089,15 @@
         });
       }
       item.conclusions = tail;
+      // 这一轮里 Agent/Task 调用的子代理用量，计入整轮 tokens 和费用
+      const subUsage = subagentUsageForBlocksMobile(item.blocks);
+      if (subUsage) {
+        item.meta = { ...(item.meta || {}), subUsage };
+        if (tail.length) {
+          const last = tail[tail.length - 1];
+          last.meta = { ...(last.meta || {}), subUsage };
+        }
+      }
       delete item.segments;
     }
 
@@ -1058,6 +1142,8 @@
 
   function renderMessages(forceBottom = false, anchor = null) {
     const box = $('#messages');
+    // 历史 DOM 重建后旧卡片已不存在，重新按 toolUseId / prompt 认领子代理
+    S.subagentClaimed = new Map();
     // 重建 DOM 前记住位置：用户正在往回翻时，不要被新过程块强行拽到底部
     const wasNear = isNearBottom();
     const oldTop = box.scrollTop;
@@ -1468,7 +1554,8 @@
         .filter(b => b && b.type === 'text' && String(b.text || '').trim())
         .map(block => ({ block, meta: null }));
     const finalText = conclusions.length
-      ? conclusions[conclusions.length - 1].block.text : '';
+      ? conclusions.map(c => String(c.block.text || '')).filter(t => t.trim()).join('\n')
+      : '';
 
     // 过程条收起时插话显示在它上方；展开后收回原位置，和 PC 一致。
     if (processBlocks.length) {
@@ -1493,15 +1580,22 @@
       const node = blockNode(c.block);
       if (!node) continue;
       wrap.appendChild(node);
-      if (c.meta) wrap.appendChild(turnMetaNode(c.meta));
+      if (c.meta) wrap.appendChild(turnMetaNode(c.meta, m.blocks));
     }
-    const artifacts = extractArtifactPaths(finalText);
-    if (artifacts.length) wrap.appendChild(artifactNode(artifacts));
+    const artifacts = extractArtifactPaths(finalText, (S.conv && S.conv.cwd) || '');
+    if (artifacts.length) {
+      const slot = el('div');
+      wrap.appendChild(slot);
+      verifyArtifactFiles(artifacts).then(files => {
+        if (!files.length) { slot.remove(); return; }
+        if (slot.isConnected) slot.replaceWith(artifactNode(files));
+      });
+    }
     const editBlocks = Array.isArray(m.editBlocks) ? m.editBlocks : blocks;
     const edits = aggregateEdits(editBlocks);
     if (edits.length) wrap.appendChild(editCardNode(edits));
     // 没有分条统计时（例如旧消息没有 meta）才显示整轮合并统计。
-    if (!conclusions.some(c => c.meta) && m.meta) wrap.appendChild(turnMetaNode(m.meta));
+    if (!conclusions.some(c => c.meta) && m.meta) wrap.appendChild(turnMetaNode(m.meta, m.blocks));
     return wrap;
   }
 
@@ -1798,26 +1892,164 @@
     return p;
   }
 
+  /** 绝对目录（basename 不要求扩展名）：只作为裸文件名的目录上下文 */
+  function artifactDirPath(raw) {
+    let p = String(raw || '').trim();
+    if (!p || p.includes('://')) return '';
+    p = p.replace(/[ \t]+$/, '');
+    p = p.replace(/[ \t]*[.,;:!?)\]}>》】”’。，；：、]+$/, '');
+    if (!/^(?:[A-Za-z]:[\\/]|\\\\|\/(?:sdcard|storage\/emulated|workspace|root|tmp|opt)\/)/.test(p)) {
+      return '';
+    }
+    if (/[<>{}*|?]/.test(p)) return '';
+    p = p.replace(/[\\/]+$/, '');
+    if (/^[A-Za-z]:$/.test(p)) p += '\\';
+    return p;
+  }
+
+  /** Markdown 图片里的本地路径；相对路径按会话目录解析 */
+  function markdownImageLocalPath(raw, baseDir) {
+    let p = String(raw || '').trim();
+    if (!p || /^(?:https?:|data:|blob:)/i.test(p)) return '';
+    if (/^file:\/\//i.test(p)) {
+      p = p.replace(/^file:\/\//i, '');
+      if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+    }
+    const abs = artifactPath(p);
+    if (abs) return abs;
+    if (!baseDir) return '';
+    const sep = /^[A-Za-z]:/.test(baseDir) || baseDir.includes('\\') ? '\\' : '/';
+    const joined = /[\\/]$/.test(baseDir) ? baseDir + p : baseDir + sep + p;
+    return artifactPath(joined);
+  }
+
   /** 从最终结论里提取“生成的文件”，电脑/手机路径都支持 */
-  function extractArtifactPaths(text) {
+  function extractArtifactPaths(text, baseDir = '') {
     const src = String(text || '');
     if (!src) return [];
-    const seen = new Set();
-    const out = [];
-    const add = raw => {
+    const entries = new Map();
+    const add = (raw, pos) => {
       const p = artifactPath(raw);
-      if (!p) return;
+      if (!p) return '';
       const key = p.replace(/\//g, '\\').toLowerCase();
-      if (seen.has(key)) return;
-      seen.add(key);
+      const at = Number.isFinite(pos) ? pos : 0;
+      const old = entries.get(key);
+      if (old) {
+        if (at < old.pos) old.pos = at;
+        return p;
+      }
       const parts = artifactSplit(p);
-      out.push({ path: p, name: parts.name, dir: parts.dir });
+      entries.set(key, { path: p, name: parts.name, dir: parts.dir, pos: at });
+      return p;
     };
-    const quoted = /[`"'“”‘’]((?:[A-Za-z]:[\\/]|\\\\|\/(?:sdcard|storage\/emulated|workspace|root|tmp|opt)\/)[^`"'“”‘’\r\n]+)[`"'“”‘’]/g;
-    for (const m of src.matchAll(quoted)) add(m[1]);
-    const bare = /(?:[A-Za-z]:[\\/]|\\\\|\/(?:sdcard|storage\/emulated|workspace|root|tmp|opt)\/)[^\s`"'“”‘’<>|?*，。；：、（）【】《》]+/g;
-    for (const m of src.matchAll(bare)) add(m[0]);
-    return out.slice(0, 6);
+
+    // 目录上下文：每行先找绝对路径（文件或目录），后面的裸文件名/相对路径
+    // 按最近的目录补全。目录只做上下文，不放进「生成的文件」。
+    // 跨行继承只在列表项里启用，正文里的裸文件名不猜目录。
+    const absRe = /(?:[A-Za-z]:[\\/]|\\\\|\/(?:sdcard|storage\/emulated|workspace|root|tmp|opt)\/)[^\s`"'“”‘’<>|?*，。；：、（）【】《》]+/g;
+    const bareRe = /(?:^|[^A-Za-z0-9_\-./\\])([A-Za-z0-9_\-][A-Za-z0-9_\-./\\]*\.[A-Za-z0-9]{1,10})/g;
+    const itemRe = /^\s*(?:[-*+]|\d{1,9}\.)\s+/;
+    const headingRe = /^\s{0,3}#{1,6}\s+/;
+    const hrRe = /^\s*([-*_])\s*\1\s*\1[\s-*_]*$/;
+    const sepFor = dir => /^[A-Za-z]:/.test(dir) || dir.includes('\\') ? '\\' : '/';
+    let currentDir = '';
+    let fence = '';
+    let lineOffset = 0;
+    for (const line of src.split('\n')) {
+      const lineStart = lineOffset;
+      lineOffset += line.length + 1;
+      // 代码块里的 # / --- 不是标题/分隔线，不能拿来重置目录上下文
+      const fm = line.match(/^\s*(`{3,}|~{3,})/);
+      if (fm) {
+        if (!fence) fence = fm[1][0];
+        else if (fm[1][0] === fence) fence = '';
+        continue;
+      }
+      const inFence = !!fence;
+      if (!inFence && (headingRe.test(line) || hrRe.test(line))) currentDir = '';
+      // 裸文件名只继承上一行留下的目录，不看本行后面才出现的路径
+      const inheritedDir = currentDir;
+      // 模型自己用 Markdown 图片语法放进结论的图也要进卡片；
+      // 先按行扫图片语法，后面的裸文件名循环跳过图片语法范围，避免重复。
+      const mdRanges = [];
+      if (!inFence && line.includes('![')) {
+        replaceMarkdownImages(line, (alt, rawPath, whole, at) => {
+          const clean = rawPath.replace(/^<|>$/g, '')
+            .replace(/\s+(?:"[^"]*"|'[^']*')$/, '').trim();
+          const p = markdownImageLocalPath(clean, baseDir);
+          if (p) {
+            add(p, lineStart + at);
+            const parts = artifactSplit(p);
+            if (parts.dir) currentDir = parts.dir;
+          }
+          mdRanges.push({ start: at, end: at + String(whole || '').length });
+          return '';
+        });
+      }
+      const item = !inFence && itemRe.test(line);
+      const itemBody = item
+        ? line.replace(itemRe, '').replace(/^\[[ xX]\]\s+/, '')
+        : '';
+      const absList = [];
+      for (const m of line.matchAll(absRe)) {
+        const raw = m[0];
+        const file = artifactPath(raw);
+        const dir = file ? artifactSplit(file).dir : artifactDirPath(raw);
+        if (dir) {
+          absList.push({ start: m.index, end: m.index + raw.length, dir });
+          if (!inFence) currentDir = dir;
+        }
+        if (file) add(file, lineStart + m.index);
+      }
+      if (!currentDir || inFence) continue;
+      for (const m of line.matchAll(bareRe)) {
+        const name = m[1];
+        const start = m.index + m[0].length - name.length;
+        const end = start + name.length;
+        if (absList.some(a => start < a.end && end > a.start)) continue;
+        if (mdRanges.some(r => start < r.end && end > r.start)) continue;
+        const before = absList.filter(a => a.end <= start).pop();
+        const lineDir = before ? before.dir : '';
+        if (!lineDir && !item) continue;
+        const backticked = line[start - 1] === '`' && line[end] === '`';
+        const startsItem = item && itemBody.replace(/^`/, '').startsWith(name);
+        if (!lineDir && !backticked && !startsItem) continue;
+        const dir = lineDir || inheritedDir;
+        if (!dir) continue;
+        const sep = sepFor(dir);
+        add(/[\\/]$/.test(dir) ? dir + name : dir + sep + name, lineStart + start);
+      }
+    }
+    return [...entries.values()]
+      .sort((a, b) => a.pos - b.pos)
+      .map(({ pos, ...rest }) => rest);
+  }
+
+  const artifactDirCache = new Map();
+  function artifactDirEntries(dir) {
+    const key = String(dir || '').toLowerCase();
+    const hit = artifactDirCache.get(key);
+    if (hit && Date.now() - hit.at < 5000) return hit.promise;
+    const promise = api('/api/fs?path=' + encodeURIComponent(dir) + '&files=1')
+      .then(data => Array.isArray(data && data.entries) ? data.entries : [])
+      .catch(() => []);
+    artifactDirCache.set(key, { at: Date.now(), promise });
+    if (artifactDirCache.size > 32) artifactDirCache.delete(artifactDirCache.keys().next().value);
+    return promise;
+  }
+
+  /** 只保留当前真正存在的路径，避免卡片出现打不开的条目 */
+  async function verifyArtifactFiles(files) {
+    if (!Array.isArray(files) || !files.length) return [];
+    const checked = await Promise.all(files.map(async f => {
+      const dir = f.dir || artifactSplit(f.path).dir;
+      if (!dir) return null;
+      const entries = await artifactDirEntries(dir);
+      const hit = entries.find(e => !e.isDir &&
+        String(e.name || '').toLowerCase() === f.name.toLowerCase());
+      return hit ? { ...f, dir } : null;
+    }));
+    return checked.filter(Boolean);
   }
 
   /** 生成的文件：手机端提供「打开」，直接读取本机原文件 */
@@ -1829,11 +2061,17 @@
     card.appendChild(head);
 
     const list = el('div', 'artifact-list');
-    for (const f of files) {
+    const SHOW = 3;
+    const hiddenRows = [];
+    files.forEach((f, i) => {
       const row = el('div', 'artifact-row');
       row.dataset.source = f.path;
       row.dataset.name = f.name;
       row.dataset.dir = f.dir || f.path;
+      if (i >= SHOW) {
+        row.hidden = true;
+        hiddenRows.push(row);
+      }
       const main = el('div', 'artifact-main');
       main.appendChild(el('div', 'artifact-name', f.name));
       const downloaded = downloadFor(f.path);
@@ -1850,6 +2088,16 @@
       row.appendChild(actions);
       renderArtifactActions(actions, f);
       list.appendChild(row);
+    });
+    if (hiddenRows.length) {
+      const more = el('button', 'edit-more', `再显示 ${hiddenRows.length} 个文件`);
+      more.type = 'button';
+      more.onclick = () => {
+        const show = hiddenRows[0].hidden;
+        for (const row of hiddenRows) row.hidden = !show;
+        more.textContent = show ? '收起' : `再显示 ${hiddenRows.length} 个文件`;
+      };
+      list.appendChild(more);
     }
     card.appendChild(list);
     return card;
@@ -2214,8 +2462,12 @@
       }));
     }
     for (const a of subagents.slice(0, 8)) {
+      const bits = [a.agentType];
+      if (a.toolCount) bits.push(a.toolCount + ' 次工具');
+      if (!a.finished && a.lastToolName) bits.push('最后 ' + a.lastToolName);
+      if (a.usage) bits.push(fmtTok(usageTokenTotalMobile(a.usage)) + ' tokens');
       body.appendChild(statusRowNode(a.description || a.agentType || '子代理', {
-        desc: [a.agentType, a.agentId].filter(Boolean).join(' · '),
+        desc: bits.filter(Boolean).join(' · '),
         badge: a.finished ? '完成' : '运行中'
       }));
     }
@@ -2504,19 +2756,66 @@
     renderTodoBar();
   }
 
-  function turnMetaNode(meta) {
+  // 与 PC 一致：DeepSeek-V4.1-Flash 官方人民币价（元 / 百万 token），区分高峰/空闲
+  const DS_PRICES_M = {
+    offpeak: { hit: 0.02, miss: 1, out: 4 },
+    peak: { hit: 0.04, miss: 2, out: 8 }
+  };
+
+  function isPeakTimeMobile(ts) {
+    const d = ts ? new Date(ts) : new Date();
+    if (isNaN(d.getTime())) return false;
+    const day = d.getUTCDay();
+    if (day === 0 || day === 6) return false;
+    const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+    return (mins >= 60 && mins < 240) || (mins >= 360 && mins < 600);
+  }
+
+  function estimateCnyMobile(usage, ts) {
+    if (!usage) return null;
+    const hit = usage.cache_read_input_tokens || 0;
+    const miss = (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
+    const out = usage.output_tokens || 0;
+    if (!hit && !miss && !out) return null;
+    const peak = isPeakTimeMobile(ts);
+    const p = peak ? DS_PRICES_M.peak : DS_PRICES_M.offpeak;
+    return { cny: (hit * p.hit + miss * p.miss + out * p.out) / 1e6, peak };
+  }
+
+  function turnMetaText(meta) {
     const u = meta.usage || {};
+    // subUsage：按 Agent 卡片关联；subagentUsage：服务端按轮次归属的 Skill/Workflow 子代理
+    const sub = sumUsageMobile(meta.subUsage, meta.subagentUsage);
+    const t = sumUsageMobile(meta.totals || u, sub) || {};
     const parts = [];
     const dur = fmtDuration(meta.duration);
     if (dur) parts.push(`用时 ${dur}`);
-    const inTok = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
-    const outTok = u.output_tokens || 0;
+    const inTok = (t.input_tokens || 0) + (t.cache_creation_input_tokens || 0) + (t.cache_read_input_tokens || 0);
+    const outTok = t.output_tokens || 0;
     if (inTok || outTok) parts.push(`输入 ${fmtTok(inTok)} / 输出 ${fmtTok(outTok)}`);
-    const cny = (u.cache_read_input_tokens || 0) / 1e6 * 0.02 +
-      ((u.input_tokens || 0) + (u.cache_creation_input_tokens || 0)) / 1e6 * 1 +
-      outTok / 1e6 * 4;
-    if (cny > 0.0005) parts.push(`≈¥${cny.toFixed(3)}`);
-    return el('div', 'turn-meta', parts.join(' · '));
+    const est = estimateCnyMobile(t, meta.ts);
+    if (est && est.cny > 0.0005) {
+      parts.push(`≈¥${est.cny < 0.01 ? est.cny.toFixed(3) : est.cny.toFixed(2)}`);
+    }
+    return parts.join(' · ');
+  }
+
+  function turnMetaNode(meta, blocks) {
+    const node = el('div', 'turn-meta');
+    node.dataset.turnMeta = '1';
+    node._turnCtx = { meta, blocks: blocks || null };
+    applyTurnMetaNode(node);
+    return node;
+  }
+
+  function applyTurnMetaNode(node) {
+    const ctx = node && node._turnCtx;
+    if (!ctx) return;
+    node.textContent = turnMetaText(withSubagentUsageMobile(ctx.meta, ctx.blocks));
+  }
+
+  function refreshMobileTurnMetaEls() {
+    for (const node of document.querySelectorAll('[data-turn-meta]')) applyTurnMetaNode(node);
   }
 
   let imgView = { list: [], index: 0, scale: 1, tx: 0, ty: 0 };
@@ -2888,6 +3187,397 @@
     Array.from(avatar.querySelectorAll('.spark-ray')).forEach((el, i) => set(el, state.rays[i]));
   }
 
+  // ---------------------------------------------------------------- 子代理时间线
+
+  const SUBAGENT_TOOL_NAMES_M = new Set(['Agent', 'Task']);
+
+  function isSubagentToolNameM(name) {
+    return SUBAGENT_TOOL_NAMES_M.has(String(name || ''));
+  }
+
+  function promptKeyMobile(prompt) {
+    const s = String(prompt || '');
+    return s.length + '|' + s.slice(0, 200);
+  }
+
+  function ensureSubagentStylesMobile() {
+    if (document.getElementById('subagentStyleMobile')) return;
+    const style = document.createElement('style');
+    style.id = 'subagentStyleMobile';
+    style.textContent = `
+.subagent-panel { margin: 1px 0 3px 24px; border-left: 2px solid var(--line); padding-left: 8px; }
+.subagent-head { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; color: var(--muted); }
+.subagent-title { flex: 0 0 auto; color: var(--accent); font-weight: 600; }
+.subagent-info { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-open { flex: 0 0 auto; border: 1px solid var(--line); background: var(--panel); color: var(--muted); border-radius: 6px; font-size: 10.5px; padding: 2px 7px; }
+.subagent-body { margin-top: 6px; max-height: 42vh; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.sa-step { border-left: 2px solid var(--line); padding-left: 7px; font-size: 12px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.sa-step.sa-thinking { color: var(--muted); }
+.sa-step.sa-tool { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+.sa-tool-row { display: flex; gap: 6px; align-items: baseline; }
+.sa-tool-name { color: var(--accent); flex: 0 0 auto; }
+.sa-tool-arg { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.sa-tool-state { flex: 0 0 auto; color: var(--faint); font-size: 10.5px; }
+.sa-tool-state.err { color: var(--red); }
+.sa-note { color: var(--muted); font-size: 11.5px; }
+.sa-sub { margin-top: 3px; }
+.sa-sub button { border: 1px solid var(--line); background: var(--panel); color: var(--muted); border-radius: 6px; font-size: 10.5px; padding: 1px 7px; }
+details.sa-fold { margin-top: 3px; }
+details.sa-fold > summary { color: var(--muted); font-size: 11px; }
+details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,.35); border: 1px solid var(--line); border-radius: 7px; font: 11px/1.5 ui-monospace, Consolas, monospace; color: var(--text); white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; }
+.sa-empty { color: var(--faint); font-size: 11.5px; padding: 2px 0; }
+.subagent-back { align-self: flex-start; border: 0; background: transparent; color: var(--accent); font-size: 11px; padding: 0; }`;
+    document.head.appendChild(style);
+  }
+
+  function ingestSubagentDataMobile(data) {
+    const agents = Array.isArray(data && data.agents)
+      ? data.agents.filter(a => a && a.agentId)
+      : [];
+    S.subagents = agents;
+    S.subagentUsageByTool = (data && data.usageByTool) || {};
+    S.subagentByToolId = new Map();
+    S.subagentById = new Map();
+    S.subagentByPrompt = new Map();
+    S.subagentByDesc = new Map();
+    for (const a of agents) {
+      S.subagentById.set(a.agentId, a);
+      if (a.toolUseId) S.subagentByToolId.set(a.toolUseId, a);
+      if (a.promptLength) {
+        const key = a.promptLength + '|' + String(a.promptHead || '').slice(0, 200);
+        if (!S.subagentByPrompt.has(key)) S.subagentByPrompt.set(key, []);
+        S.subagentByPrompt.get(key).push(a);
+      }
+      if (a.description) {
+        if (!S.subagentByDesc.has(a.description)) S.subagentByDesc.set(a.description, []);
+        S.subagentByDesc.get(a.description).push(a);
+      }
+    }
+    updateAllSubagentPanelsMobile();
+    refreshMobileTurnMetaEls();
+    if (S.running || agents.some(subagentMaybeLiveMobile)) scheduleSubagentPollMobile();
+  }
+
+  function resetSubagentDataMobile() {
+    if (S.subagentTimer) {
+      clearTimeout(S.subagentTimer);
+      S.subagentTimer = 0;
+    }
+    S.subagents = [];
+    S.subagentByToolId = new Map();
+    S.subagentById = new Map();
+    S.subagentByPrompt = new Map();
+    S.subagentByDesc = new Map();
+    S.subagentUsageByTool = {};
+    S.subagentClaimed = new Map();
+    S.subagentEnabled = false;
+    S.subagentFetching = false;
+    S.subagentRefreshQueued = false;
+  }
+
+  function claimAgentMobile(a, b) {
+    if (!a || !b) return a;
+    b.subagentAgentId = a.agentId;
+    S.subagentClaimed.set(a.agentId, b.key || ('tool:' + (b.id || '')));
+    return a;
+  }
+
+  function pickUnclaimedMobile(list, b) {
+    if (!Array.isArray(list) || !list.length) return null;
+    const key = b.key || ('tool:' + (b.id || ''));
+    for (const a of list) {
+      const owner = S.subagentClaimed.get(a.agentId);
+      if (!owner || owner === key) return a;
+    }
+    return null;
+  }
+
+  function resolveAgentForBlockMobile(b) {
+    if (!b || b.type !== 'tool_use') return null;
+    const id = toolIdOfMobileBlock(b);
+    const byTool = id && S.subagentByToolId.get(id);
+    if (byTool) {
+      const key = b.key || ('tool:' + (b.id || ''));
+      if (b.subagentAgentId && b.subagentAgentId !== byTool.agentId &&
+          S.subagentClaimed.get(b.subagentAgentId) === key) {
+        S.subagentClaimed.delete(b.subagentAgentId);
+      }
+      return claimAgentMobile(byTool, b);
+    }
+    if (b.subagentAgentId) {
+      const stored = S.subagentById.get(b.subagentAgentId);
+      if (stored) return stored;
+    }
+    const input = b.input || (b.data && b.data.input) || {};
+    let a = typeof input.description === 'string' && input.description
+      ? pickUnclaimedMobile(S.subagentByDesc.get(input.description), b) : null;
+    if (!a && typeof input.prompt === 'string' && input.prompt) {
+      a = pickUnclaimedMobile(S.subagentByPrompt.get(promptKeyMobile(input.prompt)), b);
+    }
+    return a ? claimAgentMobile(a, b) : null;
+  }
+
+  function subagentPanelInfoMobile(agent) {
+    const bits = [];
+    if (!agent) {
+      bits.push('等待子代理启动…');
+    } else {
+      bits.push(agent.finished ? '已完成' : '运行中');
+      if (agent.agentType) bits.push(agent.agentType);
+      if (agent.toolCount) bits.push(agent.toolCount + ' 次工具');
+      if (!agent.finished && agent.lastToolName) bits.push('最后 ' + agent.lastToolName);
+      if (agent.usage) bits.push(fmtTok(usageTokenTotalMobile(agent.usage)) + ' tokens');
+    }
+    return bits.join(' · ');
+  }
+
+  function appendSubagentPanel(parent, b) {
+    if (!S.subagentEnabled) return;
+    if (!parent || !b || b.type !== 'tool_use') return;
+    const name = b.name || (b.data && b.data.name) || '';
+    // 只挂给 Agent/Task 工具行；其他工具（Bash 也有 description）不参与 prompt 匹配
+    if (!isSubagentToolNameM(name) && !b.subagentAgentId) return;
+    if (isSubagentToolNameM(name)) resolveAgentForBlockMobile(b);
+    if (b._mobilePanel && b._mobilePanel.isConnected) {
+      updateSubagentPanelMobile(b._mobilePanel);
+      return;
+    }
+    ensureSubagentStylesMobile();
+    const panel = el('div', 'subagent-panel');
+    const head = el('div', 'subagent-head');
+    const title = el('span', 'subagent-title', '子代理');
+    const info = el('span', 'subagent-info');
+    const btn = el('button', 'subagent-open', '时间线');
+    btn.type = 'button';
+    head.append(title, info, btn);
+    const body = el('div', 'subagent-body');
+    body.hidden = true;
+    panel.append(head, body);
+    panel._toolBlock = b;
+    panel._info = info;
+    panel._btn = btn;
+    panel._body = body;
+    b._mobilePanel = panel;
+    btn.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleSubagentTimelineMobile(panel);
+    });
+    parent.appendChild(panel);
+    updateSubagentPanelMobile(panel);
+  }
+
+  function updateSubagentPanelMobile(panel) {
+    if (!panel || !panel._toolBlock) return;
+    const b = panel._toolBlock;
+    const agent = resolveAgentForBlockMobile(b);
+    panel._info.textContent = subagentPanelInfoMobile(agent);
+    panel._btn.textContent = panel._open ? '收起' : '时间线';
+    panel._body.hidden = !panel._open;
+    if (panel._open && !panel._viewId && agent) {
+      panel._viewId = agent.agentId;
+      loadSubagentTimelineMobile(panel, agent.agentId);
+    }
+  }
+
+  function updateAllSubagentPanelsMobile() {
+    for (const panel of document.querySelectorAll('.subagent-panel')) {
+      if (panel._toolBlock) updateSubagentPanelMobile(panel);
+    }
+  }
+
+  function toggleSubagentTimelineMobile(panel) {
+    if (!panel) return;
+    panel._open = !panel._open;
+    panel._body.hidden = !panel._open;
+    panel._btn.textContent = panel._open ? '收起' : '时间线';
+    if (!panel._open) return;
+    if (!panel._viewId) {
+      const agent = resolveAgentForBlockMobile(panel._toolBlock);
+      if (agent) panel._viewId = agent.agentId;
+    }
+    if (panel._viewId) loadSubagentTimelineMobile(panel, panel._viewId);
+    else panel._body.textContent = '子代理还没有开始写入记录…';
+  }
+
+  async function loadSubagentTimelineMobile(panel, agentId) {
+    if (!panel || !agentId || !S.convId) return;
+    panel._viewId = agentId;
+    const seq = (panel._timelineSeq || 0) + 1;
+    panel._timelineSeq = seq;
+    panel._timelineLoading = true;
+    panel._timelineAt = Date.now();
+    try {
+      const data = await api('/api/subagent-timeline?conv=' + encodeURIComponent(S.convId) +
+        '&agent=' + encodeURIComponent(agentId));
+      if (seq !== panel._timelineSeq) return;
+      panel._timeline = data;
+      renderSubagentTimelineMobile(panel);
+    } catch (e) {
+      if (seq !== panel._timelineSeq || !panel._open) return;
+      panel._body.textContent = '读取子代理记录失败：' + e.message;
+    } finally {
+      if (seq === panel._timelineSeq) panel._timelineLoading = false;
+    }
+  }
+
+  function appendSubagentFoldMobile(parent, label, text) {
+    const det = el('details', 'sa-fold');
+    det.appendChild(el('summary', '', label));
+    const pre = el('pre', '', text);
+    det.appendChild(pre);
+    parent.appendChild(det);
+  }
+
+  function subagentStepNodeMobile(step, panel) {
+    const d = el('div');
+    if (step.type === 'text') {
+      d.className = 'sa-step sa-text';
+      const text = String(step.text || '');
+      const chars = Number(step.chars) || text.length;
+      if (chars > 800) appendSubagentFoldMobile(d, '输出 · ' + chars + ' 字', text);
+      else d.textContent = text;
+      return d;
+    }
+    if (step.type === 'thinking') {
+      d.className = 'sa-step sa-thinking';
+      const text = String(step.text || '');
+      appendSubagentFoldMobile(d, '思考 · ' + (Number(step.chars) || text.length) + ' 字', text);
+      return d;
+    }
+    if (step.type === 'note') {
+      d.className = 'sa-note';
+      d.textContent = '追加消息：' + String(step.text || '');
+      return d;
+    }
+    d.className = 'sa-step sa-tool';
+    const row = el('div', 'sa-tool-row');
+    row.appendChild(el('span', 'sa-tool-name', step.name || '工具'));
+    row.appendChild(el('span', 'sa-tool-arg', toolDetail(step.name, step.input)));
+    const state = el('span', 'sa-tool-state' + (step.isError ? ' err' : ''),
+      step.isError ? '失败' : (step.result != null ? '完成' : ''));
+    row.appendChild(state);
+    d.appendChild(row);
+    const child = step.id && S.subagentByToolId.get(step.id);
+    if (child) {
+      const wrap = el('div', 'sa-sub');
+      const btn = el('button', '', '子代理时间线：' +
+        (child.description || child.agentType || child.agentId.slice(0, 8)));
+      btn.type = 'button';
+      btn.onclick = e => {
+        e.preventDefault();
+        e.stopPropagation();
+        const cur = panel._timeline && panel._timeline.agent;
+        panel._back = panel._back || [];
+        panel._back.push({
+          id: panel._viewId,
+          title: (cur && (cur.description || cur.agentType)) || '上一级'
+        });
+        panel._timeline = null;
+        loadSubagentTimelineMobile(panel, child.agentId);
+        panel._open = true;
+        panel._body.hidden = false;
+        panel._btn.textContent = '收起';
+      };
+      wrap.appendChild(btn);
+      d.appendChild(wrap);
+    }
+    if (step.result != null) {
+      appendSubagentFoldMobile(d, '结果 · ' + String(step.result).length + ' 字', String(step.result));
+    }
+    return d;
+  }
+
+  function renderSubagentTimelineMobile(panel) {
+    if (!panel || !panel._open) return;
+    const body = panel._body;
+    if (!panel._timeline) {
+      body.textContent = '读取中…';
+      return;
+    }
+    const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 48;
+    body.innerHTML = '';
+    if (panel._back && panel._back.length) {
+      const prev = panel._back[panel._back.length - 1];
+      const back = el('button', 'subagent-back', '← 返回 ' + (prev.title || '上一级'));
+      back.type = 'button';
+      back.onclick = e => {
+        e.preventDefault();
+        e.stopPropagation();
+        panel._back.pop();
+        panel._timeline = null;
+        loadSubagentTimelineMobile(panel, prev.id);
+      };
+      body.appendChild(back);
+    }
+    const data = panel._timeline;
+    const agent = data.agent || S.subagentById.get(data.agentId);
+    const title = agent && (agent.description || agent.agentType);
+    if (title) body.appendChild(el('div', 'sa-note', title));
+    if (data.prompt) appendSubagentFoldMobile(body, '任务说明 · ' + String(data.prompt).length + ' 字', String(data.prompt));
+    if (data.dropped) body.appendChild(el('div', 'sa-empty', '已省略更早的 ' + data.dropped + ' 步'));
+    const steps = Array.isArray(data.steps) ? data.steps : [];
+    if (!steps.length) body.appendChild(el('div', 'sa-empty', '还没有可显示的步骤（子代理可能刚开始运行）'));
+    for (const step of steps) body.appendChild(subagentStepNodeMobile(step, panel));
+    if (nearBottom) body.scrollTop = body.scrollHeight;
+  }
+
+  async function refreshOpenSubagentTimelinesMobile() {
+    const jobs = [];
+    const now = Date.now();
+    for (const panel of document.querySelectorAll('.subagent-panel')) {
+      if (!panel._open || !panel._viewId) continue;
+      const a = S.subagentById.get(panel._viewId);
+      const loadedFinished = !!(panel._timeline && panel._timeline.agent && panel._timeline.agent.finished);
+      if (a && a.finished && loadedFinished) continue;
+      if (panel._timelineLoading) continue;
+      if (now - (panel._timelineAt || 0) < 1500) continue;
+      jobs.push(loadSubagentTimelineMobile(panel, panel._viewId));
+    }
+    if (jobs.length) await Promise.allSettled(jobs);
+  }
+
+  async function refreshSubagentsMobile(force) {
+    if (!S.convId) return;
+    if (S.subagentFetching) {
+      if (force) S.subagentRefreshQueued = true;
+      return;
+    }
+    S.subagentFetching = true;
+    const id = S.convId;
+    try {
+      const data = await api('/api/subagents?conv=' + encodeURIComponent(id));
+      if (S.convId !== id) return;
+      S.subagentEnabled = true;
+      ingestSubagentDataMobile(data);
+    } catch {
+      /* 旧服务没有接口时跳过 */
+    } finally {
+      S.subagentFetching = false;
+      if (S.subagentRefreshQueued) {
+        S.subagentRefreshQueued = false;
+        scheduleSubagentPollMobile(200);
+      }
+    }
+  }
+
+  async function subagentPollTickMobile() {
+    S.subagentTimer = 0;
+    if (!S.convId) return;
+    if (!S.running && !(S.subagents || []).some(subagentMaybeLiveMobile)) return;
+    await refreshSubagentsMobile(false);
+    await refreshOpenSubagentTimelinesMobile();
+    if (S.convId && (S.running || (S.subagents || []).some(subagentMaybeLiveMobile))) {
+      scheduleSubagentPollMobile(2400);
+    }
+  }
+
+  function scheduleSubagentPollMobile(delay) {
+    if (S.subagentTimer) return;
+    const wait = Number.isFinite(delay) ? Math.max(80, delay) : 2400;
+    S.subagentTimer = setTimeout(subagentPollTickMobile, wait);
+  }
+
   /** 历史消息里的「过程」：思考、工具、中间结论和插话按原顺序折叠，默认合上 */
   function processNode(blocks, steers = []) {
     const d = el('details', 'process');
@@ -2921,6 +3611,7 @@
           ? thinkingRow(b)
           : (b.type === 'tool_use' ? toolNode(b) : null);
         if (node) body.appendChild(node);
+        if (b.type === 'tool_use') appendSubagentPanel(body, b);
         if (b.type === 'tool_use' && Array.isArray(b.images) && b.images.length) {
           body.appendChild(imageCardNode(b.images));
         }
@@ -3111,9 +3802,9 @@
   function enhanceConclusionImages(root) {
     if (!root) return;
     // 大多数结论不含本地图片路径，先做一次廉价判断，避免每条结论都遍历 DOM。
-    // AUTO_IMAGE_EXT 带 $，只能校验单个路径；整段正文要用不锚定的匹配。
-    if (!/\.(?:png|jpe?g|webp|gif)\b/i.test(root.textContent || '')) return;
-    // 已经用 Markdown 语法渲染过的图片不再重复显示
+    // 不能带 $ 或词尾 \b：路径后面直接接下一块文字时也会漏判。
+    if (!/\.(?:png|jpe?g|webp|gif)/i.test(root.textContent || '')) return;
+    // 已经用 Markdown 语法渲染过的图片不再重复显示，也不占自动预览的 6 张上限
     const seen = new Set();
     for (const img of root.querySelectorAll('img.md-image')) {
       const src = img.getAttribute('src') || '';
@@ -3125,31 +3816,310 @@
       } catch { /* ignore */ }
     }
 
-    let added = 0;
+    const AUTO_IMAGE_MAX = 6;
+    const DISPLAY_RE = /预览|截图|渲染|效果图/;
+    const SENT_END = /[。！？；\n]/;
     const lastHolder = new Map();
-    const add = (raw, anchor, allowRelative) => {
-      if (added >= 6) return;
-      const p = autoImagePath(raw, allowRelative);
+    const absInText = /(?:[A-Za-z]:[\\/]|\\\\|\/(?:sdcard|storage\/emulated|workspace|root|tmp|opt)\/)[^\s`'"“”‘’<>|*，。；：、（）【】《》]+/g;
+    const isBareImage = s => !/[\\/]/.test(s) && AUTO_IMAGE_EXT.test(s);
+    const blockOf = node => {
+      const el = node && node.nodeType === 3 ? node.parentElement : node;
+      return el && el.closest ? el.closest('.md-p, .md-list, blockquote, table, .md-h') : null;
+    };
+    const isBlock = parent => parent && (
+      parent.tagName === 'BLOCKQUOTE' || parent.tagName === 'TABLE' ||
+      parent.classList.contains('md-p') || parent.classList.contains('md-list') ||
+      parent.classList.contains('md-h')
+    );
+    const isHeadingEl = el => el.tagName === 'HR' || /^H[1-6]$/.test(el.tagName) ||
+      !!(el.classList && el.classList.contains('md-h'));
+    const listItemText = anchor => {
+      const el = anchor && anchor.nodeType === 1 ? anchor : (anchor && anchor.parentElement);
+      const li = el && el.closest ? el.closest('li, .md-li') : null;
+      return li ? (li.textContent || '') : '';
+    };
+    const itemStartsWith = (text, name) =>
+      !!text && text.replace(/^[\s•·\-–—`]+/, '').startsWith(name);
+    const joinPath = (dir, name) => {
+      const sep = /^[A-Za-z]:/.test(dir) || dir.includes('\\') ? '\\' : '/';
+      return /[\\/]$/.test(dir) ? dir + name : dir + sep + name;
+    };
+    const imageRank = p => {
+      const ext = (String(p).split(/[?#]/)[0].match(/\.([A-Za-z0-9]+)$/) || [])[1];
+      const rank = { gif: 0, png: 1, jpg: 2, jpeg: 3, webp: 4 };
+      return rank[String(ext || '').toLowerCase()] ?? 9;
+    };
+
+    // 段落文本：<br> 和 md-li 等块级子节点算换行，用来切句子和定位目录
+    const blockTextCache = new WeakMap();
+    const textMap = block => {
+      if (!block) return { text: '', starts: new WeakMap() };
+      const hit = blockTextCache.get(block);
+      if (hit) return hit;
+      let text = '';
+      const starts = new WeakMap();
+      const blockish = node => {
+        if (!node || node.nodeType !== 1 || node === block) return false;
+        if (/^(?:P|LI|DIV|TR|TD|TH|H[1-6])$/.test(node.tagName)) return true;
+        const cls = node.classList;
+        return !!(cls && (cls.contains('md-li') || cls.contains('md-p') || cls.contains('md-h')));
+      };
+      const walk = node => {
+        if (node.nodeType === 3) {
+          starts.set(node, text.length);
+          text += node.nodeValue || '';
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        if (node.tagName === 'BR') { text += '\n'; return; }
+        if (node.tagName === 'IMG') return;
+        const brk = blockish(node);
+        if (brk) text += '\n';
+        starts.set(node, text.length);
+        for (const child of node.childNodes) walk(child);
+        if (brk) text += '\n';
+      };
+      for (const child of block.childNodes) walk(child);
+      const val = { text, starts };
+      blockTextCache.set(block, val);
+      return val;
+    };
+    const sentenceSegments = text => {
+      const s = String(text || '');
+      const out = [];
+      let start = 0;
+      for (let i = 0; i < s.length; i++) {
+        if (SENT_END.test(s[i])) {
+          out.push({ start, text: s.slice(start, i + 1) });
+          start = i + 1;
+        }
+      }
+      if (start < s.length) out.push({ start, text: s.slice(start) });
+      return out;
+    };
+    const dirInText = text => {
+      let last = '';
+      for (const m of String(text || '').matchAll(absInText)) {
+        const file = artifactPath(m[0]);
+        const dir = file ? artifactSplit(file).dir : artifactDirPath(m[0]);
+        if (dir) last = dir;
+      }
+      return last;
+    };
+    const dirInTextBackwards = text => {
+      const segs = sentenceSegments(text);
+      for (let i = segs.length - 1; i >= 0; i--) {
+        const dir = dirInText(segs[i].text);
+        if (dir) return dir;
+      }
+      return '';
+    };
+    const contextDir = (block, at) => {
+      if (!block) return '';
+      const map = textMap(block);
+      const prefix = map.text.slice(0, Math.max(0, Math.min(at || 0, map.text.length)));
+      let dir = dirInTextBackwards(prefix);
+      if (dir) return dir;
+      let node = block;
+      while (node && node !== root) {
+        let prev = node.previousElementSibling;
+        while (prev) {
+          dir = dirInTextBackwards(textMap(prev).text);
+          if (dir) return dir;
+          if (isHeadingEl(prev)) return '';
+          prev = prev.previousElementSibling;
+        }
+        node = node.parentElement;
+      }
+      return '';
+    };
+
+    const cleanBlock = parent => {
+      if (!isBlock(parent)) return;
+      if (parent.textContent.trim() || parent.querySelector('img')) return;
+      parent.remove();
+    };
+    const trimAround = (node, leading) => {
+      if (!node || node.nodeType !== 3) return;
+      node.nodeValue = leading
+        ? node.nodeValue.replace(/^[、,，;；\s]+/, '')
+        : node.nodeValue.replace(/[、,，;；\s]+$/, '');
+      if (!node.nodeValue) node.remove();
+    };
+    const removeCode = el => {
+      const parent = el.parentElement;
+      trimAround(el.previousSibling, false);
+      trimAround(el.nextSibling, true);
+      el.remove();
+      cleanBlock(parent);
+    };
+    const removeText = (node, value) => {
+      const raw = node.nodeValue || '';
+      const idx = raw.indexOf(value);
+      if (idx < 0) return;
+      const parent = node.parentElement;
+      const before = raw.slice(0, idx).replace(/[、,，;；\s]+$/, '');
+      const after = raw.slice(idx + value.length).replace(/^[、,，;；\s]+/, '');
+      node.nodeValue = before + after;
+      if (!node.nodeValue) node.remove();
+      cleanBlock(parent);
+    };
+    const hideSources = sources => {
+      for (const s of sources) {
+        if (s.hide === false) continue;
+        if (s.type === 'code' && s.el.isConnected) removeCode(s.el);
+        else if (s.type === 'text' && s.node.isConnected) removeText(s.node, s.text);
+      }
+    };
+
+    // 只有“预览图/截图：路径”这种短标签行才隐藏路径文字；
+    // 保存/备份/输出等位置语义，或者一句话里还有其他说明，保留路径。
+    const bareNameRe = /[A-Za-z0-9_\-][A-Za-z0-9_\-./\\]*\.[A-Za-z0-9]{1,10}/g;
+    const lineText = anchor => {
+      const block = blockOf(anchor);
+      if (!block) return '';
+      const brs = [...block.querySelectorAll('br')];
+      let prev = null;
+      let next = null;
+      for (const br of brs) {
+        const pos = br.compareDocumentPosition(anchor);
+        if (pos & Node.DOCUMENT_POSITION_FOLLOWING) prev = br;
+        else if (pos & Node.DOCUMENT_POSITION_PRECEDING) { next = br; break; }
+      }
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(block);
+        if (prev) range.setStartAfter(prev); else range.setStart(block, 0);
+        if (next) range.setEndBefore(next); else range.setEnd(block, block.childNodes.length);
+        return range.toString();
+      } catch { return block.textContent || ''; }
+    };
+    const shouldHide = anchor => {
+      const line = lineText(anchor);
+      if (!line) return false;
+      const rest = line.replace(absInText, '').replace(bareNameRe, '').replace(/[`\s、,，;；]+/g, '');
+      return /^[^。！？；\n]{0,24}[：:]$/.test(rest) &&
+        !/(?:保存|备份|输出|写入|导出|存到|生成|位置|路径|文件|产物|附件|目录)/.test(rest);
+    };
+
+    const blockIds = new WeakMap();
+    let nextBlockId = 0;
+    const blockId = block => {
+      if (!block) return 'root';
+      let id = blockIds.get(block);
+      if (!id) { id = ++nextBlockId; blockIds.set(block, id); }
+      return id;
+    };
+    const sentenceAt = (text, at) => {
+      const s = String(text || '');
+      const pos = Math.max(0, Math.min(at || 0, s.length));
+      let start = pos;
+      while (start > 0 && !SENT_END.test(s[start - 1])) start--;
+      let end = pos;
+      while (end < s.length && !SENT_END.test(s[end])) end++;
+      if (end < s.length) end++;
+      return { start, text: s.slice(start, end) };
+    };
+    const candidates = new Map();
+    let order = 0;
+    const addCandidate = (p, anchor, source, block, at) => {
       if (!p) return;
       const key = p.replace(/\//g, '\\').toLowerCase();
       if (seen.has(key)) return;
-      seen.add(key);
+      const sentence = sentenceAt(textMap(block).text, at);
+      // 展示语义看整个条目/行，不只看当前这一句
+      const display = DISPLAY_RE.test(listItemText(anchor) || lineText(anchor) || sentence.text);
+      const old = candidates.get(key);
+      if (old) {
+        old.sources.push(source);
+        old.display = old.display || display;
+        return;
+      }
+      candidates.set(key, {
+        path: p,
+        anchor,
+        block,
+        sources: [source],
+        display,
+        ext: imageRank(p),
+        order: order++,
+        group: blockId(block) + ':' + sentence.start
+      });
+    };
 
+    // 一次按文档顺序收集：行内代码和正文共用候选池，再统一按规则挑 6 张
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.nodeType === 1) {
+        if (node.tagName !== 'CODE' || node.closest('pre, a')) continue;
+        const raw = String(node.textContent || '').trim();
+        if (!raw) continue;
+        const block = blockOf(node) || root;
+        const at = textMap(block).starts.get(node) || 0;
+        let p = autoImagePath(raw, true);
+        if (!p) {
+          if (!isBareImage(raw)) continue;
+          const dir = contextDir(block, at);
+          if (!dir) continue;
+          p = autoImagePath(joinPath(dir, raw), true);
+          if (!p) continue;
+        }
+        addCandidate(p, node, { type: 'code', el: node, hide: shouldHide(node) }, block, at);
+        continue;
+      }
+      if (node.nodeType !== 3) continue;
+      const host = node.parentElement;
+      if (!host || host.closest('code, pre, a')) continue;
+      const text = node.nodeValue || '';
+      if (!text || !/\.(?:png|jpe?g|webp|gif)/i.test(text)) continue;
+      const block = blockOf(node) || root;
+      const map = textMap(block);
+      const base = map.starts.get(node) || 0;
+      const abs = [];
+      for (const m of text.matchAll(absInText)) {
+        abs.push({ start: m.index, end: m.index + m[0].length });
+        const p = autoImagePath(m[0], true);
+        if (p) addCandidate(p, host, { type: 'text', node, text: m[0], hide: shouldHide(node) }, block, base + m.index);
+      }
+      for (const m of text.matchAll(bareNameRe)) {
+        const name = m[0];
+        const start = m.index;
+        const end = start + name.length;
+        if (!AUTO_IMAGE_EXT.test(name.split(/[?#]/)[0])) continue;
+        if (abs.some(a => start < a.end && end > a.start)) continue;
+        if (!isBareImage(name)) continue;
+        if (!itemStartsWith(listItemText(host), name)) continue;
+        const at = base + start;
+        const dir = contextDir(block, at);
+        if (!dir) continue;
+        const p = autoImagePath(joinPath(dir, name), true);
+        if (p) addCandidate(p, host, { type: 'text', node, text: name, hide: shouldHide(node) }, block, at);
+      }
+    }
+
+    const show = c => {
+      const p = c.path;
+      const key = p.replace(/\//g, '\\').toLowerCase();
+      if (seen.has(key)) return;
       const holder = el('div', 'md-p md-image-auto-p');
       const img = el('img', 'md-image md-image-auto');
       img.alt = artifactSplit(p).name || '图片';
       img.title = p;
       img.loading = 'lazy';
       img.decoding = 'async';
-      img.src = localImageUrl(p);
-      // 路径失效时整块移除，不留破图
-      img.onerror = () => holder.remove();
+      img.addEventListener('load', () => hideSources(c.sources), { once: true });
+      img.onerror = () => {
+        const grid = img.parentElement;
+        img.remove();
+        holder.remove();
+        if (grid && grid.classList.contains('md-image-grid') && !grid.querySelector('img')) grid.remove();
+      };
       holder.appendChild(img);
+      img.src = localImageUrl(p);
 
-      const block = anchor && anchor.closest
-        ? anchor.closest('.md-p, .md-list, blockquote, table, .md-h')
-        : null;
-      if (!block) {
+      const block = c.block;
+      if (!block || block === root) {
         root.appendChild(holder);
       } else {
         // 同一段里有多张图时按原顺序排在段落后面
@@ -3157,28 +4127,29 @@
         prev.parentNode.insertBefore(holder, prev.nextSibling);
         lastHolder.set(block, holder);
       }
-      added += 1;
     };
 
-    // 1) 行内代码整段就是一个图片路径
-    for (const code of root.querySelectorAll('code')) {
-      if (code.closest('pre')) continue;
-      add(code.textContent, code, true);
+    const groups = new Map();
+    const cmpKey = (a, b) => (a[0] - b[0]) || (a[1] - b[1]) || (a[2] - b[2]);
+    for (const c of candidates.values()) {
+      let g = groups.get(c.group);
+      if (!g) { g = { items: [], best: null }; groups.set(c.group, g); }
+      g.items.push(c);
+      const key = [c.display ? 0 : 1, c.ext, c.order];
+      if (!g.best || cmpKey(key, g.best) < 0) g.best = key;
     }
-
-    // 2) 正文里裸写的绝对路径
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const nodes = [];
-    while (walker.nextNode()) nodes.push(walker.currentNode);
-    for (const node of nodes) {
-      const text = node.nodeValue || '';
-      if (!/[A-Za-z]:[\\/]/.test(text)) continue;
-      const host = node.parentElement;
-      if (!host || host.closest('code, pre, a')) continue;
-      for (const m of text.matchAll(/(?:[A-Za-z]:[\\/]|\\\\)[^\s`'"“”‘’<>|*，。；：、（）【】《》]+/g)) {
-        add(m[0], host, false);
-      }
+    const ordered = [...groups.values()].sort((a, b) => cmpKey(a.best, b.best));
+    const selected = [];
+    let used = 0;
+    for (const g of ordered) {
+      if (used >= AUTO_IMAGE_MAX) break;
+      // 同一句话的图要么都显示，要么都不显示，不能卡在 6 张中间拆开一句
+      if (g.items.length > AUTO_IMAGE_MAX - used) continue;
+      g.items.sort((a, b) => a.order - b.order);
+      for (const c of g.items) { selected.push(c); used += 1; }
     }
+    selected.sort((a, b) => a.order - b.order);
+    for (const c of selected) show(c);
   }
 
   let mdAllowImages = true;
@@ -3218,7 +4189,7 @@
         continue;
       }
       out += s.slice(i, start);
-      out += cb(alt, s.slice(mid + 2, j), s.slice(start, j + 1));
+      out += cb(alt, s.slice(mid + 2, j), s.slice(start, j + 1), start);
       i = j + 1;
     }
     return out;
@@ -3479,23 +4450,10 @@
     return markdownBlocks(text, false, opts).map(b => b.html).join('');
   }
 
-  /** 多张结论图：连续纯图片段落合成两列/三列，最多显示 6 张 */
+  /** 多张结论图：连续纯图片段落合成两列/三列；模型自己写的图片不占自动预览上限 */
   function layoutMarkdownImages(root) {
     if (!root) return;
-    let images = [...root.querySelectorAll('img.md-image')];
-    if (!images.length) return;
-
-    let hidden = 0;
-    if (images.length > 6) {
-      const extra = images.slice(6);
-      hidden = extra.length;
-      const parents = new Set(extra.map(img => img.parentElement).filter(Boolean));
-      for (const img of extra) img.remove();
-      images = images.slice(0, 6);
-      for (const p of parents) {
-        if (p.classList.contains('md-p') && !p.textContent.trim() && !p.querySelector('img.md-image')) p.remove();
-      }
-    }
+    if (!root.querySelector('img.md-image')) return;
 
     const isImageOnly = node =>
       node && node.classList && node.classList.contains('md-p') &&
@@ -3513,13 +4471,6 @@
       for (const img of imgs) grid.appendChild(img);
       root.insertBefore(grid, group[0]);
       for (const p of group) p.remove();
-    }
-
-    if (hidden > 0) {
-      const note = document.createElement('div');
-      note.className = 'md-image-more';
-      note.textContent = `还有 ${hidden} 张图片未展示`;
-      root.appendChild(note);
     }
   }
 
@@ -3563,7 +4514,7 @@
 
   const TOOL_KINDS = {
     Bash: 'command', Read: 'read', Edit: 'edit', Write: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit',
-    Grep: 'search', Glob: 'search', WebSearch: 'web', WebFetch: 'web', Task: 'agent',
+    Grep: 'search', Glob: 'search', WebSearch: 'web', WebFetch: 'web', Task: 'agent', Agent: 'agent',
     TodoWrite: 'todo', ExitPlanMode: 'plan', AskUserQuestion: 'ask'
   };
   const TOOL_VERBS = {
@@ -3870,6 +4821,7 @@
       if (b.type === 'tool_use') {
         ensureLiveProcess(box);
         S.liveProcessBody.appendChild(built.node);
+        appendSubagentPanel(S.liveProcessBody, b);
         bumpLiveProcess(b);
       } else {
         box.appendChild(built.node);
@@ -3973,6 +4925,7 @@
     if (b.type === 'tool_use') {
       ensureLiveProcess(box);
       S.liveProcessBody.appendChild(built.node);
+      appendSubagentPanel(S.liveProcessBody, b);
       bumpLiveProcess(b);
     } else {
       box.appendChild(built.node);
@@ -4131,6 +5084,7 @@
         updateComposer();
         setRunProgress('正在思考…', 'thinking');
         startLivePolling();
+        scheduleSubagentPollMobile(200);
         scheduleBootRefresh();
         break;
       }
@@ -4177,6 +5131,7 @@
         onBlockSet(ev);
         const ref = S.liveEls.get(ev.key);
         if (ref && ref.tool) setRunProgress(progressForTool(ref.tool._block), 'tool');
+        if (ev.block && isSubagentToolNameM(ev.block.name)) scheduleSubagentPollMobile(300);
         break;
       }
 
@@ -4285,9 +5240,15 @@
         if (ev.stopped) toast('已停止');
         else if (ev.error) toast(ev.error, 'err');
         setTimeout(() => { if (S.convId) refreshConversation(); }, 700);
+        refreshSubagentsMobile(true);
+        scheduleSubagentPollMobile(200);
         scheduleBootRefresh();
         break;
       }
+
+      case 'subagent_dirty':
+        scheduleSubagentPollMobile(250);
+        break;
 
       case 'error':
         setRunProgress('', '');

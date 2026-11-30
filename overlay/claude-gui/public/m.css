@@ -269,7 +269,6 @@ button { -webkit-tap-highlight-color: transparent; }
   max-width: calc(33.333% - 6px);
   max-height: 90px;
 }
-.md-image-more { color: var(--faint); font-size: 12px; padding: 2px 0; }
 .md-image-auto-p { margin: 0; }
 .image-view {
   margin: 8px 0;
