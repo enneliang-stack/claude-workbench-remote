@@ -1,12 +1,12 @@
 {
-  "versionCode": 205,
-  "versionName": "2.4.164",
+  "versionCode": 207,
+  "versionName": "2.4.166",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.150/ClaudeWorkbench-full.apk",
   "sha256": "86a6e52c2f2b571a1d1fedd3f20e1a553578c828964ea605c38a8eca84d6695a",
   "fullVersionCode": 191,
   "fullVersionName": "2.4.150",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.164/ClaudeWorkbench-slim.apk",
-  "slimSha256": "411b8c30caa6bf087e8ce6260f0033308815c4e8f12d9a185b9ee6a7f0e69056",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.166/ClaudeWorkbench-slim.apk",
+  "slimSha256": "8fa1f1571c395d3a4eff873a1508ae905dc986a0667fca408b0855878d2c1e3c",
   "important": false,
-  "notes": "2.4.164 更新（精简包）\n\n- 手机页同步客户端 1.2.96：对话列表文件夹栏吸顶；搜索框和下载按钮对齐、下载按钮换成下载图标；聊天页标题下显示当前对话所在文件夹。\n- 手机页工作台状态入口移到对话页右上角，新增子智能体详情弹层（思考/工具分组、运行状态、嵌套返回）；推理档位收进「对话设置」，顶部模式角标改为电脑/手机图标。\n- 通知栏去掉右侧大图标。\n- 连接电脑端需客户端 1.2.96；手机本机页资源版本 168。已装好手机端环境可在 App 的「设置与日志 → 检查更新」安装精简包。"
+  "notes": "2.4.166 更新（精简包）\n\n- 电脑端/手机端卡片标题后分别加上电脑/手机图标。\n- 内置 Tailscale：控制面 IPv4 探活与 30 分钟缓存、失败重试前等待网络就绪；同 Wi-Fi/局域网优先直连，不再误走内置 Tailscale。\n- 内置 Tailscale 静态代理缓存按完整 URL 区分，手机页升级后立即取到新 m.css/m.js。\n- 手机页同步客户端 1.2.97：新建/下载按钮、搜索框、文件夹计数、文本选择条等界面调整。\n- 连接电脑端需客户端 1.2.97；手机本机页资源版本 170。已装好手机端环境可在 App 的「设置与日志 → 检查更新」安装精简包。"
 }
