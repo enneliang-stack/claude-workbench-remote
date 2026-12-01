@@ -364,16 +364,7 @@ def build_public():
 <script>
 (function () {
   function addHome() {
-    var h = document.querySelector('.hd-left h1');
-    if (h && !document.getElementById('phoneModeBadge')) {
-      var badge = document.createElement('span');
-      badge.id = 'phoneModeBadge';
-      badge.textContent = '手机端';
-      badge.style.cssText = 'margin-left:7px;padding:1px 6px;border-radius:6px;'
-        + 'background:rgba(240,163,94,.15);color:#f0a35e;font-size:10px;font-weight:400;'
-        + 'vertical-align:middle;';
-      h.appendChild(badge);
-    }
+    // 模式角标由 m.js 的 ensureModeBadge 统一生成（电脑/手机图标），这里不再插文字角标
     var empty = document.querySelector('#folderList .empty');
     if (empty && empty.textContent.indexOf('输入路径') >= 0) {
       empty.textContent = '点下方「浏览手机文件夹」选择文件夹';
@@ -394,7 +385,7 @@ def build_public():
         html = f.read_text(encoding="utf-8")
         if "workbench-phone" not in html:
             html = html.replace("<head>", '<head>\n<meta name="workbench-phone" content="1">', 1)
-        if "phoneModeBadge" not in html:
+        if "phone-folder-picker.js" not in html:
             html = html.replace("</body>", inject + "</body>", 1)
         # 手机端不需要「电脑文件浏览器」入口；上传文件本身就是引用手机上的文件。
         html = re.sub(

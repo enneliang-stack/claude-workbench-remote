@@ -82,6 +82,14 @@
     liveProcessBody: null,
     liveProcessMeta: null,
     liveProcessState: null,
+    liveGroupKind: '',
+    liveGroupEl: null,
+    liveGroupBody: null,
+    liveSubagentStartEl: null,
+    liveSubagentDoneEl: null,
+    agentSheetOpen: false,
+    agentSheetTimer: 0,
+    agentView: null,
     conn: false,
     wasDown: false,
     es: null
@@ -315,6 +323,8 @@
     if (!sheetStack.length) return false;
     const top = sheetStack.pop();
     if (top.id === 'imgViewer') closeImageViewer();
+    else if (top.id === 'agentSheet') closeAgentSheet();
+    else if (top.id === 'statusSheet') closeStatusSheet();
     else top.hidden = true;
     return true;
   }
@@ -385,8 +395,12 @@
         saveFolderCollapsed();
         renderList();
       };
-      sec.appendChild(head);
+      const headWrap = el('div', 'folder-head-sticky');
+      headWrap.appendChild(head);
+      sec.appendChild(headWrap);
 
+      const body = el('div', 'folder-body');
+      sec.appendChild(body);
       if (!collapsed) {
         for (const c of convs) {
           const row = el('button', 'conv-row' + (c.running ? ' running' : ''));
@@ -434,7 +448,7 @@
             }
             openConv(c.id);
           };
-          sec.appendChild(row);
+          body.appendChild(row);
         }
       }
       box.appendChild(sec);
@@ -836,30 +850,44 @@
     const parts = [];
     const ctx = contextTokensOf(S.conv);
     if (ctx > 0) {
-      const pct = ctx / 1000000;
+      const pct = Math.max(0, Math.min(1, ctx / 1000000));
       const cls = pct >= 0.8 ? 'ctx-bad' : pct >= 0.5 ? 'ctx-warn' : 'ctx-ok';
-      parts.push(`<span class="${cls}" title="上下文 ${fmtTok(ctx)} tokens">上下文 ${Math.round(pct * 100)}%</span>`);
+      const dash = Math.round(pct * 100);
+      parts.push(`<span class="ctx-ring ${cls}" title="上下文 ${fmtTok(ctx)} tokens（${dash}%）">` +
+        `<svg viewBox="0 0 18 18" aria-hidden="true">` +
+        `<circle class="ctx-track" cx="9" cy="9" r="6.4"/>` +
+        `<circle class="ctx-fill" cx="9" cy="9" r="6.4" pathLength="100" ` +
+        `stroke-dasharray="${dash} 100" transform="rotate(-90 9 9)"/>` +
+        `</svg><span class="ctx-pct">${dash}%</span></span>`);
     }
-    if (S.running) parts.push('<span class="run">● 运行中</span>');
+    const cwd = String((S.conv && S.conv.cwd) || '').trim();
+    const folderName = cwd ? cwd.split(/[\\/]/).filter(Boolean).pop() : '';
+    if (folderName) {
+      parts.push('<span class="folder" title="' + escapeHtml(cwd) + '">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>' +
+        '<span class="name">' + escapeHtml(folderName) + '</span></span>');
+    }
     if (S.pendingAsk) parts.push('<span class="wait">等待回答</span>');
     else if (S.pendingPerm) parts.push('<span class="wait">等待确认</span>');
-    $('#chatMeta').innerHTML = parts.join(' · ');
+    $('#chatMeta').innerHTML = parts.join('<span class="meta-sep">·</span>');
     updateQuickEffort();
   }
 
+  /** 推理档位现在放在对话设置里，选择后立即生效 */
   function updateQuickEffort() {
-    const sel = $('#quickEffort');
-    const btn = $('#quickEffortBtn');
+    const sel = $('#setEffort');
+    const btn = $('#setEffortBtn');
     if (!sel || !btn) return;
     const levels = effortLevels();
-    if (!sel.dataset.filled) {
+    const values = [...sel.options].map(o => o.value);
+    if (!sel.dataset.filled || values.join(',') !== levels.join(',')) {
       fillSelect(sel, levels.map(e => ({ value: e, label: EFFORT_LABELS[e] || e })));
       sel.dataset.filled = '1';
     }
     const cur = currentEffortValue();
     sel.value = cur;
     btn.textContent = EFFORT_LABELS[cur] || cur;
-    btn.title = '推理档位：' + (EFFORT_LABELS[cur] || cur);
+    btn.title = '推理档位：' + (EFFORT_LABELS[cur] || cur) + '（选择后立即生效）';
   }
 
   // 同一会话的多次保存按点击顺序提交，其他会话仍可独立保存。
@@ -989,6 +1017,199 @@
     return !!t && Date.now() - t < 10 * 60 * 1000;
   }
 
+  const AGENT_AVATAR_KEYS_M = ['avatar-c0', 'avatar-c1', 'avatar-c2', 'avatar-c3', 'avatar-c4', 'avatar-c5'];
+  const AGENT_STAR_ICON_M = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.2 6.3L20.5 12l-6.3 2.2L12 20.5l-2.2-6.3L3.5 12l6.3-2.2z"/></svg>';
+
+  function agentAvatarKeyMobile(a) {
+    const key = String((a && (a.agentId || a.description || a.agentType)) || 'agent');
+    let h = 0;
+    for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+    return AGENT_AVATAR_KEYS_M[h % AGENT_AVATAR_KEYS_M.length];
+  }
+
+  function makeAgentAvatarMobile(a, size) {
+    const node = el('span', 'agent-avatar ' + agentAvatarKeyMobile(a) +
+      (size ? ' ' + size : '') + (a && !a.finished ? ' running' : ''));
+    node.innerHTML = AGENT_STAR_ICON_M;
+    return node;
+  }
+
+  function subagentDisplayNameMobile(a) {
+    const desc = String(a && a.description || '').trim();
+    if (desc) return desc;
+    const head = String(a && a.promptHead || '').trim()
+      .replace(/^[#>*`\s-]+/, '');
+    const line = head.split(/\r?\n/)[0].trim();
+    if (line) return line.length > 42 ? line.slice(0, 42) + '…' : line;
+    return (a && a.agentType) || '子代理';
+  }
+
+  function subagentStatusLineMobile(a) {
+    const bits = [a.finished ? '已完成' : '处理中'];
+    if (a.toolCount) bits.push(a.toolCount + ' 次工具');
+    if (!a.finished && a.lastToolName) bits.push('最后 ' + a.lastToolName);
+    if (a.usage) bits.push(fmtTok(usageTokenTotalMobile(a.usage)) + ' tokens');
+    return bits.join(' · ');
+  }
+
+  /** 当前会话的子代理：优先用实时轮询数据，状态接口兜底 */
+  function statusSubagentGroupsMobile(data) {
+    const fromStatus = data && data.agents && Array.isArray(data.agents.subagents)
+      ? data.agents.subagents : [];
+    const all = (S.subagentEnabled && Array.isArray(S.subagents) && S.subagents.length)
+      ? S.subagents : fromStatus;
+    return {
+      all,
+      running: all.filter(a => a && !a.finished)
+        .sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0)),
+      done: all.filter(a => a && a.finished)
+        .sort((a, b) => (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0))
+    };
+  }
+
+  /** 某个时间窗里开始的子代理：Agent 工具块 + startedAt 落在窗口里的代理 */
+  function subagentStartIdsForTurnMobile(blocks, startTs, endTs) {
+    const ids = new Set();
+    const start = Number(startTs) || 0;
+    const end = Number(endTs) || 0;
+    if (!start) return ids;
+    for (const b of blocks || []) {
+      if (!b) continue;
+      const name = b.name || (b.data && b.data.name) || '';
+      if (!isSubagentToolNameM(name)) continue;
+      const id = toolIdOfMobileBlock(b);
+      if (!id) continue;
+      const a = S.subagentByToolId && S.subagentByToolId.get(String(id));
+      if (!a || !a.agentId) continue;
+      const t = Number(a.startedAt) || 0;
+      if (!t || (t >= start && (!end || t <= end))) ids.add(a.agentId);
+    }
+    for (const a of S.subagents || []) {
+      if (!a || !a.agentId) continue;
+      const t = Number(a.startedAt) || 0;
+      if (t && t >= start && (!end || t <= end)) ids.add(a.agentId);
+    }
+    return ids;
+  }
+
+  /** 某个时间窗里完成的子代理 */
+  function subagentDoneIdsForTurnMobile(startTs, endTs) {
+    const ids = new Set();
+    const start = Number(startTs) || 0;
+    const end = Number(endTs) || 0;
+    if (!start) return ids;
+    for (const a of S.subagents || []) {
+      if (!a || !a.agentId || !a.finished) continue;
+      const t = Number(a.updatedAt) || 0;
+      if (t && t >= start && (!end || t <= end)) ids.add(a.agentId);
+    }
+    return ids;
+  }
+
+  function subagentSummaryAgentsMobile(ids) {
+    const agents = [];
+    for (const id of ids || []) {
+      const a = S.subagentById && S.subagentById.get(String(id));
+      if (a) agents.push(a);
+    }
+    return agents;
+  }
+
+  function minSubagentTimeMobile(ids, key) {
+    let min = 0;
+    for (const a of subagentSummaryAgentsMobile(ids)) {
+      const t = Number(a[key]) || 0;
+      if (t && (!min || t < min)) min = t;
+    }
+    return min;
+  }
+
+  function openAgentsMobile(ids) {
+    const list = [...(ids || [])].filter(Boolean);
+    if (!list.length) return;
+    if (list.length === 1) openAgentDetailSheetMobile(list[0]);
+    else openAgentSheet();
+  }
+
+  /** 运行中/过程栏里的子代理计数条，点击打开对应子智能体 */
+  function makeSubagentSummaryElMobile(ids, kind = 'done') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'subagent-summary';
+    btn.dataset.kind = kind;
+    btn.innerHTML = '<span class="ss-avatars"></span><span class="ss-text"></span><span class="ss-chev">›</span>';
+    btn.dataset.agentIds = [...(ids || [])].join(',');
+    btn.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      openAgentsMobile(String(btn.dataset.agentIds || '').split(',').filter(Boolean));
+    });
+    updateSubagentSummaryElMobile(btn);
+    return btn;
+  }
+
+  function updateSubagentSummaryElMobile(node) {
+    if (!node) return;
+    const kind = node.dataset.kind === 'start' ? 'start' : 'done';
+    const ids = String(node.dataset.agentIds || '').split(',').filter(Boolean);
+    const agents = subagentSummaryAgentsMobile(ids);
+    const textEl = node.querySelector('.ss-text');
+    const avatars = node.querySelector('.ss-avatars');
+    if (!textEl) return;
+    if (!agents.length) {
+      node.hidden = true;
+      return;
+    }
+    node.hidden = false;
+    if (avatars) {
+      avatars.textContent = '';
+      for (const a of agents.slice(0, 3)) avatars.appendChild(makeAgentAvatarMobile(a, 'sm'));
+    }
+    textEl.textContent = kind === 'start'
+      ? `${agents.length} 个智能体开始工作`
+      : `${agents.length} 个智能体已完成`;
+    node.title = agents.slice(0, 12)
+      .map(a => a.description || a.agentType || a.agentId.slice(0, 8))
+      .join('\n');
+  }
+
+  function updateAllSubagentSummaryElsMobile() {
+    for (const node of document.querySelectorAll('.subagent-summary')) {
+      updateSubagentSummaryElMobile(node);
+    }
+  }
+
+  function syncLiveSubagentSummaryMobile() {
+    if (!S.running || !S.live || !S.liveProcessBody) return;
+    const now = Date.now();
+    const started = Number(S.live.startedAt) || now;
+    const startIds = subagentStartIdsForTurnMobile(S.live.blocks || [], started - 1000, now + 1000);
+    const doneIds = subagentDoneIdsForTurnMobile(started - 5000, now + 1000);
+    const sync = (kind, ids, refKey) => {
+      let node = S[refKey];
+      if (!ids.size) {
+        if (node) node.remove();
+        S[refKey] = null;
+        return;
+      }
+      if (!node || !node.isConnected) {
+        node = makeSubagentSummaryElMobile(ids, kind);
+        S.liveProcessBody.appendChild(node);
+        S[refKey] = node;
+      } else {
+        node.dataset.agentIds = [...ids].join(',');
+        updateSubagentSummaryElMobile(node);
+      }
+    };
+    sync('start', startIds, 'liveSubagentStartEl');
+    sync('done', doneIds, 'liveSubagentDoneEl');
+    if (S.liveSubagentStartEl && S.liveSubagentDoneEl &&
+        S.liveSubagentStartEl.nextSibling !== S.liveSubagentDoneEl) {
+      S.liveProcessBody.appendChild(S.liveSubagentStartEl);
+      S.liveProcessBody.appendChild(S.liveSubagentDoneEl);
+    }
+  }
+
   /** 手机页的 compact 历史会去掉工具 id，只剩 key（tool:<id>） */
   function toolIdOfMobileBlock(b) {
     if (!b || b.type !== 'tool_use') return '';
@@ -1055,6 +1276,13 @@
           out.push(cur);
         }
         const blocks = Array.isArray(m.blocks) ? m.blocks.filter(Boolean) : [];
+        // compact 历史里的块本身没有时间戳；补上所在消息的时间，过程栏才能把
+        // 子智能体开始/完成计数条按步骤位置摆进去。
+        if (m.ts) {
+          for (const b of blocks) {
+            if (b && b.ts == null) b.ts = m.ts;
+          }
+        }
         const texts = blocks.filter(b => b.type === 'text');
         cur.blocks.push(...blocks);
         cur.segments.push({ texts, meta: m.meta || null });
@@ -1566,7 +1794,7 @@
         wrap.appendChild(summary);
         summaries.push(summary);
       }
-      const procEl = processNode(processBlocks, steers);
+      const procEl = processNode(processBlocks, steers, m);
       wrap.appendChild(processRowNode(procEl, false));
       const sync = () => {
         for (const n of summaries) n.style.display = procEl.open ? 'none' : '';
@@ -2382,29 +2610,32 @@
 
   // ---------------------------------------------------------------- 工作台状态
 
-  function fmtStatusTime(ts) {
-    if (!ts) return '';
-    const d = new Date(ts);
-    if (isNaN(d.getTime())) return '';
-    return d.toLocaleString('zh-CN', { hour12: false });
-  }
-
   function statusConvId() {
     return S.convId || (S.boot && S.boot.lastConversation) || '';
   }
 
-  function statusRowNode(title, opts = {}) {
-    const row = el('div', 'status-row');
-    const main = el('div', 'status-main');
-    const titleEl = el('div', 'status-title');
-    titleEl.appendChild(el('b', null, title || '（未命名）'));
-    if (opts.badge) {
-      titleEl.appendChild(el('span', 'status-badge' + (opts.bad ? ' bad' : ''), opts.badge));
+  const STATUS_GIT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-9 6"/></svg>';
+  const STATUS_AGENT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.2 6.3L20.5 12l-6.3 2.2L12 20.5l-2.2-6.3L3.5 12l6.3-2.2z"/></svg>';
+  const STATUS_CLOCK_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg>';
+
+  /** 工作台状态概览行：和 PC 客户端同一个结构（图标/头像 + 标题 + 说明 + 箭头） */
+  function statusOverviewRowNode({ icon, title, sub, clickable, avatars, chevron, onClick }) {
+    const row = document.createElement(clickable ? 'button' : 'div');
+    if (clickable) row.type = 'button';
+    row.className = 'status-ov-row' + (clickable ? ' clickable' : '');
+    let left;
+    if (avatars) {
+      left = el('span', 'status-ov-avatars');
+      for (const a of avatars) left.appendChild(makeAgentAvatarMobile(a, 'sm'));
+    } else {
+      left = el('span', 'status-ov-ico');
+      left.innerHTML = icon || '';
     }
-    main.appendChild(titleEl);
-    if (opts.desc) main.appendChild(el('div', 'status-desc', opts.desc));
-    if (opts.meta) main.appendChild(el('div', 'status-meta', opts.meta));
-    row.appendChild(main);
+    const main = el('span', 'status-ov-main');
+    main.append(el('span', 'status-ov-title', title || ''), el('span', 'status-ov-sub', sub || ''));
+    row.append(left, main);
+    if (chevron) row.appendChild(el('span', 'status-ov-chev', '›'));
+    if (clickable && onClick) row.addEventListener('click', onClick);
     return row;
   }
 
@@ -2415,94 +2646,58 @@
     body.innerHTML = '';
     if (!data) {
       body.appendChild(el('div', 'status-empty', '读取中…'));
+      if (note) note.textContent = '';
       return;
     }
-    const group = title => body.appendChild(el('div', 'status-group', title));
-    const empty = text => body.appendChild(el('div', 'status-empty', text));
+    const section = title => body.appendChild(el('div', 'status-ov-section', title));
+
+    const wt = data.worktrees || {};
+    section('工作区');
+    const wtBits = [];
+    if (wt.isGitRepo) {
+      wtBits.push(wt.dirty ? `${wt.dirty} 处改动` : '干净');
+      if (wt.ahead) wtBits.push(`领先 ${wt.ahead}`);
+      if (wt.behind) wtBits.push(`落后 ${wt.behind}`);
+    }
+    body.appendChild(statusOverviewRowNode({
+      icon: STATUS_GIT_ICON,
+      title: wt.isGitRepo ? (wt.branch || 'HEAD') : '非 Git 仓库',
+      sub: wt.isGitRepo ? wtBits.join(' · ') : (wt.error || '')
+    }));
+
+    const { running, done } = statusSubagentGroupsMobile(data);
+    section('子智能体');
+    const total = running.length + done.length;
+    const agentTitle = total
+      ? (running.length ? `${running.length} 运行中` : `${done.length} 完成`)
+      : '暂无子代理';
+    const agentSub = total
+      ? (running.length && done.length ? `${done.length} 完成 · 点击查看` : '点击查看详情')
+      : '';
+    body.appendChild(statusOverviewRowNode({
+      avatars: total ? [...running, ...done].slice(0, 3) : null,
+      icon: STATUS_AGENT_ICON,
+      title: agentTitle,
+      sub: agentSub,
+      clickable: total > 0,
+      chevron: total > 0,
+      onClick: () => { closeStatusSheet(); openAgentSheet(); }
+    }));
 
     const sched = data.scheduled || {};
     const tasks = Array.isArray(sched.tasks) ? sched.tasks : [];
     const wakeups = Array.isArray(sched.wakeups) ? sched.wakeups : [];
-    group('计划任务');
-    if (!tasks.length && !wakeups.length) empty('暂无计划任务');
-    for (const t of tasks) {
-      const bits = ['cron ' + (t.cron || '?')];
-      if (t.permanent) bits.push('持久');
-      if (t.source === 'session') bits.push('本会话');
-      if (t.lastFiredAt) bits.push('上次 ' + fmtStatusTime(t.lastFiredAt));
-      body.appendChild(statusRowNode(t.prompt || ('任务 ' + (t.id || '')), {
-        desc: bits.join(' · '),
-        meta: [t.createdInProject, t.id].filter(Boolean).join(' · '),
-        badge: t.recurring === false ? '一次' : '重复'
-      }));
-    }
-    for (const w of wakeups) {
-      const bits = [];
-      if (w.delaySeconds) bits.push(w.delaySeconds + ' 秒后');
-      if (w.ts) bits.push(fmtStatusTime(w.ts));
-      body.appendChild(statusRowNode(w.reason || w.prompt || '稍后继续', {
-        desc: w.prompt || '',
-        meta: bits.join(' · '),
-        badge: w.stop ? '已停止' : '唤醒',
-        bad: !!w.stop
-      }));
-    }
+    section('计划任务');
+    const first = tasks[0] || wakeups[0] || {};
+    body.appendChild(statusOverviewRowNode({
+      icon: STATUS_CLOCK_ICON,
+      title: tasks.length + wakeups.length ? `${tasks.length + wakeups.length} 个计划任务` : '暂无计划任务',
+      sub: tasks.length + wakeups.length
+        ? String(first.prompt || first.reason || '查看工作台状态').slice(0, 60)
+        : ''
+    }));
 
-    const agents = data.agents || {};
-    const sessions = Array.isArray(agents.sessions) ? agents.sessions : [];
-    const subagents = Array.isArray(agents.subagents) ? agents.subagents : [];
-    const teams = Array.isArray(agents.teams) ? agents.teams : [];
-    group('代理 / 子任务');
-    if (!sessions.length && !subagents.length && !teams.length) empty('暂无代理或子任务');
-    for (const s of sessions.slice(0, 8)) {
-      body.appendChild(statusRowNode(s.name || s.sessionId || ('进程 ' + s.pid), {
-        desc: s.cwd || '',
-        meta: [s.kind, s.pid ? 'PID ' + s.pid : ''].filter(Boolean).join(' · '),
-        badge: s.isCurrent ? '当前' : (s.status || '会话')
-      }));
-    }
-    for (const a of subagents.slice(0, 8)) {
-      const bits = [a.agentType];
-      if (a.toolCount) bits.push(a.toolCount + ' 次工具');
-      if (!a.finished && a.lastToolName) bits.push('最后 ' + a.lastToolName);
-      if (a.usage) bits.push(fmtTok(usageTokenTotalMobile(a.usage)) + ' tokens');
-      body.appendChild(statusRowNode(a.description || a.agentType || '子代理', {
-        desc: bits.filter(Boolean).join(' · '),
-        badge: a.finished ? '完成' : '运行中'
-      }));
-    }
-    for (const t of teams.slice(0, 5)) {
-      body.appendChild(statusRowNode(t.teamName || '代理团队', {
-        desc: (t.members || []).map(m => m.name || m.agentType).filter(Boolean).join('、'),
-        badge: `${(t.members || []).length} 人`
-      }));
-    }
-
-    const wt = data.worktrees || {};
-    group('工作区');
-    if (!wt.isGitRepo) {
-      empty(wt.error ? ('Git 不可用：' + wt.error) : '当前目录不是 Git 仓库');
-    } else {
-      body.appendChild(statusRowNode(wt.branch || 'HEAD', {
-        desc: wt.repoRoot || wt.cwd || '',
-        meta: [wt.head ? 'HEAD ' + String(wt.head).slice(0, 8) : '',
-          wt.ahead ? '领先 ' + wt.ahead : '',
-          wt.behind ? '落后 ' + wt.behind : ''].filter(Boolean).join(' · '),
-        badge: wt.dirty ? `${wt.dirty} 处改动` : '干净'
-      }));
-      for (const e of (wt.entries || []).filter(x => !x.isCurrent)) {
-        body.appendChild(statusRowNode(e.branch || e.path || 'worktree', {
-          desc: e.path || '',
-          meta: e.isClaudeManaged ? 'Claude 管理' : '',
-          badge: e.isClaudeManaged ? 'Claude' : ''
-        }));
-      }
-    }
-
-    const schedCount = tasks.length + wakeups.length;
-    const agentCount = sessions.length + subagents.length + teams.length;
-    const gitLabel = wt.isGitRepo ? (wt.branch || 'Git') : '非 Git';
-    if (note) note.textContent = `${schedCount} 个计划任务 · ${agentCount} 个代理/子任务 · ${gitLabel}`;
+    if (note) note.textContent = total ? `${running.length} 运行中 · ${done.length} 已完成` : '';
   }
 
   async function refreshStatus(force = false) {
@@ -2565,6 +2760,221 @@
     S.status.open = false;
     clearInterval(S.status.timer);
     S.status.timer = 0;
+  }
+
+  // ---------------------------------------------------------------- 子智能体面板
+
+  function agentPaneTitleMobile(agent, data) {
+    const a = agent || {};
+    const t = (data && data.agent) || {};
+    const desc = String(t.description || a.description || '').trim();
+    if (desc) return desc;
+    const head = String((data && data.prompt) || a.promptHead || '').trim()
+      .replace(/^[#>*`\s-]+/, '');
+    const line = head.split(/\r?\n/)[0].trim();
+    if (line) return line.length > 52 ? line.slice(0, 52) + '…' : line;
+    return t.agentType || a.agentType || '子代理';
+  }
+
+  /** 详情页运行中的当前状态栏：只汇总当前动作，不展开工具结果 */
+  function updateAgentLiveStatusMobile(a, t, data) {
+    const box = $('#agentSheetLive');
+    if (!box) return;
+    if (!S.agentView) {
+      box.hidden = true;
+      return;
+    }
+    a = a || {};
+    t = t || {};
+    const finished = !!(a.finished || t.finished);
+    if (finished) {
+      box.hidden = true;
+      box.textContent = '';
+      return;
+    }
+    const steps = Array.isArray(data && data.steps) ? data.steps : [];
+    const last = steps.length ? steps[steps.length - 1] : null;
+    const now = Date.now();
+    let text = '';
+    let isErr = false;
+    if (last && last.type === 'tool') {
+      const name = String(last.name || '工具');
+      const summary = oneLine(toolDetail(name, last.input), 72);
+      if (last.result == null) {
+        text = '正在执行 ' + name + (summary ? ' · ' + summary : '');
+      } else if (last.isError) {
+        text = '工具失败 ' + name + (summary ? ' · ' + summary : '');
+        isErr = true;
+      } else {
+        text = '刚完成 ' + name + (summary ? ' · ' + summary : '') + '，等待下一步';
+      }
+    } else if (last && last.type === 'text') {
+      text = '正在输出…';
+    } else if (last && last.type === 'thinking') {
+      text = '正在思考…';
+    } else {
+      const lastTool = String(a.lastToolName || t.lastToolName || '');
+      text = lastTool ? '正在执行 ' + lastTool + '…' : '等待子代理输出…';
+    }
+    const updated = Number(a.updatedAt || t.updatedAt) || 0;
+    const waiting = !last || (last.type === 'tool' && last.result != null);
+    if (waiting && updated && now - updated > 15000) {
+      text += ' · 最近活动 ' + fmtDuration(now - updated) + '前';
+    }
+    const start = Number(a.startedAt || t.startedAt) || 0;
+    const meta = start ? '已运行 ' + fmtDuration(now - start) : '';
+    box.hidden = false;
+    box.className = 'agent-pane-live' + (isErr ? ' err' : '');
+    box.textContent = '';
+    const spin = el('span', 'spin');
+    spin.setAttribute('aria-hidden', 'true');
+    const txt = el('span', 'live-text', text);
+    box.append(spin, txt);
+    if (meta) box.appendChild(el('span', 'live-meta', meta));
+  }
+
+  function updateAgentSheetHeaderMobile() {
+    const view = S.agentView;
+    const back = $('#agentBackBtn');
+    const title = $('#agentSheetTitle');
+    const note = $('#agentSheetNote');
+    if (back) back.hidden = !view;
+    if (!view) {
+      if (title) title.textContent = '子智能体';
+      updateAgentLiveStatusMobile({}, {}, null);
+      return;
+    }
+    const data = view._timeline;
+    const agent = (data && data.agent) || S.subagentById.get(view._viewId) || {};
+    const t = (data && data.agent) || {};
+    if (title) title.textContent = agentPaneTitleMobile(agent, data);
+    if (note) {
+      const finished = !!(agent.finished || t.finished);
+      const bits = [finished ? '已完成' : '运行中'];
+      const tools = Number(agent.toolCount != null ? agent.toolCount : t.toolCount) || 0;
+      if (tools) bits.push(tools + ' 次工具');
+      if (!finished) {
+        const lastTool = agent.lastToolName || t.lastToolName;
+        if (lastTool) bits.push('最后 ' + lastTool);
+      }
+      const usage = agent.usage || t.usage;
+      if (usage) bits.push(fmtTok(usageTokenTotalMobile(usage)) + ' tokens');
+      note.textContent = bits.join(' · ');
+    }
+    updateAgentLiveStatusMobile(agent, t, data);
+  }
+
+  function agentSheetRowMobile(a) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'status-agent-row' + (a.finished ? ' done' : ' run');
+    const main = el('span', 'status-agent-main');
+    main.append(
+      el('span', 'status-agent-name', subagentDisplayNameMobile(a)),
+      el('span', 'status-agent-sub', subagentStatusLineMobile(a))
+    );
+    row.append(makeAgentAvatarMobile(a, 'lg'), main);
+    row.title = subagentStatusLineMobile(a);
+    row.addEventListener('click', () => openAgentDetailSheetMobile(a.agentId));
+    return row;
+  }
+
+  function renderAgentSheetListMobile() {
+    const body = $('#agentSheetBody');
+    if (!body) return;
+    const top = body.scrollTop;
+    const { running, done } = statusSubagentGroupsMobile(S.status.data || {});
+    body.innerHTML = '';
+    if (!running.length && !done.length) {
+      body.appendChild(el('div', 'status-empty', '暂无子代理'));
+    }
+    const group = (label, items) => {
+      if (!items.length) return;
+      body.appendChild(el('div', 'status-agent-group', label + ' · ' + items.length));
+      for (const a of items) body.appendChild(agentSheetRowMobile(a));
+    };
+    group('运行中', running);
+    group('已完成', done);
+    body.scrollTop = top;
+    const note = $('#agentSheetNote');
+    if (note) note.textContent = `${running.length} 个运行中 · ${done.length} 个已完成`;
+  }
+
+  function showAgentSheetListMobile() {
+    if (S.agentView) {
+      S.agentView._timelineSeq = (S.agentView._timelineSeq || 0) + 1;
+      S.agentView = null;
+    }
+    const live = $('#agentSheetLive');
+    if (live) live.hidden = true;
+    updateAgentSheetHeaderMobile();
+    renderAgentSheetListMobile();
+  }
+
+  function openAgentDetailSheetMobile(agentId) {
+    if (!agentId) return;
+    if (!S.agentSheetOpen) openAgentSheet();
+    if (S.agentView) S.agentView._timelineSeq = (S.agentView._timelineSeq || 0) + 1;
+    const view = {
+      _open: true,
+      _body: $('#agentSheetBody'),
+      _btn: document.createElement('button'),
+      _agentSheet: true,
+      _summaryOnly: true,
+      _viewId: null,
+      _timeline: null,
+      _timelineSeq: 0,
+      _timelineLoading: false,
+      _timelineAt: 0,
+      _back: [],
+      _startAtTop: true
+    };
+    S.agentView = view;
+    $('#agentSheetBody').innerHTML = '';
+    $('#agentSheetLive').hidden = true;
+    loadSubagentTimelineMobile(view, agentId);
+    updateAgentSheetHeaderMobile();
+  }
+
+  function openAgentSheet() {
+    const sheet = $('#agentSheet');
+    if (!sheet) return;
+    S.agentSheetOpen = true;
+    sheet.hidden = false;
+    showAgentSheetListMobile();
+    refreshSubagentsMobile(true).catch(() => {});
+    clearInterval(S.agentSheetTimer);
+    S.agentSheetTimer = setInterval(() => {
+      if (!S.agentSheetOpen) return;
+      refreshSubagentsMobile(true).catch(() => {});
+      refreshOpenSubagentTimelinesMobile().catch(() => {});
+      if (S.agentView) updateAgentSheetHeaderMobile();
+    }, 4000);
+  }
+
+  function closeAgentSheet() {
+    const sheet = $('#agentSheet');
+    if (!sheet || sheet.hidden) return;
+    sheet.hidden = true;
+    S.agentSheetOpen = false;
+    clearInterval(S.agentSheetTimer);
+    S.agentSheetTimer = 0;
+    if (S.agentView) S.agentView._timelineSeq = (S.agentView._timelineSeq || 0) + 1;
+    S.agentView = null;
+    const live = $('#agentSheetLive');
+    if (live) live.hidden = true;
+  }
+
+  function refreshAgentSheetMobile() {
+    refreshSubagentsMobile(true).catch(() => {});
+    if (S.agentView) {
+      const v = S.agentView;
+      v._timeline = null;
+      v._startAtTop = true;
+      loadSubagentTimelineMobile(v, v._viewId);
+    } else {
+      renderAgentSheetListMobile();
+    }
   }
 
   window.__onDownloadComplete = (source, ok, error) => {
@@ -3225,6 +3635,13 @@
 details.sa-fold { margin-top: 3px; }
 details.sa-fold > summary { color: var(--muted); font-size: 11px; }
 details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,.35); border: 1px solid var(--line); border-radius: 7px; font: 11px/1.5 ui-monospace, Consolas, monospace; color: var(--text); white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; }
+details.sa-group { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); overflow: hidden; }
+details.sa-group > summary { cursor: pointer; list-style: none; padding: 6px 9px; font-size: 11px; color: var(--muted); }
+details.sa-group > summary::-webkit-details-marker { display: none; }
+details.sa-group > summary::before { content: '▸'; display: inline-block; width: 12px; color: var(--faint); transition: transform .15s; }
+details.sa-group[open] > summary::before { transform: rotate(90deg); }
+details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
+.sa-group-body { display: flex; flex-direction: column; gap: 7px; padding: 8px 9px; }
 .sa-empty { color: var(--faint); font-size: 11.5px; padding: 2px 0; }
 .subagent-back { align-self: flex-start; border: 0; background: transparent; color: var(--accent); font-size: 11px; padding: 0; }`;
     document.head.appendChild(style);
@@ -3254,7 +3671,19 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
       }
     }
     updateAllSubagentPanelsMobile();
+    updateAllSubagentSummaryElsMobile();
     refreshMobileTurnMetaEls();
+    syncLiveSubagentSummaryMobile();
+    if (S.status.open) {
+      const body = $('#statusBody');
+      const top = body ? body.scrollTop : 0;
+      renderStatus(S.status.data || {});
+      if (body) body.scrollTop = top;
+    }
+    if (S.agentSheetOpen) {
+      if (S.agentView) updateAgentSheetHeaderMobile();
+      else renderAgentSheetListMobile();
+    }
     if (S.running || agents.some(subagentMaybeLiveMobile)) scheduleSubagentPollMobile();
   }
 
@@ -3450,6 +3879,11 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
       d.textContent = '追加消息：' + String(step.text || '');
       return d;
     }
+    if (step.type === 'image') {
+      d.className = 'sa-image';
+      d.appendChild(imageCardNode(step.images || []));
+      return d;
+    }
     d.className = 'sa-step sa-tool';
     const row = el('div', 'sa-tool-row');
     row.appendChild(el('span', 'sa-tool-name', step.name || '工具'));
@@ -3474,6 +3908,7 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
           title: (cur && (cur.description || cur.agentType)) || '上一级'
         });
         panel._timeline = null;
+        panel._startAtTop = true;
         loadSubagentTimelineMobile(panel, child.agentId);
         panel._open = true;
         panel._body.hidden = false;
@@ -3490,6 +3925,8 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
 
   function renderSubagentTimelineMobile(panel) {
     if (!panel || !panel._open) return;
+    // 子智能体面板不一定经过 Agent 卡片，确保折叠/分组样式已注入
+    ensureSubagentStylesMobile();
     const body = panel._body;
     if (!panel._timeline) {
       body.textContent = '读取中…';
@@ -3506,20 +3943,80 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
         e.stopPropagation();
         panel._back.pop();
         panel._timeline = null;
+        panel._startAtTop = true;
         loadSubagentTimelineMobile(panel, prev.id);
       };
       body.appendChild(back);
     }
     const data = panel._timeline;
     const agent = data.agent || S.subagentById.get(data.agentId);
-    const title = agent && (agent.description || agent.agentType);
+    const title = agent ? subagentDisplayNameMobile(agent) : '';
     if (title) body.appendChild(el('div', 'sa-note', title));
     if (data.prompt) appendSubagentFoldMobile(body, '任务说明 · ' + String(data.prompt).length + ' 字', String(data.prompt));
-    if (data.dropped) body.appendChild(el('div', 'sa-empty', '已省略更早的 ' + data.dropped + ' 步'));
+    if (data.dropped) {
+      body.appendChild(el('div', 'sa-empty', panel._summaryOnly
+        ? '记录过长，已省略更早的 ' + data.dropped + ' 步（含工具调用）'
+        : '已省略更早的 ' + data.dropped + ' 步'));
+    }
     const steps = Array.isArray(data.steps) ? data.steps : [];
-    if (!steps.length) body.appendChild(el('div', 'sa-empty', '还没有可显示的步骤（子代理可能刚开始运行）'));
-    for (const step of steps) body.appendChild(subagentStepNodeMobile(step, panel));
-    if (nearBottom) body.scrollTop = body.scrollHeight;
+    if (!panel._summaryOnly) {
+      if (!steps.length) body.appendChild(el('div', 'sa-empty', '还没有可显示的步骤（子代理可能刚开始运行）'));
+      for (const step of steps) body.appendChild(subagentStepNodeMobile(step, panel));
+    } else {
+      // 详情页把工具合并成「运行了命令」；正文和思考保持可见
+      const hasContent = steps.some(step => step && (step.type === 'text' || step.type === 'thinking' ||
+        step.type === 'tool' || step.type === 'image'));
+      if (!hasContent) body.appendChild(el('div', 'sa-empty', '暂无正文或思考内容'));
+      let pending = [];
+      let pendingTools = [];
+      const flush = () => {
+        if (pending.length) {
+          if (pending.length === 1) {
+            body.appendChild(subagentStepNodeMobile(pending[0], panel));
+          } else {
+            const det = el('details', 'sa-group');
+            const sm = el('summary');
+            const chars = pending.reduce((n, s) => n + (Number(s.chars) || String(s.text || '').length), 0);
+            sm.textContent = '思考过程 · ' + pending.length + ' 步 · ' + chars + ' 字';
+            const box = el('div', 'sa-group-body');
+            for (const s of pending) box.appendChild(subagentStepNodeMobile(s, panel));
+            det.append(sm, box);
+            body.appendChild(det);
+          }
+        }
+        if (pendingTools.length) {
+          const toolTitle = mergedToolLinesMobile(pendingTools.map(s => String(s.name || '')))
+            .join(' · ') || '运行了命令';
+          const det = el('details', 'sa-group');
+          const sm = el('summary');
+          sm.textContent = toolTitle;
+          const box = el('div', 'sa-group-body');
+          for (const s of pendingTools) box.appendChild(subagentStepNodeMobile(s, panel));
+          det.append(sm, box);
+          body.appendChild(det);
+        }
+        pending = [];
+        pendingTools = [];
+      };
+      for (const step of steps) {
+        if (step.type === 'text' || step.type === 'image') {
+          flush();
+          body.appendChild(subagentStepNodeMobile(step, panel));
+        } else if (step.type === 'thinking') {
+          pending.push(step);
+        } else if (step.type === 'tool') {
+          pendingTools.push(step);
+        }
+      }
+      flush();
+    }
+    if (panel._startAtTop) {
+      body.scrollTop = 0;
+      panel._startAtTop = false;
+    } else if (nearBottom) {
+      body.scrollTop = body.scrollHeight;
+    }
+    if (panel._agentSheet) updateAgentSheetHeaderMobile();
   }
 
   async function refreshOpenSubagentTimelinesMobile() {
@@ -3533,6 +4030,15 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
       if (panel._timelineLoading) continue;
       if (now - (panel._timelineAt || 0) < 1500) continue;
       jobs.push(loadSubagentTimelineMobile(panel, panel._viewId));
+    }
+    const view = S.agentView;
+    if (view && view._open && view._viewId && !view._timelineLoading &&
+        now - (view._timelineAt || 0) >= 1500) {
+      const a = S.subagentById.get(view._viewId);
+      const loadedFinished = !!(view._timeline && view._timeline.agent && view._timeline.agent.finished);
+      if (!(a && a.finished && loadedFinished)) {
+        jobs.push(loadSubagentTimelineMobile(view, view._viewId));
+      }
     }
     if (jobs.length) await Promise.allSettled(jobs);
   }
@@ -3578,8 +4084,34 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     S.subagentTimer = setTimeout(subagentPollTickMobile, wait);
   }
 
+  function blockTimeMobile(b) {
+    return Date.parse((b && b.ts) || '') || 0;
+  }
+
+  /** 这一轮过程的起止时间，用来把子智能体开始/完成计数条落到过程里 */
+  function processTurnWindowMobile(group, blocks) {
+    let min = 0;
+    let max = 0;
+    for (const b of blocks || []) {
+      const t = blockTimeMobile(b);
+      if (!t) continue;
+      if (!min || t < min) min = t;
+      if (t > max) max = t;
+    }
+    if (!min && group) {
+      const meta = group.meta || {};
+      const end = Date.parse(meta.ts || group.ts || '') || 0;
+      const dur = Number(meta.duration) || 0;
+      if (end) {
+        min = Math.max(0, end - dur);
+        max = end;
+      }
+    }
+    return min ? { start: min - 5000, end: max + 2000 } : { start: 0, end: 0 };
+  }
+
   /** 历史消息里的「过程」：思考、工具、中间结论和插话按原顺序折叠，默认合上 */
-  function processNode(blocks, steers = []) {
+  function processNode(blocks, steers = [], group = null) {
     const d = el('details', 'process');
     const sum = el('summary');
     const label = el('span', 'process-label', '过程');
@@ -3593,28 +4125,103 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     const buildBody = () => {
       if (built) return;
       built = true;
+      const win = processTurnWindowMobile(group, blocks);
+      const startIds = win.start ? subagentStartIdsForTurnMobile(blocks, win.start, win.end) : new Set();
+      const doneIds = win.start ? subagentDoneIdsForTurnMobile(win.start, win.end) : new Set();
+      const startEl = startIds.size ? makeSubagentSummaryElMobile(startIds, 'start') : null;
+      const doneEl = doneIds.size ? makeSubagentSummaryElMobile(doneIds, 'done') : null;
+      const events = [];
+      if (startEl) events.push({ el: startEl, time: minSubagentTimeMobile(startIds, 'startedAt') || Infinity });
+      if (doneEl) events.push({ el: doneEl, time: minSubagentTimeMobile(doneIds, 'updatedAt') || Infinity });
+      events.sort((a, b) => a.time - b.time);
+      let ei = 0;
+
+      let pendingThinking = [];
+      let pendingTools = [];
+      const flushPending = () => {
+        if (pendingThinking.length) {
+          if (pendingThinking.length === 1) {
+            body.appendChild(thinkingRow(pendingThinking[0]));
+          } else {
+            const det = el('details', 'activity-group');
+            const sm = el('summary');
+            const chars = pendingThinking.reduce((n, b) => n + String(b.text || b.thinking || '').length, 0);
+            sm.textContent = '思考过程 · ' + pendingThinking.length + ' 步 · ' + chars + ' 字';
+            const box = el('div', 'activity-group-body');
+            for (const b of pendingThinking) box.appendChild(thinkingRow(b));
+            det.append(sm, box);
+            body.appendChild(det);
+          }
+        }
+        if (pendingTools.length) {
+          const title = mergedToolLinesMobile(pendingTools.map(b => String(b.name || '')))
+            .join(' · ') || '运行了命令';
+          const det = el('details', 'activity-group');
+          const sm = el('summary');
+          sm.textContent = title;
+          const box = el('div', 'activity-group-body');
+          for (const b of pendingTools) {
+            box.appendChild(toolNode(b));
+            appendSubagentPanel(box, b);
+          }
+          det.append(sm, box);
+          body.appendChild(det);
+        }
+        pendingThinking = [];
+        pendingTools = [];
+      };
+      const appendEventsThrough = time => {
+        while (ei < events.length && events[ei].time <= time) {
+          flushPending();
+          updateSubagentSummaryElMobile(events[ei].el);
+          body.appendChild(events[ei].el);
+          ei++;
+        }
+      };
+
       let si = 0;
       for (let i = 0; i < blocks.length; i++) {
         while (si < steers.length && (steers[si].at || 0) <= i) {
+          flushPending();
           body.appendChild(steerInlineNode(steers[si]));
           si++;
         }
         const b = blocks[i];
+        appendEventsThrough(blockTimeMobile(b));
         if (b.type === 'text') {
+          flushPending();
           const t = el('div', 'txt temp');
           t.innerHTML = formatText(b.text);
           enhanceCodeBlocks(t);
           body.appendChild(t);
           continue;
         }
-        const node = b.type === 'thinking'
-          ? thinkingRow(b)
-          : (b.type === 'tool_use' ? toolNode(b) : null);
-        if (node) body.appendChild(node);
-        if (b.type === 'tool_use') appendSubagentPanel(body, b);
-        if (b.type === 'tool_use' && Array.isArray(b.images) && b.images.length) {
-          body.appendChild(imageCardNode(b.images));
+        if (b.type === 'thinking') {
+          pendingThinking.push(b);
+          continue;
         }
+        if (b.type === 'tool_use' && Array.isArray(b.images) && b.images.length) {
+          // 有图片的工具：工具行收进分组，图片视图保持可见
+          flushPending();
+          const title = mergedToolLinesMobile([String(b.name || '')]).join(' · ') || '运行了命令';
+          const det = el('details', 'activity-group');
+          const sm = el('summary');
+          sm.textContent = title;
+          const box = el('div', 'activity-group-body');
+          box.appendChild(toolNode(b));
+          appendSubagentPanel(box, b);
+          det.append(sm, box);
+          body.appendChild(det);
+          body.appendChild(imageCardNode(b.images));
+          continue;
+        }
+        if (b.type === 'tool_use') pendingTools.push(b);
+      }
+      flushPending();
+      while (ei < events.length) {
+        updateSubagentSummaryElMobile(events[ei].el);
+        body.appendChild(events[ei].el);
+        ei++;
       }
       while (si < steers.length) {
         body.appendChild(steerInlineNode(steers[si]));
@@ -4539,6 +5146,35 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     return TOOL_KINDS[name] || 'other';
   }
 
+  /** MCP 工具名 mcp__server__tool → server；普通工具返回空 */
+  function mcpServerNameMobile(name) {
+    const n = String(name || '');
+    if (!n.startsWith('mcp__')) return '';
+    const rest = n.slice(5);
+    const i = rest.indexOf('__');
+    return i > 0 ? rest.slice(0, i) : rest;
+  }
+
+  /** 把一组工具名合并成“运行了命令 / 使用 xxx MCP 运行了命令” */
+  function mergedToolLinesMobile(names) {
+    let builtin = false;
+    const servers = [];
+    for (const raw of names || []) {
+      const name = String(raw || '');
+      if (!name) continue;
+      const server = mcpServerNameMobile(name);
+      if (server) {
+        if (!servers.includes(server)) servers.push(server);
+      } else {
+        builtin = true;
+      }
+    }
+    const lines = [];
+    if (builtin) lines.push('运行了命令');
+    if (servers.length) lines.push('使用 ' + servers.join('、') + ' MCP 运行了命令');
+    return lines;
+  }
+
   function toolIcon(kind) {
     return `<svg viewBox="0 0 24 24" aria-hidden="true">${TOOL_ICONS[kind] || TOOL_ICONS.other}</svg>`;
   }
@@ -4749,6 +5385,11 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     S.liveProcessMeta = null;
     S.liveProcessState = null;
     S.liveProcessBlocks = [];
+    S.liveGroupKind = '';
+    S.liveGroupEl = null;
+    S.liveGroupBody = null;
+    S.liveSubagentStartEl = null;
+    S.liveSubagentDoneEl = null;
   }
 
   /** 实时一轮的「过程」：默认合上，摘要里显示步数/文件数和当前步骤 */
@@ -4776,6 +5417,92 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
 
   function setLiveProcessState(text) {
     if (S.liveProcessState) S.liveProcessState.textContent = text || '';
+  }
+
+  function insertLiveProcessNode(node) {
+    if (!S.liveProcessBody) return;
+    const anchor = (S.liveSubagentStartEl && S.liveSubagentStartEl.isConnected)
+      ? S.liveSubagentStartEl
+      : (S.liveSubagentDoneEl && S.liveSubagentDoneEl.isConnected ? S.liveSubagentDoneEl : null);
+    if (anchor) S.liveProcessBody.insertBefore(node, anchor);
+    else S.liveProcessBody.appendChild(node);
+  }
+
+  function ensureLiveProcessGroup(kind) {
+    if (S.liveGroupKind === kind && S.liveGroupEl && S.liveGroupEl.isConnected) {
+      return S.liveGroupEl;
+    }
+    const det = el('details', 'activity-group');
+    const summary = el('summary');
+    const body = el('div', 'activity-group-body');
+    det.append(summary, body);
+    det._groupSummary = summary;
+    det._groupBody = body;
+    det._steps = 0;
+    det._chars = 0;
+    det._names = [];
+    insertLiveProcessNode(det);
+    S.liveGroupKind = kind;
+    S.liveGroupEl = det;
+    S.liveGroupBody = body;
+    return det;
+  }
+
+  function markLiveProcessBreak() {
+    S.liveGroupKind = '';
+    S.liveGroupEl = null;
+    S.liveGroupBody = null;
+  }
+
+  function appendLiveThinkingToProcess(b) {
+    const row = thinkingRow(b);
+    const chars = String(b.text || b.thinking || '').length;
+    const group = (S.liveGroupKind === 'thinking' && S.liveGroupEl && S.liveGroupEl.isConnected)
+      ? S.liveGroupEl : null;
+    if (!group) {
+      // 第一步思考先直接显示一行，和 PC 一样；连续第二步再合并成组
+      insertLiveProcessNode(row);
+      row._thinkingSteps = 1;
+      row._thinkingChars = chars;
+      S.liveGroupKind = 'thinking';
+      S.liveGroupEl = row;
+      S.liveGroupBody = null;
+      return row;
+    }
+    if (row && group._thinkingSteps) {
+      // 原来那行是单步思考，升级成可折叠分组
+      const det = el('details', 'activity-group');
+      const summary = el('summary');
+      const body = el('div', 'activity-group-body');
+      det._groupSummary = summary;
+      det._groupBody = body;
+      det._names = [];
+      det._steps = group._thinkingSteps;
+      det._chars = group._thinkingChars;
+      group.replaceWith(det);
+      body.append(group, row);
+      det._steps++;
+      det._chars += chars;
+      summary.textContent = '思考过程 · ' + det._steps + ' 步 · ' + det._chars + ' 字';
+      det.append(summary, body);
+      S.liveGroupEl = det;
+      S.liveGroupBody = body;
+      return row;
+    }
+    group._groupBody.appendChild(row);
+    group._steps++;
+    group._chars += chars;
+    group._groupSummary.textContent = '思考过程 · ' + group._steps + ' 步 · ' + group._chars + ' 字';
+    return row;
+  }
+
+  function appendLiveToolToProcess(b, node) {
+    const group = ensureLiveProcessGroup('tool');
+    group._groupBody.appendChild(node);
+    const name = String(b.name || '');
+    if (name && !group._names.includes(name)) group._names.push(name);
+    group._groupSummary.textContent = mergedToolLinesMobile(group._names).join(' · ') || '运行了命令';
+    appendSubagentPanel(group._groupBody, b);
   }
 
   function bumpLiveProcess(b) {
@@ -4810,8 +5537,7 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
       const b = blocks[i];
       if (b.type === 'thinking') {
         ensureLiveProcess(box);
-        const row = thinkingRow(b);
-        S.liveProcessBody.appendChild(row);
+        const row = appendLiveThinkingToProcess(b);
         S.liveEls.set(b.key, { thinkingRow: row, textEl: row._textEl, text: b.text || '' });
         bumpLiveProcess(b);
         continue;
@@ -4820,17 +5546,18 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
       if (!built) continue;
       if (b.type === 'tool_use') {
         ensureLiveProcess(box);
-        S.liveProcessBody.appendChild(built.node);
-        appendSubagentPanel(S.liveProcessBody, b);
+        appendLiveToolToProcess(b, built.node);
         bumpLiveProcess(b);
       } else {
         box.appendChild(built.node);
+        markLiveProcessBreak();
       }
       S.liveEls.set(b.key, built.ref);
       const toolId = b.id || (b.key && b.key.startsWith('tool:') ? b.key.slice(5) : '');
       if (b.type === 'tool_use' && Array.isArray(b.images) && b.images.length) {
         const card = imageCardNode(b.images);
         box.appendChild(card);
+        markLiveProcessBreak();
         if (toolId) S.liveEls.set('imgview:' + toolId, { imageCard: card });
       }
     }
@@ -4839,6 +5566,7 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     if (last && last.type === 'tool_use') {
       setLiveProcessState(last.result != null ? (last.isError ? '失败' : '完成') : '运行中…');
     }
+    syncLiveSubagentSummaryMobile();
     syncLiveCursor(box);
     restoreLiveAvatarAnims(box, avatarState);
     // 过程框刚出现时也要贴底，否则只有等下一段白字总结才会被顶上来。
@@ -4908,8 +5636,7 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
       const box = $('#liveTurn');
       if (!box) return;
       ensureLiveProcess(box);
-      const row = thinkingRow(b);
-      S.liveProcessBody.appendChild(row);
+      const row = appendLiveThinkingToProcess(b);
       S.liveEls.set(ev.key, { thinkingRow: row, textEl: row._textEl, text: b.text || '' });
       bumpLiveProcess(b);
       setRunProgress(progressForThinking(b), 'thinking');
@@ -4924,11 +5651,12 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     if (!built) return;
     if (b.type === 'tool_use') {
       ensureLiveProcess(box);
-      S.liveProcessBody.appendChild(built.node);
-      appendSubagentPanel(S.liveProcessBody, b);
+      appendLiveToolToProcess(b, built.node);
       bumpLiveProcess(b);
+      syncLiveSubagentSummaryMobile();
     } else {
       box.appendChild(built.node);
+      markLiveProcessBreak();
     }
     S.liveEls.set(ev.key, built.ref);
     syncLiveCursor(box);
@@ -7402,6 +8130,8 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     $('#setFontSize').value = S.fontScale;
     updatePickButton('setFontSize');
 
+    updateQuickEffort();
+
     $('#chatSettings').hidden = false;
   }
 
@@ -7592,7 +8322,6 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
   // ---------------------------------------------------------------- 初始化
 
   function bind() {
-    $('#refreshBtn').onclick = () => { loadBoot().catch(e => toast(e.message, 'err')); };
     $('#newBtn').onclick = openSheet;
     $('#sheetClose').onclick = closeSheet;
     $('#sheet').addEventListener('click', e => {
@@ -7658,20 +8387,13 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     $('#confirmStop').addEventListener('click', e => {
       if (e.target === $('#confirmStop')) closeStopConfirm();
     });
-    const quickEffortBtn = $('#quickEffortBtn');
-    if (quickEffortBtn) quickEffortBtn.onclick = () => {
-      const sel = $('#quickEffort');
-      if (!sel) return;
-      openOptionPicker('推理档位', optionPickerOptions(sel), sel.value, v => {
-        sel.value = v;
-        changeQuickEffort(v);
-      });
-    };
     [['setMode', '权限模式'], ['setModel', '模型'],
-      ['setFontSize', '对话字号']].forEach(([id, title]) => {
+      ['setEffort', '推理档位'], ['setFontSize', '对话字号']].forEach(([id, title]) => {
       const btn = $('#' + id + 'Btn');
-      if (btn) btn.onclick = () => pickSelectOption(id, title,
-        id === 'setMode' ? updateModeTone : null);
+      if (btn) btn.onclick = () => pickSelectOption(id, title, v => {
+        if (id === 'setMode') updateModeTone();
+        else if (id === 'setEffort') changeQuickEffort(v);
+      });
     });
     const optionClose = $('#optionClose');
     if (optionClose) optionClose.onclick = closeOptionPicker;
@@ -7781,6 +8503,9 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
       if (e.target === diffSheet) closeDiffSheet();
     });
     $('#balanceBtn').onclick = () => { loadBalance(true); };
+    // 旧缓存页面可能还带列表刷新按钮；存在时才绑定，避免整页初始化被中断
+    const refreshBtn = $('#refreshBtn');
+    if (refreshBtn) refreshBtn.onclick = () => { loadBoot().catch(e => toast(e.message, 'err')); };
     $('#reconnectBtn').onclick = () => location.reload();
     $('#reconnectBtn2').onclick = () => location.reload();
     window.addEventListener('online', hardReconnect);
@@ -7803,8 +8528,8 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     $('#downloadsSheet').addEventListener('click', e => {
       if (e.target === $('#downloadsSheet')) closeDownloadsSheet();
     });
-    const statusBtn = $('#statusBtn');
-    if (statusBtn) statusBtn.onclick = openStatusSheet;
+    const chatStatusBtn = $('#chatStatusBtn');
+    if (chatStatusBtn) chatStatusBtn.onclick = openStatusSheet;
     const statusClose = $('#statusClose');
     if (statusClose) statusClose.onclick = closeStatusSheet;
     const statusRefresh = $('#statusRefresh');
@@ -7812,6 +8537,19 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     const statusSheet = $('#statusSheet');
     if (statusSheet) statusSheet.addEventListener('click', e => {
       if (e.target === statusSheet) closeStatusSheet();
+    });
+    const agentCloseBtn = $('#agentCloseBtn');
+    if (agentCloseBtn) agentCloseBtn.onclick = closeAgentSheet;
+    const agentRefreshBtn = $('#agentRefreshBtn');
+    if (agentRefreshBtn) agentRefreshBtn.onclick = refreshAgentSheetMobile;
+    const agentBackBtn = $('#agentBackBtn');
+    if (agentBackBtn) agentBackBtn.onclick = () => {
+      if (S.agentView) showAgentSheetListMobile();
+      else closeAgentSheet();
+    };
+    const agentSheet = $('#agentSheet');
+    if (agentSheet) agentSheet.addEventListener('click', e => {
+      if (e.target === agentSheet) closeAgentSheet();
     });
     $('#fileInput').addEventListener('change', e => {
       addImageFiles(e.target.files);
@@ -7927,6 +8665,7 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
         closeRefSheet();
         closeDownloadsSheet();
         closeStatusSheet();
+        closeAgentSheet();
         closePcFileSheet();
         closeQuoteTarget();
         closeDiffSheet();
@@ -7982,22 +8721,25 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     } catch { /* 非 App 环境 */ }
   }
 
-  /** 远程电脑页显示「电脑端」，手机本机页显示「手机端」；列表和对话页都标上。 */
+  const MODE_ICON_PC = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/></svg>';
+  const MODE_ICON_PHONE = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M10.5 18.5h3"/></svg>';
+
+  /** 远程电脑页显示电脑图标，手机本机页显示手机图标；列表标题和会话标题前都标上。 */
   function ensureModeBadge() {
     // 手机本机页的 m.html 由 APK 构建脚本注入 workbench-phone；远程电脑页没有这个标记。
     // 不能按 127.0.0.1 判断：App 的内置 Tailscale 代理也是 127.0.0.1:4720。
     const local = IS_PHONE_LOCAL;
     const label = local ? '手机端' : '电脑端';
-    const cls = 'mode-badge' + (local ? '' : ' pc');
-    const make = () => {
-      const badge = document.createElement('span');
-      badge.className = cls;
-      badge.textContent = label;
-      return badge;
+    const fill = badge => {
+      badge.className = 'mode-badge' + (local ? '' : ' pc');
+      badge.innerHTML = local ? MODE_ICON_PHONE : MODE_ICON_PC;
+      badge.title = label;
+      badge.setAttribute('aria-label', label);
     };
     const listHead = document.querySelector('#listScreen .hd-left');
     if (listHead && !document.getElementById('phoneModeBadge') && !document.getElementById('pcModeBadge')) {
-      const badge = make();
+      const badge = document.createElement('span');
+      fill(badge);
       badge.id = local ? 'phoneModeBadge' : 'pcModeBadge';
       const h = listHead.querySelector('h1');
       if (h) h.appendChild(badge);
@@ -8006,12 +8748,11 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     if (chatTitle) {
       let chatBadge = document.getElementById('chatModeBadge');
       if (!chatBadge) {
-        chatBadge = make();
+        chatBadge = document.createElement('span');
         chatBadge.id = 'chatModeBadge';
-        chatTitle.insertAdjacentElement('afterend', chatBadge);
+        chatTitle.insertAdjacentElement('beforebegin', chatBadge);
       }
-      chatBadge.className = cls;
-      chatBadge.textContent = label;
+      fill(chatBadge);
       chatBadge.hidden = false;
     }
   }
@@ -8137,6 +8878,8 @@ details.sa-fold pre { margin: 5px 0 0; padding: 7px 9px; background: rgba(0,0,0,
     if (open.length) {
       const el = open[open.length - 1];
       if (el.id === 'imgViewer') closeImageViewer();
+      else if (el.id === 'agentSheet') closeAgentSheet();
+      else if (el.id === 'statusSheet') closeStatusSheet();
       else el.hidden = true;
       return 'handled';
     }
