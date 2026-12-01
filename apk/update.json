@@ -1,12 +1,12 @@
 {
-  "versionCode": 207,
-  "versionName": "2.4.166",
+  "versionCode": 209,
+  "versionName": "2.4.168",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.150/ClaudeWorkbench-full.apk",
   "sha256": "86a6e52c2f2b571a1d1fedd3f20e1a553578c828964ea605c38a8eca84d6695a",
   "fullVersionCode": 191,
   "fullVersionName": "2.4.150",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.166/ClaudeWorkbench-slim.apk",
-  "slimSha256": "8fa1f1571c395d3a4eff873a1508ae905dc986a0667fca408b0855878d2c1e3c",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.168/ClaudeWorkbench-slim.apk",
+  "slimSha256": "ccbcca5149226b897e87a836f7c4478edc70130df71de9fbba26a2854a9ca97e",
   "important": false,
-  "notes": "2.4.166 更新（精简包）\n\n- 电脑端/手机端卡片标题后分别加上电脑/手机图标。\n- 内置 Tailscale：控制面 IPv4 探活与 30 分钟缓存、失败重试前等待网络就绪；同 Wi-Fi/局域网优先直连，不再误走内置 Tailscale。\n- 内置 Tailscale 静态代理缓存按完整 URL 区分，手机页升级后立即取到新 m.css/m.js。\n- 手机页同步客户端 1.2.97：新建/下载按钮、搜索框、文件夹计数、文本选择条等界面调整。\n- 连接电脑端需客户端 1.2.97；手机本机页资源版本 170。已装好手机端环境可在 App 的「设置与日志 → 检查更新」安装精简包。"
+  "notes": "2.4.168 更新（精简包）\n\n- 手机页同步客户端 1.2.98：已发送消息里的引用对话显示来源标题，文件/文件夹引用显示为附件标签（文件名 + 图标，悬停看完整路径）。\n- 连接电脑端需客户端 1.2.98；手机本机页资源版本 171。已装好手机端环境可在 App 的「设置与日志 → 检查更新」安装精简包。"
 }

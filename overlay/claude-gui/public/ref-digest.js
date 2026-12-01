@@ -61,6 +61,42 @@
     return String(text || '').search(REF_BLOCK_RE) >= 0;
   }
 
+  const FILE_REF_RE = /(?:^|\n)\[引用的文件\/文件夹，请按需读取\][ \t]*\r?\n((?:- \[(?:文件|文件夹)\] [^\r\n]*(?:\r?\n|$))+)/;
+
+  /** 从引用块里读出被引用对话的标题，供已发送的消息气泡显示来源 */
+  function refSources(text) {
+    const blocks = String(text == null ? '' : text).match(REF_BLOCK_RE) || [];
+    const out = [];
+    for (const block of blocks) {
+      const re = /【引用\s*\d+】《([^》\n]*)》([^\n]*)/g;
+      let m;
+      while ((m = re.exec(block))) {
+        const folder = (/文件夹：([^\n·]*)/.exec(m[2] || '') || [])[1];
+        out.push({
+          title: oneLine(m[1]) || '未命名对话',
+          folder: String(folder || '').trim()
+        });
+      }
+    }
+    return out;
+  }
+
+  /** 去掉末尾的文件引用块，返回显示文字和文件清单 */
+  function stripFileRefs(text) {
+    const src = String(text == null ? '' : text).replace(/\r\n/g, '\n');
+    const m = FILE_REF_RE.exec(src);
+    if (!m) return { text: src.trim(), files: [] };
+    const files = [];
+    for (const line of m[1].split('\n')) {
+      const lm = /^- \[(文件|文件夹)\] (.+)$/.exec(line);
+      if (!lm) continue;
+      files.push({ isDir: lm[1] === '文件夹', path: lm[2].trim() });
+    }
+    const out = (src.slice(0, m.index) + src.slice(m.index + m[0].length))
+      .replace(/\n{3,}/g, '\n\n').trim();
+    return { text: out, files };
+  }
+
   function oneLine(s) {
     return String(s || '').replace(/\s+/g, ' ').trim();
   }
@@ -329,6 +365,8 @@
     excerpt,
     userExcerpt,
     hasBlock,
+    refSources,
+    stripFileRefs,
     toTurns,
     extractTerms,
     fmtTime

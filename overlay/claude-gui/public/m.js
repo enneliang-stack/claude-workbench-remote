@@ -1629,16 +1629,13 @@
 
   function userTextInfo(text) {
     let t = String(text || '');
-    let fileRef = false;
-    const marker = '[引用的文件/文件夹，请按需读取]';
-    const idx = t.indexOf(marker);
-    if (idx >= 0) {
-      fileRef = true;
-      t = t.slice(0, idx).trim();
-    }
     let ref = false;
+    let sources = [];
+    let files = [];
+    let fileRef = false;
     const digest = window.ClaudeRefDigest;
     if (digest && typeof digest.hasBlock === 'function' && digest.hasBlock(t)) {
+      sources = typeof digest.refSources === 'function' ? digest.refSources(t) : [];
       t = digest.stripBlock(t);
       ref = true;
     } else {
@@ -1648,8 +1645,39 @@
         ref = true;
       }
     }
+    if (digest && typeof digest.stripFileRefs === 'function') {
+      const info = digest.stripFileRefs(t);
+      t = info.text;
+      files = info.files;
+    } else {
+      const marker = '[引用的文件/文件夹，请按需读取]';
+      const idx = t.indexOf(marker);
+      if (idx >= 0) {
+        fileRef = true;
+        t = t.slice(0, idx).trim();
+      }
+    }
     const parsed = parseQuoteBlocks(t);
-    return { text: parsed.text, quotes: parsed.quotes, ref, fileRef };
+    return { text: parsed.text, quotes: parsed.quotes, ref, sources, files, fileRef };
+  }
+
+  function pathBaseName(p) {
+    const s = String(p || '').replace(/[\\/]+$/, '');
+    const m = s.match(/[^\\/]+$/);
+    return m ? m[0] : s;
+  }
+
+  /** 已发送气泡里显示引用来源/文件，不再只给一个笼统标签 */
+  function userChips(items) {
+    const row = el('div', 'user-chips');
+    for (const item of items) {
+      const chip = el('span', 'user-chip');
+      chip.title = item.tip;
+      chip.appendChild(el('span', 'user-chip-ic', item.icon));
+      chip.appendChild(el('span', 'user-chip-name', item.label));
+      row.appendChild(chip);
+    }
+    return row;
   }
 
   function compactDividerNode() {
@@ -1713,8 +1741,24 @@
     if (m.steer) d.appendChild(el('span', 'steer-tag', '插话'));
 
     const info = userTextInfo(m.text || '');
-    if (info.ref) d.appendChild(el('span', 'ref-tag', '引用对话 · 已按问题筛选'));
-    if (info.fileRef) d.appendChild(el('span', 'ref-tag', '引用文件'));
+    if (info.sources.length) {
+      d.appendChild(userChips(info.sources.map(s => ({
+        icon: '❝',
+        label: s.title || '未命名对话',
+        tip: '引自「' + (s.title || '未命名对话') + '」' + (s.folder ? '\n' + s.folder : '') + '\n· 已按问题筛选相关片段'
+      }))));
+    } else if (info.ref) {
+      d.appendChild(el('span', 'ref-tag', '引用对话 · 已按问题筛选'));
+    }
+    if (info.files.length) {
+      d.appendChild(userChips(info.files.map(f => ({
+        icon: f.isDir ? '📁' : '📄',
+        label: pathBaseName(f.path) || f.path,
+        tip: f.path + (f.isDir ? '（文件夹）' : '')
+      }))));
+    } else if (info.fileRef) {
+      d.appendChild(el('span', 'ref-tag', '引用文件'));
+    }
 
     // 图片放在文字前面，多张时三列小预览；手机页内联只加载缩略图，点开才取原图
     const imgs = (m.images || []).filter(img => img && (img.data || img.url));
