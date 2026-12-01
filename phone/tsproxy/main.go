@@ -107,6 +107,11 @@ func cacheableRequest(method, p string) bool {
 	return false
 }
 
+// 静态资源用完整 URI 做缓存键：页面升级会改 ?v=，不能只按路径命中旧缓存。
+func cacheKey(u *url.URL) string {
+	return u.RequestURI()
+}
+
 func cacheGet(key string) *cacheEntry {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
@@ -304,7 +309,7 @@ func modifyResponse(resp *http.Response) error {
 			resp.Body = io.NopCloser(bytes.NewReader(body))
 			resp.ContentLength = int64(len(body))
 			resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
-			cachePut(req.URL.Path, resp.Header, body)
+			cachePut(cacheKey(req.URL), resp.Header, body)
 			resp.Header.Set("Cache-Control", "public, max-age="+strconv.Itoa(clientCacheAge))
 		}
 	}
@@ -462,7 +467,7 @@ func main() {
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if cacheableRequest(r.Method, r.URL.Path) {
-			if e := cacheGet(r.URL.Path); e != nil {
+			if e := cacheGet(cacheKey(r.URL)); e != nil {
 				serveCached(w, r, e)
 				return
 			}

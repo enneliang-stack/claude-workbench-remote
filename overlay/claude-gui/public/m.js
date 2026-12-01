@@ -848,6 +848,13 @@
 
   function updateHeader() {
     const parts = [];
+    const cwd = String((S.conv && S.conv.cwd) || '').trim();
+    const folderName = cwd ? cwd.split(/[\\/]/).filter(Boolean).pop() : '';
+    if (folderName) {
+      parts.push('<span class="folder" title="' + escapeHtml(cwd) + '">' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>' +
+        '<span class="name">' + escapeHtml(folderName) + '</span></span>');
+    }
     const ctx = contextTokensOf(S.conv);
     if (ctx > 0) {
       const pct = Math.max(0, Math.min(1, ctx / 1000000));
@@ -859,13 +866,6 @@
         `<circle class="ctx-fill" cx="9" cy="9" r="6.4" pathLength="100" ` +
         `stroke-dasharray="${dash} 100" transform="rotate(-90 9 9)"/>` +
         `</svg><span class="ctx-pct">${dash}%</span></span>`);
-    }
-    const cwd = String((S.conv && S.conv.cwd) || '').trim();
-    const folderName = cwd ? cwd.split(/[\\/]/).filter(Boolean).pop() : '';
-    if (folderName) {
-      parts.push('<span class="folder" title="' + escapeHtml(cwd) + '">' +
-        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>' +
-        '<span class="name">' + escapeHtml(folderName) + '</span></span>');
     }
     if (S.pendingAsk) parts.push('<span class="wait">等待回答</span>');
     else if (S.pendingPerm) parts.push('<span class="wait">等待确认</span>');

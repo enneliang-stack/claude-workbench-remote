@@ -27,14 +27,26 @@ import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPInputStream;
+
+import javax.net.ssl.SNIHostName;
+import javax.net.ssl.SNIServerName;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 
 /**
  * 手机本机引擎：Alpine + proot + Node + Claude Code。
@@ -54,7 +66,7 @@ public final class LocalEngine {
                     + ALPINE_VERSION + "-aarch64.tar.gz"
     };
     private static final int SERVER_PORT = 4712;
-    private static final int ASSET_VERSION = 168;
+    private static final int ASSET_VERSION = 170;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
     private static final String FALLBACK_CLAUDE_VERSION = "2.1.319";
@@ -68,6 +80,18 @@ public final class LocalEngine {
     private static long cachedGuiTokenLength = -1;
 
     public static final int TS_PROXY_PORT = 4720;
+    private static final long TS_CONTROL_IP_TTL_MS = 30 * 60 * 1000L;
+    private static final String TS_CONTROL_HOST = "controlplane.tailscale.com";
+    private static final String[][] TS_HOSTS_FALLBACK = {
+            {"controlplane.tailscale.com", "192.200.0.104"},
+            {"controlplane.tailscale.com", "192.200.0.105"},
+            {"controlplane.tailscale.com", "192.200.0.106"},
+            {"controlplane.tailscale.com", "192.200.0.107"},
+            {"controlplane.tailscale.com", "192.200.0.110"},
+            {"controlplane.tailscale.com", "192.200.0.113"},
+            {"derp1c.tailscale.com", "104.248.8.210"}
+    };
+    private static volatile boolean tsIpProbePending;
 
     private static Process serverProcess;
     private static Thread watchThread;
@@ -992,6 +1016,10 @@ public final class LocalEngine {
     /**
      * 部分国内 5G 会返回 Tailscale 控制面的 IPv6，但实际没有 IPv6 路由。
      * 把控制面的 IPv4 写进 proot 的 /etc/hosts，让 tsnet 优先走 IPv4。
+     *
+     * 控制面是一个轮换的 IP 池，不同网络到各地址的连通性会有差异。这里优先复用
+     * 上次探活出的可用地址（命中缓存时零额外等待）；没有缓存时按 DNS 结果先启动，
+     * 5 秒后再后台探活供下一次启动/自动重试使用，不和首个握手抢带宽。
      */
     private static void ensureTsHosts(Context c) {
         try {
@@ -1007,43 +1035,191 @@ public final class LocalEngine {
                 }
                 if (!l.isEmpty()) keep.append(line).append('\n');
             }
-            StringBuilder add = new StringBuilder();
-            String[][] fallback = {
-                {"controlplane.tailscale.com", "192.200.0.104"},
-                {"controlplane.tailscale.com", "192.200.0.105"},
-                {"controlplane.tailscale.com", "192.200.0.106"},
-                {"controlplane.tailscale.com", "192.200.0.107"},
-                {"controlplane.tailscale.com", "192.200.0.110"},
-                {"controlplane.tailscale.com", "192.200.0.113"},
-                {"derp1c.tailscale.com", "104.248.8.210"}
-            };
-            for (String host : new String[]{
-                "controlplane.tailscale.com", "derp1c.tailscale.com", "login.tailscale.com"
-            }) {
-                boolean any = false;
-                try {
-                    for (InetAddress a : InetAddress.getAllByName(host)) {
-                        if (a instanceof Inet4Address) {
-                            add.append(a.getHostAddress()).append(' ').append(host).append('\n');
-                            any = true;
-                        }
-                    }
-                } catch (Exception e) {
-                    log(c, "解析 " + host + " 失败：" + e.getMessage());
-                }
-                if (!any) {
-                    for (String[] f : fallback) {
-                        if (f[0].equals(host)) {
-                            add.append(f[1]).append(' ').append(host).append('\n');
-                        }
-                    }
-                }
+
+            List<String> control = resolveTsHost(c, TS_CONTROL_HOST);
+            List<String> login = resolveTsHost(c, "login.tailscale.com");
+            List<String> derp = resolveTsHost(c, "derp1c.tailscale.com");
+            if (control.isEmpty()) control = fallbackTsHost(TS_CONTROL_HOST);
+            if (login.isEmpty()) login = fallbackTsHost("login.tailscale.com");
+            if (derp.isEmpty()) derp = fallbackTsHost("derp1c.tailscale.com");
+
+            String netKey = tsNetworkKey(c);
+            List<String> cached = cachedControlIps(c, netKey);
+            if (!cached.isEmpty()) {
+                control = cached;
+            } else if (!control.isEmpty() && !netKey.isEmpty()) {
+                startControlIpProbe(c, netKey, control);
             }
+
+            StringBuilder add = new StringBuilder();
+            for (String ip : control) {
+                add.append(ip).append(' ').append(TS_CONTROL_HOST).append('\n');
+            }
+            for (String ip : login) add.append(ip).append(" login.tailscale.com\n");
+            for (String ip : derp) add.append(ip).append(" derp1c.tailscale.com\n");
             writeFile(hosts, keep.toString() + add.toString());
             log(c, "内置 Tailscale hosts 已更新：" + add.toString().replace('\n', ' '));
         } catch (Exception e) {
             log(c, "写内置 Tailscale hosts 失败：" + e);
         }
+    }
+
+    private static List<String> resolveTsHost(Context c, String host) {
+        List<String> out = new ArrayList<>();
+        try {
+            for (InetAddress a : InetAddress.getAllByName(host)) {
+                if (a instanceof Inet4Address) {
+                    String ip = a.getHostAddress();
+                    if (!out.contains(ip)) out.add(ip);
+                }
+            }
+        } catch (Exception e) {
+            log(c, "解析 " + host + " 失败：" + e.getMessage());
+        }
+        return out;
+    }
+
+    private static List<String> fallbackTsHost(String host) {
+        List<String> out = new ArrayList<>();
+        for (String[] f : TS_HOSTS_FALLBACK) {
+            if (f[0].equals(host) && !out.contains(f[1])) out.add(f[1]);
+        }
+        return out;
+    }
+
+    /** 上次探活出的可用控制面地址；网络没变且未过期才复用。 */
+    private static List<String> cachedControlIps(Context c, String netKey) {
+        if (netKey.isEmpty()) return new ArrayList<>();
+        String savedNet = LocalConfig.tsControlIpsNet(c);
+        long savedAt = LocalConfig.tsControlIpsAt(c);
+        if (savedNet.isEmpty() || !savedNet.equals(netKey)) return new ArrayList<>();
+        if (savedAt <= 0 || System.currentTimeMillis() - savedAt > TS_CONTROL_IP_TTL_MS) {
+            return new ArrayList<>();
+        }
+        List<String> out = new ArrayList<>();
+        for (String ip : LocalConfig.tsControlIps(c).split(",")) {
+            ip = ip.trim();
+            if (!ip.isEmpty() && isIpv4(ip)) out.add(ip);
+        }
+        return out;
+    }
+
+    private static boolean isIpv4(String s) {
+        try {
+            return InetAddress.getByName(s) instanceof Inet4Address;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 当前活动网络标识，用来判断探活结果是否还能复用。 */
+    private static String tsNetworkKey(Context c) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return "";
+            Network n = cm.getActiveNetwork();
+            if (n == null) return "";
+            return n.toString() + "/" + activeNetworkInterface(c);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 后台并行探活控制面 IPv4（TLS+SNI），只缓存真正握手成功的地址。 */
+    private static void startControlIpProbe(Context c, String netKey, List<String> candidates) {
+        if (tsIpProbePending || candidates.isEmpty()) return;
+        final List<String> ips = new ArrayList<>();
+        for (String ip : candidates) {
+            if (ip.isEmpty() || !isIpv4(ip) || ips.contains(ip)) continue;
+            ips.add(ip);
+            if (ips.size() >= 12) break;
+        }
+        if (ips.isEmpty()) return;
+        tsIpProbePending = true;
+        Thread t = new Thread(() -> {
+            try {
+                // 先让首次连接跑起来，探活不和 tsnet 的首个握手抢带宽。
+                Thread.sleep(5000);
+                List<String> good = probeControlIps(ips, 1500);
+                if (good.isEmpty()) {
+                    log(c, "控制面 IP 探活：0/" + ips.size() + " 可用");
+                    return;
+                }
+                LocalConfig.saveTsControlIps(c, netKey, joinIps(good));
+                log(c, "控制面 IP 探活：" + good.size() + "/" + ips.size() + " 可用");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                tsIpProbePending = false;
+            }
+        }, "ts-ip-probe");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static List<String> probeControlIps(List<String> ips, int timeoutMs) {
+        final Map<String, Long> good = Collections.synchronizedMap(new HashMap<String, Long>());
+        final CountDownLatch latch = new CountDownLatch(ips.size());
+        for (final String ip : ips) {
+            Thread t = new Thread(() -> {
+                Socket plain = null;
+                SSLSocket ssl = null;
+                long started = System.currentTimeMillis();
+                try {
+                    plain = new Socket();
+                    plain.connect(new InetSocketAddress(ip, 443), timeoutMs);
+                    SSLSocketFactory sf = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                    ssl = (SSLSocket) sf.createSocket(plain, TS_CONTROL_HOST, 443, true);
+                    plain = null;
+                    ssl.setSoTimeout(timeoutMs);
+                    SSLParameters params = ssl.getSSLParameters();
+                    List<SNIServerName> names = new ArrayList<>();
+                    names.add(new SNIHostName(TS_CONTROL_HOST));
+                    params.setServerNames(names);
+                    ssl.setSSLParameters(params);
+                    ssl.startHandshake();
+                    good.put(ip, System.currentTimeMillis() - started);
+                } catch (Exception ignored) {
+                } finally {
+                    if (ssl != null) {
+                        try {
+                            ssl.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (plain != null) {
+                        try {
+                            plain.close();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    latch.countDown();
+                }
+            }, "ts-ip-probe");
+            t.setDaemon(true);
+            t.start();
+        }
+        try {
+            latch.await(timeoutMs * 2L + 500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        List<String> out = new ArrayList<>();
+        synchronized (good) {
+            List<Map.Entry<String, Long>> entries = new ArrayList<>(good.entrySet());
+            entries.sort((a, b) -> Long.compare(a.getValue(), b.getValue()));
+            for (Map.Entry<String, Long> e : entries) out.add(e.getKey());
+        }
+        return out;
+    }
+
+    private static String joinIps(List<String> ips) {
+        StringBuilder b = new StringBuilder();
+        for (String ip : ips) {
+            if (b.length() > 0) b.append(',');
+            b.append(ip);
+        }
+        return b.toString();
     }
 
     /**
@@ -1284,7 +1460,7 @@ public final class LocalEngine {
                         if (attempt < 2) {
                             log(c, "内置 Tailscale 连接失败，自动重试一次：" + err);
                             progress(listener, "内置 Tailscale 连接失败，正在自动重试…");
-                            sleepBeforeTsRetry();
+                            sleepBeforeTsRetry(c);
                             startTailscaleProxy(c, listener, attempt + 1);
                             return;
                         }
@@ -1298,7 +1474,7 @@ public final class LocalEngine {
                     if (attempt < 2) {
                         log(c, "内置 Tailscale 进程退出，自动重试一次");
                         progress(listener, "内置 Tailscale 启动失败，正在自动重试…");
-                        sleepBeforeTsRetry();
+                        sleepBeforeTsRetry(c);
                         startTailscaleProxy(c, listener, attempt + 1);
                         return;
                     }
@@ -1310,7 +1486,7 @@ public final class LocalEngine {
             if (attempt < 2) {
                 log(c, "内置 Tailscale 连接超时（" + (timeout / 1000) + "s），自动重试一次");
                 progress(listener, "内置 Tailscale 连接超时，正在自动重试…");
-                sleepBeforeTsRetry();
+                sleepBeforeTsRetry(c);
                 startTailscaleProxy(c, listener, attempt + 1);
                 return;
             }
@@ -1318,12 +1494,37 @@ public final class LocalEngine {
         }
     }
 
-    private static void sleepBeforeTsRetry() throws IOException {
+    /**
+     * 失败重试前等网络就绪：网络切换时 Android 可能已经报告网卡，但数据还没通。
+     * 最多等 2 秒，只在失败重试路径里，不影响正常首连速度。
+     */
+    private static void sleepBeforeTsRetry(Context c) throws IOException {
+        long deadline = System.currentTimeMillis() + 2000;
+        while (System.currentTimeMillis() < deadline && !isNetworkValidated(c)) {
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("内置 Tailscale 重试已取消");
+            }
+        }
         try {
-            Thread.sleep(1500);
+            Thread.sleep(800);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("内置 Tailscale 重试已取消");
+        }
+    }
+
+    private static boolean isNetworkValidated(Context c) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            Network n = cm.getActiveNetwork();
+            NetworkCapabilities caps = n == null ? null : cm.getNetworkCapabilities(n);
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        } catch (Exception e) {
+            return false;
         }
     }
 

@@ -671,11 +671,11 @@ public class MainActivity extends Activity {
 
         homePcStatus = text("", 12, BLUE);
         page.addView(card("电脑端", "远程连接你的电脑，使用完整仓库和工具链", BLUE,
-            homePcStatus, this::openPcMode), marginTop(dp(26)));
+            R.drawable.ic_home_pc, homePcStatus, this::openPcMode), marginTop(dp(26)));
 
         homePhoneStatus = text("", 12, ORANGE);
         page.addView(card("手机端", "直接在这台手机上运行 Claude Code", ORANGE,
-            homePhoneStatus, this::openPhoneMode), marginTop(dp(14)));
+            R.drawable.ic_home_phone, homePhoneStatus, this::openPhoneMode), marginTop(dp(14)));
 
         page.addView(buildHomeSettingsCard(), marginTop(dp(18)));
 
@@ -767,7 +767,8 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    private LinearLayout card(String title, String subtitle, int accent, TextView status, Runnable onClick) {
+    private LinearLayout card(String title, String subtitle, int accent, int iconRes,
+                              TextView status, Runnable onClick) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(18), dp(16), dp(18), dp(14));
@@ -779,9 +780,22 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titleWrap = new LinearLayout(this);
+        titleWrap.setOrientation(LinearLayout.HORIZONTAL);
+        titleWrap.setGravity(Gravity.CENTER_VERTICAL);
         TextView t = text(title, 20, FG);
         t.setTypeface(Typeface.DEFAULT_BOLD);
-        row.addView(t, new LinearLayout.LayoutParams(0,
+        titleWrap.addView(t);
+        if (iconRes != 0) {
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(iconRes);
+            icon.setColorFilter(accent);
+            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(dp(20), dp(20));
+            ip.leftMargin = dp(7);
+            titleWrap.addView(icon, ip);
+        }
+        row.addView(titleWrap, new LinearLayout.LayoutParams(0,
             ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         TextView arrow = text("›", 24, accent);
         row.addView(arrow);
@@ -947,15 +961,19 @@ public class MainActivity extends Activity {
             final boolean cellular = isCellularNetwork();
             final boolean tsEnabled = LocalConfig.tsEnabled(MainActivity.this)
                 && !LocalConfig.tsPcUrl(MainActivity.this).isEmpty();
-            final boolean lanReachable = !cellular && hasReachableLanCandidate(pcUrls);
-            final boolean skipLan = cellular || !lanReachable;
+            // 只要 Wi-Fi/以太网还连着、配置里有同网段的 LAN 地址，就先试局域网。
+            // 有些手机 Wi-Fi 没有成为默认网络时 activeNetwork 仍是蜂窝，
+            // 不能因此直接跳过局域网、把页面绕去内置 Tailscale。
+            final boolean lanReachable = hasReachableLanCandidate(pcUrls);
+            final boolean skipLan = !lanReachable;
             String found = null;
             boolean builtinTried = false;
 
-            // 5G/蜂窝网络下家里 Wi-Fi 地址一定不通。直接启动内置 Tailscale，
-            // 不再先等 LAN + Tailscale 两次连接超时（旧版这里要白等约 8 秒）。
-            if (cellular && tsEnabled) {
+            // 确认没有可用局域网时才直接启动内置 Tailscale，
+            // 不再先等 LAN + Tailscale 两次连接超时。
+            if (cellular && !lanReachable && tsEnabled) {
                 builtinTried = true;
+                LocalEngine.log(this, "没有可用局域网，使用内置 Tailscale");
                 found = startBuiltinAndProbe(generation);
             }
 
@@ -974,6 +992,7 @@ public class MainActivity extends Activity {
 
             // 配置的地址都不通时，再启动内置 tsnet 代理（不依赖 Tailscale App）。
             if (found == null && !builtinTried && tsEnabled) {
+                LocalEngine.log(this, "配置地址都不可达，使用内置 Tailscale");
                 found = startBuiltinAndProbe(generation);
             }
             final String target = found;
@@ -1101,7 +1120,8 @@ public class MainActivity extends Activity {
             if (!"pc".equals(last)) return;
             if (!LocalConfig.tsEnabled(this) || LocalConfig.tsPcUrl(this).isEmpty()) return;
             if (LocalEngine.isTailscaleProxyRunning()) return;
-            boolean needTailscale = isCellularNetwork() || !hasReachableLanCandidate(pcUrls);
+            // 有同网段 Wi-Fi/以太网时优先 LAN，不在打开 App 时就预热 Tailscale。
+            boolean needTailscale = !hasReachableLanCandidate(pcUrls);
             if (!needTailscale) return;
             handler.postDelayed(this::startTailscalePrewarm, 100);
         } catch (Exception ignored) {
@@ -1168,7 +1188,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 当前 Wi-Fi 是否和某个配置的 LAN 地址在同一网段；不同网段就不用探它。 */
+    /** 当前 Wi-Fi/以太网是否和某个配置的 LAN 地址在同一网段；纯蜂窝下为 false。 */
     private boolean hasReachableLanCandidate(List<String> urls) {
         for (String u : urls) {
             if (isPrivateLanUrl(u) && isOnSameSubnetAs(u)) return true;
@@ -1180,16 +1200,19 @@ public class MainActivity extends Activity {
         try {
             String host = Uri.parse(url).getHost();
             if (host == null) return false;
-            // 主机名/ .local 无法在不确定网络的情况下解析，交给短超时探测。
-            if (!host.matches("\\d+\\.\\d+\\.\\d+\\.\\d+")) return true;
-            InetAddress target = InetAddress.getByName(host);
-            if (!(target instanceof Inet4Address)) return true;
+            boolean numeric = host.matches("\\d+\\.\\d+\\.\\d+\\.\\d+");
+            long want = 0;
+            if (numeric) {
+                InetAddress target = InetAddress.getByName(host);
+                if (!(target instanceof Inet4Address)) return true;
+                want = ipv4ToLong(target);
+            }
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
             if (cm == null) return true;
-            long want = ipv4ToLong(target);
-            boolean sawLan = false;
             // 不能只看 activeNetwork：官方 Tailscale App 会占 VPN 通道，
             // 活动网络可能是 100.x 的 VPN，而不是 Wi-Fi。这里单独看 Wi-Fi/以太网。
+            boolean sawLan = false;
+            boolean sawIpv4 = false;
             for (Network n : cm.getAllNetworks()) {
                 NetworkCapabilities caps = cm.getNetworkCapabilities(n);
                 if (caps == null) continue;
@@ -1198,19 +1221,24 @@ public class MainActivity extends Activity {
                     continue;
                 }
                 sawLan = true;
+                // 主机名/.local 无法在不确定网络的情况下解析，有局域网网卡就交给短超时探测。
+                if (!numeric) return true;
                 LinkProperties lp = cm.getLinkProperties(n);
                 if (lp == null) continue;
                 for (LinkAddress la : lp.getLinkAddresses()) {
                     InetAddress local = la.getAddress();
                     if (!(local instanceof Inet4Address)) continue;
+                    sawIpv4 = true;
                     int prefix = la.getPrefixLength();
                     if (prefix < 0 || prefix > 32) continue;
                     long mask = prefix == 0 ? 0L : (0xffffffffL << (32 - prefix)) & 0xffffffffL;
                     if ((ipv4ToLong(local) & mask) == (want & mask)) return true;
                 }
             }
-            // 没有 Wi-Fi/以太网信息时交给短超时探测，避免误跳过。
-            return !sawLan;
+            // Wi-Fi/以太网还连着但还没拿到 IPv4（刚连上/正在切换）时，交给短超时探测。
+            if (sawLan && !sawIpv4) return true;
+            // 没有 Wi-Fi/以太网网卡，或网段对不上：纯蜂窝下别再白探 LAN。
+            return false;
         } catch (Exception e) {
             return true;
         }

@@ -183,6 +183,21 @@ func TestModifyResponseIdentityStillCaches(t *testing.T) {
 	}
 }
 
+func TestCacheKeyIncludesQuery(t *testing.T) {
+	resetCache()
+	body := []byte("body-v1")
+	resp := makeResponse(http.MethodGet, "/m.css?v=20261201i", "text/css", "no-cache", body, false)
+	if err := modifyResponse(resp); err != nil {
+		t.Fatal(err)
+	}
+	if cacheGet("/m.css?v=20261201i") == nil {
+		t.Fatal("versioned asset should be cached under its full URI")
+	}
+	if cacheGet("/m.css?v=20261201j") != nil {
+		t.Fatal("different ?v= must not hit the old cache entry")
+	}
+}
+
 func TestCachePutGet(t *testing.T) {
 	cacheMu.Lock()
 	cache = make(map[string]*cacheEntry)

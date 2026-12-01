@@ -89,10 +89,20 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .new-btn {
   border: 0; border-radius: 11px; width: 38px; height: 38px;
-  background: var(--accent); color: var(--accent-ink);
-  font-size: 24px; line-height: 1; font-weight: 600; cursor: pointer;
+  background: transparent; color: var(--accent);
+  display: grid; place-items: center; padding: 0; cursor: pointer;
 }
-.new-btn:active { filter: brightness(.9); }
+.new-btn svg {
+  width: 24px; height: 24px; display: block;
+  fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.new-btn:active { opacity: .65; }
+/* 新建对话放在搜索行，和搜索框同高；顶栏下载按钮不再带边框 */
+.search-wrap .new-btn { width: 38px; height: 38px; }
+.hd-right .downloads-btn {
+  width: 38px; height: 38px; border: 0; background: transparent;
+}
 .balance-btn {
   border: 1px solid var(--line); background: var(--panel);
   color: var(--muted); border-radius: 999px; padding: 5px 9px;
@@ -115,6 +125,7 @@ button { -webkit-tap-highlight-color: transparent; }
   display: flex; align-items: center; gap: 4px;
   font-size: 11px; color: var(--muted); margin-top: 1px;
   min-width: 0; overflow: hidden;
+  padding-left: 2.5px;
 }
 .chat-meta .meta-sep { color: var(--faint); flex: 0 0 auto; }
 /* 上下文用量：小圆环的填充比例和颜色随占用变化 */
@@ -163,10 +174,10 @@ button { -webkit-tap-highlight-color: transparent; }
 /* ---------- 搜索 / 列表 ---------- */
 .search-wrap {
   flex: 0 0 auto; padding: 10px 12px 4px;
-  display: flex; align-items: center; gap: 7px;
+  display: flex; align-items: center; gap: 8px;
 }
 .search-wrap input {
-  flex: 1; min-width: 0; height: 46px; border: 1px solid var(--line); background: var(--panel);
+  flex: 1; min-width: 0; height: 38px; border: 1px solid var(--line); background: var(--panel);
   border-radius: 11px; padding: 0 12px; outline: none;
   font-size: 16px;
 }
@@ -185,8 +196,9 @@ button { -webkit-tap-highlight-color: transparent; }
 .downloads-btn:active { background: var(--panel-2); }
 
 .conv-list { flex: 1; overflow-y: auto; padding: 4px 10px calc(24px + var(--safe-bottom)); -webkit-overflow-scrolling: touch; }
-.folder { margin-top: 0; }
-.folder:first-child { margin-top: 10px; }
+/* 列表分组用 .folder；必须限定在对话列表内，避免命中标题栏里的文件夹标签 */
+.conv-list > .folder { margin-top: 0; }
+.conv-list > .folder:first-child { margin-top: 10px; }
 .folder-body { padding-bottom: 10px; }
 .folder-head-sticky { position: sticky; top: -4px; z-index: 5; background: var(--bg); }
 .folder-head {
@@ -1446,8 +1458,8 @@ body { line-height: 1.58; }
 }
 .sel-toolbar {
   position: fixed; z-index: 1200;
-  display: flex; align-items: center; gap: 2px;
-  padding: 4px; border-radius: 12px;
+  display: flex; align-items: center; gap: 0;
+  padding: 3px; border-radius: 10px;
   background: rgba(32, 37, 45, .98);
   border: 1px solid #3a424e;
   box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
@@ -1457,7 +1469,7 @@ body { line-height: 1.58; }
 .sel-toolbar.below { transform: translate(-50%, 0); }
 .sel-toolbar button {
   border: 0; background: transparent; color: var(--text);
-  padding: 7px 10px; border-radius: 8px; font-size: 12.5px;
+  padding: 4px 8px; border-radius: 7px; font-size: 12.5px;
 }
 .sel-toolbar button:active { background: var(--panel-2); }
 

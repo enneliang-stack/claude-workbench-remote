@@ -159,6 +159,27 @@ public final class LocalConfig {
         }
     }
 
+    /** 上次探活出的控制面可用 IPv4（逗号分隔）。 */
+    public static String tsControlIps(Context c) {
+        return prefs(c).getString("ts_control_ips", "");
+    }
+
+    public static String tsControlIpsNet(Context c) {
+        return prefs(c).getString("ts_control_ips_net", "");
+    }
+
+    public static long tsControlIpsAt(Context c) {
+        return prefs(c).getLong("ts_control_ips_at", 0);
+    }
+
+    public static void saveTsControlIps(Context c, String net, String ips) {
+        prefs(c).edit()
+            .putString("ts_control_ips", ips == null ? "" : ips)
+            .putString("ts_control_ips_net", net == null ? "" : net)
+            .putLong("ts_control_ips_at", System.currentTimeMillis())
+            .apply();
+    }
+
     public static boolean hasAllFilesAccess(Context c) {
         if (Build.VERSION.SDK_INT >= 30) {
             return Environment.isExternalStorageManager();
