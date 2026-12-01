@@ -1,12 +1,12 @@
 {
-  "versionCode": 203,
-  "versionName": "2.4.162",
+  "versionCode": 205,
+  "versionName": "2.4.164",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.150/ClaudeWorkbench-full.apk",
   "sha256": "86a6e52c2f2b571a1d1fedd3f20e1a553578c828964ea605c38a8eca84d6695a",
   "fullVersionCode": 191,
   "fullVersionName": "2.4.150",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.162/ClaudeWorkbench-slim.apk",
-  "slimSha256": "25e58fc38dccb275e271347d24a0a733abeb0164bd1c6945dbfce4c5fb8b40a2",
-  "important": true,
-  "notes": "2.4.162 更新（精简包，重要更新）\n\n- 手机页同步 PC 1.2.94 的结论图片与「生成的文件」卡片：目录上下文跨行补全、模型自带 Markdown 图片也进卡片、卡片按正文出现顺序排列、默认显示 3 条可展开。\n- 结论图片自动预览最多 6 张，模型自带图片不占上限；预览/截图/渲染/效果图优先，其次 GIF > PNG > JPG > JPEG > WEBP，最后按正文顺序；同一句图片放不下时整句跳过。\n- 连接电脑端时由电脑端提供页面，电脑端需更新到 1.2.94；手机本机模式需要本版 APK，资源版本 165。电脑路径在手机本机模式无法读取，本机模式只显示手机可访问的路径。\n\n已装好手机端环境，可在 App 的「设置与日志 → 检查更新」安装精简包。首次安装请先用 2.4.150 完整包安装环境，再更新至本版。"
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.164/ClaudeWorkbench-slim.apk",
+  "slimSha256": "411b8c30caa6bf087e8ce6260f0033308815c4e8f12d9a185b9ee6a7f0e69056",
+  "important": false,
+  "notes": "2.4.164 更新（精简包）\n\n- 手机页同步客户端 1.2.96：对话列表文件夹栏吸顶；搜索框和下载按钮对齐、下载按钮换成下载图标；聊天页标题下显示当前对话所在文件夹。\n- 手机页工作台状态入口移到对话页右上角，新增子智能体详情弹层（思考/工具分组、运行状态、嵌套返回）；推理档位收进「对话设置」，顶部模式角标改为电脑/手机图标。\n- 通知栏去掉右侧大图标。\n- 连接电脑端需客户端 1.2.96；手机本机页资源版本 168。已装好手机端环境可在 App 的「设置与日志 → 检查更新」安装精简包。"
 }
