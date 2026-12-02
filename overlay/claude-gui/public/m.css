@@ -1330,6 +1330,7 @@ body { line-height: 1.58; }
 }
 
 /* 对话列表 */
+.filter-row, .conv-list { touch-action: pan-y pinch-zoom; }
 .filter-row {
   flex: 0 0 auto; display: flex; gap: 7px;
   padding-top: 2px; padding-bottom: 6px;
@@ -1884,6 +1885,7 @@ html[data-theme="light"] .banner.tip {
 html[data-theme="light"] .banner-btn {
   border-color: #e5cdb2; background: #fff4e8; color: #8a5a2f;
 }
+html[data-theme="light"] .filter-chip.on { border-color: var(--accent); }
 html[data-theme="light"] .folder-head .fcount { background: var(--panel-2); }
 html[data-theme="light"] .search-wrap input:focus,
 html[data-theme="light"] .composer textarea:focus,

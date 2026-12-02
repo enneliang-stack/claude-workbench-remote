@@ -706,6 +706,11 @@
 
     if (!total) {
       box.innerHTML = emptyState(q);
+    } else if (!S.convId && box.querySelector('.list-running')) {
+      // Rebuilt rows and collapsed folder headers share the document's rotation phase.
+      for (const animation of box.getAnimations?.({ subtree: true }) || []) {
+        if (animation.animationName === 'agentSpinMobile') animation.startTime = 0;
+      }
     }
     updateFilterChips();
     if (!$('#convActions').hidden && actionConversation) {
@@ -791,6 +796,44 @@
     const above = rect.top - card.offsetHeight - 5;
     card.style.top = Math.max(top, Math.min(above < top ? rect.bottom + 5 : above, bottom - card.offsetHeight)) + 'px';
     card.style.left = Math.max(left, Math.min(rect.left + (rect.width - card.offsetWidth) / 2, right - card.offsetWidth)) + 'px';
+  }
+
+  function setListFilter(filter) {
+    if (filter === S.filter) return;
+    S.filter = filter;
+    renderList();
+  }
+
+  function bindListFilters() {
+    const screen = $('#listScreen');
+    const tabs = $('#filterRow');
+    tabs.addEventListener('click', e => {
+      const tab = e.target.closest('[data-filter]');
+      if (tab) setListFilter(tab.dataset.filter);
+    });
+    let start = null;
+    screen.addEventListener('touchstart', e => {
+      start = e.touches.length === 1 && e.target.closest('#convList, #filterRow') ? e.touches[0] : null;
+    }, { passive: true });
+    screen.addEventListener('touchmove', e => {
+      if (!start) return;
+      const point = e.touches[0];
+      const dy = Math.abs(point.clientY - start.clientY);
+      if (e.defaultPrevented || (dy > 10 && dy >= Math.abs(point.clientX - start.clientX))) start = null;
+    }, { passive: true });
+    screen.addEventListener('touchcancel', () => { start = null; }, { passive: true });
+    screen.addEventListener('touchend', e => {
+      const from = start;
+      start = null;
+      if (!from || e.defaultPrevented || !$('#convActions').hidden) return;
+      const point = e.changedTouches[0];
+      const dx = point.clientX - from.clientX;
+      if (Math.abs(dx) < 48 || Math.abs(dx) < 1.5 * Math.abs(point.clientY - from.clientY)) return;
+      if (e.cancelable) e.preventDefault(); // A completed swipe, including at the first/last tab, must not tap a row.
+      const active = tabs.querySelector('.on');
+      const next = dx < 0 ? active.nextElementSibling : active.previousElementSibling;
+      if (next) setListFilter(next.dataset.filter);
+    }, { passive: false });
   }
 
   function updateFilterChips() {
@@ -8960,18 +9003,12 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     window.visualViewport?.addEventListener('resize', reposition);
     window.visualViewport?.addEventListener('scroll', reposition);
     $('#searchInput').addEventListener('input', renderList);
-    const filterRow = $('#filterRow');
-    if (filterRow) filterRow.addEventListener('click', e => {
-      const b = e.target.closest('[data-filter]');
-      if (!b) return;
-      S.filter = b.dataset.filter || 'all';
-      renderList();
-    });
+    bindListFilters();
     $('#convList').addEventListener('click', e => {
       const b = e.target.closest('[data-empty-act]');
       if (!b) return;
       if (b.dataset.emptyAct === 'new') openSheet();
-      else { S.filter = 'all'; renderList(); }
+      else setListFilter('all');
     });
     const todoToggle = $('#todoToggle');
     if (todoToggle) todoToggle.onclick = toggleTodoBar;
