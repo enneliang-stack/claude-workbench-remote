@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="/icon-180.png?v=20261127j">
 <link rel="icon" href="/icon-192.png?v=20261127j" type="image/png">
 <title>Claude Code 工作台</title>
-<link rel="stylesheet" href="/m.css?v=20261201p">
+<link rel="stylesheet" href="/m.css?v=20261202e">
 </head>
 <body>
 <div id="app">
@@ -112,6 +112,14 @@
         <input id="pathInput" autocomplete="off" spellcheck="false">
         <button id="pathGo" class="mini-btn" type="button">打开</button>
       </div>
+    </div>
+  </div>
+
+  <div id="convActions" class="sheet conv-actions" role="dialog" aria-label="对话操作" hidden>
+    <div class="conv-actions-card">
+      <button type="button" id="convPin">置顶</button>
+      <button type="button" id="convMove">移至其他文件夹</button>
+      <button type="button" id="convActionDelete">删除</button>
     </div>
   </div>
 
@@ -262,11 +270,12 @@
       <header class="sheet-hd">
         <b>已下载文件</b>
         <div class="sheet-hd-actions">
+          <button id="downloadsRetry" class="sheet-hd-text-btn" type="button" hidden>重试</button>
           <button id="downloadsSelect" class="sheet-hd-text-btn" type="button" title="多选">多选</button>
           <button id="downloadsClose" class="icon-btn" title="关闭">×</button>
         </div>
       </header>
-      <div class="sheet-note" id="downloadsNote">文件保存在手机 App 的下载目录</div>
+      <div class="sheet-note" id="downloadsNote" role="status">文件保存在手机 App 的下载目录</div>
       <div id="downloadsList" class="downloads-list"></div>
       <div id="downloadsActions" class="downloads-actions" hidden>
         <button id="downloadsSelectAll" type="button" class="btn">全选</button>
@@ -344,24 +353,26 @@
     </div>
   </div>
 
-  <div id="imgViewer" class="img-viewer" hidden>
-    <div id="imgViewerStage" class="img-viewer-stage">
-      <div id="imgViewerTrack" class="img-viewer-track">
-        <div class="img-viewer-cell"><img id="imgViewerPrevImg" alt=""></div>
-        <div class="img-viewer-cell"><img id="imgViewerImg" alt="查看图片"></div>
-        <div class="img-viewer-cell"><img id="imgViewerNextImg" alt=""></div>
+  <div id="imgViewer" class="img-viewer" role="dialog" aria-label="图片预览" tabindex="-1" hidden>
+    <div class="img-viewer-media">
+      <div id="imgViewerStage" class="img-viewer-stage">
+        <div id="imgViewerTrack" class="img-viewer-track">
+          <div class="img-viewer-cell"><img id="imgViewerPrevImg" alt=""></div>
+          <div class="img-viewer-cell"><img id="imgViewerImg" alt="查看图片"></div>
+          <div class="img-viewer-cell"><img id="imgViewerNextImg" alt=""></div>
+        </div>
       </div>
+      <div id="imgViewerCount" class="img-viewer-count" hidden></div>
+      <button id="imgViewerPrev" class="img-viewer-nav prev" type="button" aria-label="上一张">‹</button>
+      <button id="imgViewerNext" class="img-viewer-nav next" type="button" aria-label="下一张">›</button>
+      <button id="imgViewerClose" type="button" aria-label="关闭">×</button>
     </div>
-    <div id="imgViewerCount" class="img-viewer-count" hidden></div>
-    <button id="imgViewerPrev" class="img-viewer-nav prev" type="button" aria-label="上一张">‹</button>
-    <button id="imgViewerNext" class="img-viewer-nav next" type="button" aria-label="下一张">›</button>
-    <button id="imgViewerClose" type="button" aria-label="关闭">×</button>
   </div>
 
   <div id="toast" class="toast" hidden></div>
 </div>
 <script>window.__GUI_TOKEN__ = "__TOKEN__";</script>
 <script src="/ref-digest.js?v=20261201p"></script>
-<script src="/m.js?v=20261201p"></script>
+<script src="/m.js?v=20261202f"></script>
 </body>
 </html>

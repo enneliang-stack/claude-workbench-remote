@@ -61,6 +61,7 @@
     collapsedFolders: new Set(),
     drafts: new Map(),      // convId -> { text, images, refs, files, quotes }
     downloads: [],          // 手机 App 已下载的文件
+    downloadsReadFailed: false,
     downloadSelecting: false,
     downloadSel: new Set(),
     status: { data: null, open: false, loading: false, timer: 0 },
@@ -202,6 +203,7 @@
     const request = api('/api/bootstrap').then(data => {
       if (bootRequest !== request) return;
       S.boot = data;
+      applyFolderOrder(data.desktopFolderOrder);
       showStateSaveWarning(data.stateSaveStatus);
       renderList();
     }).finally(() => {
@@ -293,6 +295,7 @@
       for (const r of records) {
         const el = r.target;
         if (!el || !el.id) continue;
+        if (el !== viewer) el.classList.toggle('over-image-viewer', !el.hidden && sheetStack.includes(viewer));
         if (el.hidden) {
           const i = sheetStack.lastIndexOf(el);
           if (i >= 0) sheetStack.splice(i, 1);
@@ -323,6 +326,7 @@
     if (!sheetStack.length) return false;
     const top = sheetStack.pop();
     if (top.id === 'imgViewer') closeImageViewer();
+    else if (top.id === 'folderSheet') closeFolderPicker();
     else if (top.id === 'agentSheet') closeAgentSheet();
     else if (top.id === 'statusSheet') closeStatusSheet();
     else top.hidden = true;
@@ -365,22 +369,231 @@
       `<button type="button" class="empty-act primary" data-empty-act="new">新建对话</button></div>`;
   }
 
+  function conversationRow(c, cwd) {
+    const row = el('button', 'conv-row' + (c.running ? ' running' : ''));
+    row.type = 'button';
+    row.dataset.convId = c.id;
+    row.setAttribute('aria-haspopup', 'dialog');
+    const badges = [];
+    if (c.running) badges.push('<span class="badge run"><i class="run-dot"></i>运行中</span>');
+    if (c.waiting) badges.push('<span class="badge wait">待确认</span>');
+    const unread = S.unread.has(c.id) && !c.running && !c.waiting;
+    row.innerHTML =
+      `<div class="conv-top">` +
+      `<span class="conv-title">${unread ? '<i class="unread-dot"></i>' : ''}${escapeHtml(c.title || '未命名对话')}</span>` +
+      `<span class="conv-time">${escapeHtml(convTime(c.updatedAt))}</span></div>` +
+      `<div class="conv-sub"><span class="conv-preview">${escapeHtml(c.preview || '')}</span>${badges.join('')}</div>`;
+    let pressTimer = 0;
+    let longPressed = false;
+    let pressX, pressY;
+    const clearPress = () => clearTimeout(pressTimer);
+    const showActions = () => {
+      clearPress();
+      if (!row.isConnected) return;
+      longPressed = true;
+      openConvActions(row, c, cwd);
+    };
+    row.addEventListener('pointerdown', e => {
+      if (!e.isPrimary || e.button !== 0) return;
+      longPressed = false;
+      pressX = e.clientX;
+      pressY = e.clientY;
+      clearPress();
+      pressTimer = setTimeout(showActions, 550);
+    });
+    row.addEventListener('pointermove', e => {
+      if (Math.abs(e.clientX - pressX) > 10 || Math.abs(e.clientY - pressY) > 10) clearPress();
+    });
+    for (const name of ['pointerup', 'pointercancel', 'pointerleave']) row.addEventListener(name, clearPress);
+    row.addEventListener('contextmenu', e => e.preventDefault());
+    row.onkeydown = e => {
+      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+        e.preventDefault();
+        showActions();
+        $('#convPin').focus();
+      }
+    };
+    row.onclick = e => {
+      if (longPressed) {
+        longPressed = false;
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      openConv(c.id);
+    };
+    return row;
+  }
+
+  let folderOrder = { revision: 0, paths: [] };
+  let folderTouch = null;
+  let folderRenderDeferred = false;
+
+  function applyFolderOrder(order) {
+    if (!order || !Number.isSafeInteger(order.revision) || !Array.isArray(order.paths) ||
+        order.revision <= folderOrder.revision) return false;
+    folderOrder = order;
+    return true;
+  }
+
+  function orderedConversationFolders() {
+    const folders = S.boot?.folders || [];
+    if (!folderOrder.paths.length) return folders;
+    const known = new Map(folders.map(f => [folderKey(f.path), f]));
+    const ranked = new Set(folderOrder.paths.map(path => known.get(folderKey(path))).filter(Boolean));
+    const ordered = [...ranked];
+    let index = 0;
+    // 新发现的目录沿用服务端的原位置，已排序目录只交换各自占用的位置。
+    return folders.map(f => ranked.has(f) ? ordered[index++] : f);
+  }
+
+  async function reorderFolder(from, target, after) {
+    try {
+      const { order } = await api('/api/folder/order', {
+        method: 'PATCH', body: JSON.stringify({ from, target, after })
+      });
+      if (!order || !Array.isArray(order.paths)) throw new Error('当前服务未确认文件夹排序，请检查工作台版本');
+      if (applyFolderOrder(order)) renderList();
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  function bindFolderSorting(box) {
+    let frame = 0;
+    const updateTarget = () => {
+      const g = folderTouch;
+      const section = document.elementFromPoint(g.x, g.y)?.closest('#convList section[data-folder-path]');
+      const target = section && section !== g.section ? section : null;
+      if (g.target && g.target !== target) delete g.target.dataset.folderInsert;
+      g.target = target;
+      if (!target) return;
+      const r = target.querySelector('.folder-head').getBoundingClientRect();
+      g.after = g.y >= r.top + r.height / 2;
+      target.dataset.folderInsert = g.after ? 'after' : 'before';
+    };
+    const scrollAtEdge = () => {
+      frame = 0;
+      const g = folderTouch;
+      if (!g?.ghost) return;
+      const r = box.getBoundingClientRect();
+      if (g.x < r.left || g.x > r.right || g.y < r.top || g.y > r.bottom) return;
+      const edge = 48;
+      const step = Math.max(0, g.y - (r.bottom - edge)) - Math.max(0, (r.top + edge) - g.y);
+      if (!step) return;
+      const previous = box.scrollTop;
+      box.scrollTop += Math.sign(step) * Math.ceil(Math.abs(step) / 4);
+      if (box.scrollTop === previous) return;
+      updateTarget();
+      frame = requestAnimationFrame(scrollAtEdge);
+    };
+    function finish(commit) {
+      const g = folderTouch;
+      if (!g) return;
+      folderTouch = null;
+      clearTimeout(g.timer);
+      cancelAnimationFrame(frame);
+      frame = 0;
+      if (g.ghost) {
+        g.ghost.remove();
+        g.section.classList.remove('sorting-folder');
+        if (g.target) delete g.target.dataset.folderInsert;
+        if (commit && g.target) void reorderFolder(g.section.dataset.folderPath, g.target.dataset.folderPath, g.after);
+      }
+      if (folderRenderDeferred) {
+        folderRenderDeferred = false;
+        renderList();
+      }
+    }
+    box.addEventListener('touchstart', e => {
+      if (folderTouch) finish(false);
+      if (e.touches.length !== 1) return;
+      const head = e.target.closest('button.folder-head');
+      const section = head?.closest('section[data-folder-path]');
+      if (!section || !box.querySelector('section[data-folder-path] ~ section[data-folder-path]')) return;
+      const touch = e.touches[0];
+      const g = { section, x: touch.clientX, y: touch.clientY, target: null, ghost: null };
+      folderTouch = g;
+      g.timer = setTimeout(() => {
+        const r = head.getBoundingClientRect();
+        g.offsetY = g.y - r.top;
+        g.ghost = head.cloneNode(true);
+        g.ghost.setAttribute('aria-hidden', 'true');
+        g.ghost.tabIndex = -1;
+        g.ghost.classList.add('folder-drag-preview');
+        Object.assign(g.ghost.style, { left: r.left + 'px', top: '0', width: r.width + 'px', transform: 'translateY(' + r.top + 'px)' });
+        document.body.appendChild(g.ghost);
+        section.classList.add('sorting-folder');
+      }, 480);
+    }, { passive: true });
+    // 快速滑动保持原生惯性滚动；只有长按已触发，才接管手指的后续移动。
+    box.addEventListener('touchmove', e => {
+      const g = folderTouch;
+      if (!g) return;
+      if (e.touches.length !== 1) { finish(false); return; }
+      const touch = e.touches[0];
+      if (!g.ghost) {
+        if (Math.hypot(touch.clientX - g.x, touch.clientY - g.y) > 8) finish(false);
+        return;
+      }
+      if (!e.cancelable) { finish(false); return; }
+      e.preventDefault();
+      g.x = touch.clientX;
+      g.y = touch.clientY;
+      g.ghost.style.transform = 'translateY(' + (g.y - g.offsetY) + 'px)';
+      updateTarget();
+      if (!frame) frame = requestAnimationFrame(scrollAtEdge);
+    }, { passive: false });
+    box.addEventListener('touchend', e => {
+      if (folderTouch?.ghost) e.preventDefault(); // 长按松手时不要触发标题的折叠点击。
+      finish(true);
+    }, { passive: false });
+    box.addEventListener('touchcancel', () => finish(false));
+    box.addEventListener('contextmenu', e => {
+      if (e.target.closest('button.folder-head')) e.preventDefault();
+    });
+    window.addEventListener('pagehide', () => finish(false));
+    document.addEventListener('visibilitychange', () => { if (document.hidden) finish(false); });
+  }
+
   function renderList() {
+    if (folderTouch) { folderRenderDeferred = true; return; }
     const box = $('#convList');
     box.innerHTML = '';
     const q = ($('#searchInput').value || '').trim().toLowerCase();
     let total = 0;
 
-    for (const folder of (S.boot && S.boot.folders) || []) {
-      const convs = (folder.conversations || []).filter(c => {
-        if (!convMatchesFilter(c)) return false;
-        if (!q) return true;
-        return `${c.title || ''} ${c.preview || ''}`.toLowerCase().includes(q);
-      });
+    const folders = orderedConversationFolders();
+    const matches = c => convMatchesFilter(c) && (!q ||
+      `${c.title || ''} ${c.preview || ''}`.toLowerCase().includes(q));
+    const pinsById = new Map();
+    for (const folder of folders) {
+      for (const c of folder.conversations || []) {
+        if (c.pinned && !pinsById.has(c.id)) pinsById.set(c.id, { c, cwd: folder.path });
+      }
+    }
+    const pinned = [...pinsById.values()].filter(({ c }) => matches(c));
+    if (pinned.length) {
+      pinned.sort((a, b) => (Number(b.c.pinnedAt) || 0) - (Number(a.c.pinnedAt) || 0) ||
+        String(a.c.id).localeCompare(String(b.c.id)));
+      const section = el('section', 'folder pinned-section');
+      section.setAttribute('aria-label', '已置顶');
+      const head = el('div', 'folder-head-sticky');
+      const label = el('div', 'folder-head');
+      label.innerHTML = '<span class="fname">置顶</span><span class="fcount">' + pinned.length + '</span>';
+      head.appendChild(label);
+      section.appendChild(head);
+      const body = el('div', 'folder-body');
+      for (const { c, cwd } of pinned) body.appendChild(conversationRow(c, cwd));
+      section.appendChild(body);
+      box.appendChild(section);
+      total += pinned.length;
+    }
+    for (const folder of folders) {
+      const convs = (folder.conversations || []).filter(c => !pinsById.has(c.id) && matches(c));
       if (!convs.length) continue;
       total += convs.length;
 
       const sec = el('section', 'folder');
+      if (folder.path) sec.dataset.folderPath = folder.path;
       const key = folder.path || folder.name;
       const collapsed = !q && S.collapsedFolders.has(key);
       const head = el('button', 'folder-head');
@@ -402,54 +615,7 @@
       const body = el('div', 'folder-body');
       sec.appendChild(body);
       if (!collapsed) {
-        for (const c of convs) {
-          const row = el('button', 'conv-row' + (c.running ? ' running' : ''));
-          row.type = 'button';
-          const badges = [];
-          if (c.running) badges.push('<span class="badge run"><i class="run-dot"></i>运行中</span>');
-          if (c.waiting) badges.push('<span class="badge wait">待确认</span>');
-          const unread = S.unread.has(c.id) && !c.running && !c.waiting;
-          row.innerHTML =
-            `<div class="conv-top">` +
-            `<span class="conv-title">${unread ? '<i class="unread-dot"></i>' : ''}${escapeHtml(c.title || '未命名对话')}</span>` +
-            `<span class="conv-time">${escapeHtml(convTime(c.updatedAt))}</span></div>` +
-            `<div class="conv-sub"><span class="conv-preview">${escapeHtml(c.preview || '')}</span>${badges.join('')}</div>`;
-          // 删除不在列表里常驻 ×；长按对话行约 550ms 再确认删除。
-          let pressTimer = null;
-          let longPressed = false;
-          const clearPress = () => {
-            if (pressTimer) {
-              clearTimeout(pressTimer);
-              pressTimer = null;
-            }
-          };
-          const startPress = () => {
-            longPressed = false;
-            clearPress();
-            pressTimer = setTimeout(() => {
-              longPressed = true;
-              askDeleteConv(c.id);
-            }, 550);
-          };
-          row.addEventListener('touchstart', startPress, { passive: true });
-          row.addEventListener('touchend', clearPress);
-          row.addEventListener('touchcancel', clearPress);
-          row.addEventListener('touchmove', clearPress, { passive: true });
-          row.addEventListener('mousedown', startPress);
-          row.addEventListener('mouseup', clearPress);
-          row.addEventListener('mouseleave', clearPress);
-          row.addEventListener('contextmenu', e => e.preventDefault());
-          row.onclick = e => {
-            if (longPressed) {
-              longPressed = false;
-              e.preventDefault();
-              e.stopPropagation();
-              return;
-            }
-            openConv(c.id);
-          };
-          body.appendChild(row);
-        }
+        for (const c of convs) body.appendChild(conversationRow(c, folder.path));
       }
       box.appendChild(sec);
     }
@@ -458,6 +624,89 @@
       box.innerHTML = emptyState(q);
     }
     updateFilterChips();
+    if (!$('#convActions').hidden && actionConversation) {
+      const current = allConversations().find(c => c.id === actionConversation.id);
+      if (current) {
+        Object.assign(actionConversation, { cwd: current.folder, running: current.running, pinned: !!current.pinned });
+        updatePinAction();
+      }
+      positionConvActions();
+    }
+  }
+
+  const pinRequests = new Map();
+  let actionConversation = null;
+  let pressedBackdrop = false;
+
+  function openConvActions(row, conv, cwd) {
+    pressedBackdrop = false;
+    actionConversation = { id: conv.id, cwd, running: conv.running, pinned: !!conv.pinned };
+    updatePinAction();
+    $('#convActions').hidden = false;
+    positionConvActions(row);
+  }
+
+  function updatePinAction() {
+    const button = $('#convPin');
+    button.textContent = actionConversation.pinned ? '取消置顶' : '置顶';
+    button.disabled = pinRequests.has(actionConversation.id);
+  }
+
+  function applyPinChange(id, pinned, pinnedAt) {
+    if (typeof pinned !== 'boolean') return;
+    const at = pinned ? Number(pinnedAt) || 0 : 0;
+    let changed = false;
+    for (const folder of S.boot?.folders || []) {
+      const conv = folder.conversations?.find(c => c.id === id);
+      if (!conv || (!!conv.pinned === pinned && (Number(conv.pinnedAt) || 0) === at)) continue;
+      Object.assign(conv, { pinned, pinnedAt: at });
+      changed = true;
+    }
+    if (changed) {
+      // An older bootstrap response must not undo a newer server acknowledgement.
+      bootRequest = null;
+      renderList();
+    }
+  }
+
+  async function toggleConvPin() {
+    if (!actionConversation) return;
+    const { id, pinned } = actionConversation;
+    if (pinRequests.has(id)) return;
+    const request = { sawEvent: false };
+    pinRequests.set(id, request);
+    updatePinAction();
+    try {
+      const result = await api('/api/conversation?id=' + encodeURIComponent(id), {
+        method: 'PATCH', body: JSON.stringify({ pinned: !pinned })
+      });
+      if (result.conversation?.pinned !== !pinned) throw new Error('服务端未确认置顶设置');
+      if (actionConversation?.id === id) $('#convActions').hidden = true;
+      if (!request.sawEvent) applyPinChange(id, result.conversation.pinned, result.conversation.pinnedAt);
+      scheduleBootRefresh();
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      pinRequests.delete(id);
+      if (actionConversation?.id === id) updatePinAction();
+    }
+  }
+
+  function positionConvActions(row) {
+    const layer = $('#convActions');
+    if (layer.hidden || !actionConversation) return;
+    row ||= document.querySelector('.conv-row[data-conv-id="' + CSS.escape(actionConversation.id) + '"]');
+    if (!row) { layer.hidden = true; return; }
+    const rect = row.getBoundingClientRect();
+    const card = layer.firstElementChild;
+    const vv = window.visualViewport;
+    const left = (vv?.offsetLeft || 0) + 8;
+    const top = (vv?.offsetTop || 0) + 8;
+    const right = left + (vv?.width || innerWidth) - 16;
+    const bottom = top + (vv?.height || innerHeight) - 16;
+    const above = rect.top - card.offsetHeight - 5;
+    card.style.top = Math.max(top, Math.min(above < top ? rect.bottom + 5 : above, bottom - card.offsetHeight)) + 'px';
+    card.style.left = Math.max(left, Math.min(rect.left + (rect.width - card.offsetWidth) / 2, right - card.offsetWidth)) + 'px';
   }
 
   function updateFilterChips() {
@@ -666,7 +915,10 @@
   }
 
   async function openConv(id, push = true) {
-    if (S.convId !== id) closeDiffSheet();
+    if (S.convId !== id) {
+      closeImageViewer();
+      closeDiffSheet();
+    }
     closeChatSettings();
     endComposerComposition();
     if (S.convId) {
@@ -674,6 +926,7 @@
       persistDraftNow(S.convId, true);
     }
     const seq = ++S.loadSeq;
+    currentFolderEvent = null;
     clearTimeout(olderPumpTimer);
     olderPumpTimer = 0;
     olderChainPending = false;
@@ -708,8 +961,10 @@
     $('#panels').innerHTML = '';
     updateComposer();
     try {
+      const folderAtRequest = currentFolderEvent;
       const data = await api('/api/conversation?id=' + encodeURIComponent(id) + '&limit=30&light=1' + MOBILE_COMPACT, { timeout: 30000 });
       if (seq !== S.loadSeq || S.convId !== id || S.conv) return;
+      if (folderAtRequest !== currentFolderEvent && currentFolderEvent) data.cwd = currentFolderEvent.cwd;
       renderConversation(data);
     } catch (e) {
       // 首屏和回前台快照可能交错，先等仍在读取这页的快照再判断打开是否失败。
@@ -723,6 +978,7 @@
   }
 
   function closeChat(push = true) {
+    closeImageViewer();
     closeDiffSheet();
     closeChatSettings();
     endComposerComposition();
@@ -1358,8 +1614,10 @@
       <div class="chat-empty-mark" aria-hidden="true">${PROCESS_STAR_SVG}</div>
       <div class="chat-empty-title">开始对话</div>
       <p class="chat-empty-sub">在下面的输入框里写下任务，点「发送」开始。</p>
-      ${cwd ? `<div class="chat-empty-folder">当前文件夹 <code>${escapeHtml(cwd)}</code></div>` : ''}
+      ${cwd ? `<button type="button" class="chat-empty-folder" title="切换工作文件夹">当前文件夹 <code>${escapeHtml(cwd)}</code> <span>切换</span></button>` : ''}
       <div class="chat-empty-tips">点左下角回形针添加文件或图片</div>`;
+    const folder = d.querySelector('.chat-empty-folder');
+    if (folder) folder.onclick = () => chooseMoveFolder(S.convId, S.conv.cwd, S.running);
     return d;
   }
 
@@ -1854,14 +2112,35 @@
       wrap.appendChild(node);
       if (c.meta) wrap.appendChild(turnMetaNode(c.meta, m.blocks));
     }
-    const artifacts = extractArtifactPaths(finalText, (S.conv && S.conv.cwd) || '');
+    const cwd = S.conv?.cwd || '';
+    const artifacts = extractArtifactPaths(finalText, cwd);
     if (artifacts.length) {
-      const slot = el('div');
-      wrap.appendChild(slot);
-      verifyArtifactFiles(artifacts).then(files => {
-        if (!files.length) { slot.remove(); return; }
-        if (slot.isConnected) slot.replaceWith(artifactNode(files));
-      });
+      // 锚点不占布局，原目录没有这个文件时，移到新目录后仍可再次核对。
+      const anchor = document.createComment('artifacts');
+      wrap.appendChild(anchor);
+      let card = null;
+      let revision = 0;
+      const renderFiles = paths => {
+        const seq = ++revision;
+        verifyArtifactFiles(paths).then(files => {
+          if (revision !== seq || !anchor.isConnected) return;
+          const expanded = card?.querySelector('.artifact-row:nth-child(4):not([hidden])');
+          card?.remove();
+          card = files.length ? artifactNode(files) : null;
+          if (card) {
+            if (expanded) card.querySelector('.edit-more')?.click();
+            anchor.after(card);
+          }
+        });
+      };
+      renderFiles(artifacts);
+      // 只有相对 Markdown 图片路径依赖会话目录，绝对路径按原样保留。
+      if (finalText.includes('![')) wrap.onFolderChange = next => {
+        const paths = extractArtifactPaths(finalText, next);
+        if (paths.length === artifacts.length && paths.every((p, i) => p.path === artifacts[i].path)) return;
+        artifacts.splice(0, artifacts.length, ...paths);
+        renderFiles(paths);
+      };
     }
     const editBlocks = Array.isArray(m.editBlocks) ? m.editBlocks : blocks;
     const edits = aggregateEdits(editBlocks);
@@ -2499,15 +2778,21 @@
   }
 
   function refreshDownloads() {
-    if (!window.AndroidDownloads) {
+    const bridge = window.AndroidDownloads;
+    if (!bridge) {
       S.downloads = [];
+      S.downloadsReadFailed = false;
       updateArtifactActions();
       return;
     }
     try {
-      S.downloads = JSON.parse(window.AndroidDownloads.list() || '[]');
+      const raw = typeof bridge.listOrNull === 'function' ? bridge.listOrNull() : bridge.list();
+      const entries = JSON.parse(raw);
+      if (!Array.isArray(entries)) throw new Error('下载记录读取失败');
+      S.downloads = entries;
+      S.downloadsReadFailed = false;
     } catch {
-      S.downloads = [];
+      S.downloadsReadFailed = true;
     }
     updateArtifactActions();
     if (!$('#downloadsSheet').hidden) renderDownloads();
@@ -2525,7 +2810,8 @@
     if (!confirm('删除这个已下载的文件？')) return;
     let ok = false;
     try { ok = window.AndroidDownloads.delete(d.path); } catch { ok = false; }
-    if (!ok) toast('删除失败', 'err');
+    if (ok) S.downloads = S.downloads.filter(entry => entry.path !== d.path);
+    else toast('删除失败', 'err');
     refreshDownloads();
   }
 
@@ -2553,14 +2839,14 @@
     const paths = [...S.downloadSel];
     if (!paths.length) return;
     if (!confirm(`删除所选 ${paths.length} 个文件？`)) return;
-    let failed = 0;
+    const removed = new Set();
     for (const p of paths) {
       try {
-        if (!window.AndroidDownloads.delete(p)) failed++;
-      } catch {
-        failed++;
-      }
+        if (window.AndroidDownloads.delete(p)) removed.add(p);
+      } catch { /* 保留未成功删除的记录。 */ }
     }
+    S.downloads = S.downloads.filter(entry => !removed.has(entry.path));
+    const failed = paths.length - removed.size;
     S.downloadSelecting = false;
     S.downloadSel.clear();
     refreshDownloads();
@@ -2570,6 +2856,7 @@
   function renderDownloads() {
     const box = $('#downloadsList');
     box.innerHTML = '';
+    $('#downloadsRetry').hidden = !S.downloadsReadFailed;
     if (!window.AndroidDownloads) {
       $('#downloadsNote').textContent = '浏览器版无法在这里管理下载文件，请在浏览器下载管理中查看。';
       $('#downloadsSelect').hidden = true;
@@ -2586,12 +2873,15 @@
     $('#downloadsSelect').hidden = !selectable;
     $('#downloadsSelect').textContent = S.downloadSelecting ? '完成' : '多选';
     $('#downloadsSelect').title = S.downloadSelecting ? '完成多选' : '多选';
-    $('#downloadsNote').textContent = S.downloadSelecting
-      ? '点文件选择，或全选后删除'
-      : '文件保存在手机 App 的下载目录';
+    const note = $('#downloadsNote');
+    if (S.downloadsReadFailed) {
+      note.textContent = list.length ? '下载记录读取失败，显示上次读取的列表。' : '下载记录读取失败，请重试。';
+    } else {
+      note.textContent = S.downloadSelecting ? '点文件选择，或全选后删除' : '文件保存在手机 App 的下载目录';
+    }
     $('#downloadsActions').hidden = !(S.downloadSelecting && selectable);
     if (!list.length) {
-      box.innerHTML = '<div class="empty">还没有下载文件</div>';
+      if (!S.downloadsReadFailed) box.innerHTML = '<div class="empty">还没有下载文件</div>';
       return;
     }
     const paths = new Set(list.map(d => d.path));
@@ -3279,6 +3569,8 @@
   let imgSuppressClickUntil = 0;
   let imgDragX = 0;          // 跟手横滑的偏移量
   let imgAnimating = false;  // 松手后的切换/回弹动画中
+  let imgAnimationTimer = 0;
+  let composerSpace = null;
 
   function applyImgTransform() {
     const img = $('#imgViewerImg');
@@ -3333,13 +3625,28 @@
   }
 
   function openImageViewer(src, list, index) {
+    const viewer = $('#imgViewer');
+    if (viewer.hidden && !$('#chatScreen').hidden) {
+      const composer = $('#composer');
+      composerSpace = document.createElement('div');
+      composerSpace.style.flex = '0 0 ' + composer.offsetHeight + 'px';
+      composer.replaceWith(composerSpace);
+      viewer.appendChild(composer);
+      $('#chatScreen').inert = true;
+    }
+    clearTimeout(imgTapTimer);
+    clearTimeout(imgAnimationTimer);
+    imgGesture = null;
+    imgLastTapAt = 0;
+    imgSuppressClickUntil = 0;
     const arr = (Array.isArray(list) && list.length ? list : [src]).filter(Boolean);
     let idx = Number.isFinite(index) ? index : arr.indexOf(src);
     if (idx < 0 || idx >= arr.length) idx = 0;
     imgView = { list: arr, index: idx, scale: 1, tx: 0, ty: 0 };
     imgAnimating = false;
     imgDragX = 0;
-    $('#imgViewer').hidden = false;
+    viewer.hidden = false;
+    viewer.focus({ preventScroll: true });
     updateViewerImages();
     resetImgTrack();
     updateViewerChrome();
@@ -3347,13 +3654,23 @@
   }
 
   function closeImageViewer() {
+    const viewer = $('#imgViewer');
+    if (!viewer || viewer.hidden) return;
     clearTimeout(imgTapTimer);
+    clearTimeout(imgAnimationTimer);
+    imgGesture = null;
     imgTapTimer = 0;
     imgLastTapAt = 0;
     imgAnimating = false;
     imgDragX = 0;
     imgView = { list: [], index: 0, scale: 1, tx: 0, ty: 0 };
-    $('#imgViewer').hidden = true;
+    if (composerSpace) {
+      $('#chatScreen').inert = false;
+      composerSpace.replaceWith($('#composer'));
+      composerSpace = null;
+      autoGrow();
+    }
+    viewer.hidden = true;
     ['#imgViewerImg', '#imgViewerPrevImg', '#imgViewerNextImg'].forEach(sel => {
       const img = $(sel);
       if (img) img.src = '';
@@ -3386,7 +3703,7 @@
     }
     imgAnimating = true;
     setImgTrack(-delta * imgStageWidth(), true);
-    setTimeout(() => commitImageViewerStep(delta), 230);
+    imgAnimationTimer = setTimeout(() => commitImageViewerStep(delta), 230);
   }
 
   function viewTouchDistance(a, b) {
@@ -3421,6 +3738,7 @@
         clearTimeout(imgTapTimer);
         imgTapTimer = 0;
         imgLastTapAt = 0;
+        const rect = stage.getBoundingClientRect();
         imgGesture = {
           mode: 'pinch',
           startDist: Math.max(1, viewTouchDistance(e.touches[0], e.touches[1])),
@@ -3429,8 +3747,8 @@
           startTy: imgView.ty,
           startMidX: (e.touches[0].clientX + e.touches[1].clientX) / 2,
           startMidY: (e.touches[0].clientY + e.touches[1].clientY) / 2,
-          cx: stage.clientWidth / 2,
-          cy: stage.clientHeight / 2
+          cx: rect.left + rect.width / 2,
+          cy: rect.top + rect.height / 2
         };
         e.preventDefault();
       } else if (e.touches.length === 1) {
@@ -3501,7 +3819,7 @@
         if (imgDragX) {
           imgAnimating = true;
           setImgTrack(0, true);
-          setTimeout(() => {
+          imgAnimationTimer = setTimeout(() => {
             resetImgTrack();
             imgAnimating = false;
           }, 230);
@@ -3535,11 +3853,11 @@
           const delta = imgDragX < 0 ? 1 : -1;
           imgAnimating = true;
           setImgTrack(-delta * imgStageWidth(), true);
-          setTimeout(() => commitImageViewerStep(delta), 230);
+          imgAnimationTimer = setTimeout(() => commitImageViewerStep(delta), 230);
         } else {
           imgAnimating = true;
           setImgTrack(0, true);
-          setTimeout(() => {
+          imgAnimationTimer = setTimeout(() => {
             resetImgTrack();
             imgAnimating = false;
           }, 230);
@@ -3576,7 +3894,7 @@
       if (imgDragX) {
         imgAnimating = true;
         setImgTrack(0, true);
-        setTimeout(() => {
+        imgAnimationTimer = setTimeout(() => {
           resetImgTrack();
           imgAnimating = false;
         }, 230);
@@ -5802,7 +6120,17 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
     // 全局事件（没有 convId）
     if (!ev.convId) {
-      if (t === 'conv_meta') {
+      if (t === 'folder_order') {
+        if (applyFolderOrder(ev.order)) renderList();
+      } else if (t === 'conv_moved') {
+        applyFolderChange(ev.id, ev.cwd);
+        scheduleBootRefresh();
+      } else if (t === 'conv_meta') {
+        if (typeof ev.pinned === 'boolean') {
+          const request = pinRequests.get(ev.id);
+          if (request) request.sawEvent = true;
+          applyPinChange(ev.id, ev.pinned, ev.pinnedAt);
+        }
         if (S.conv && ev.id === S.convId) {
           if (ev.title) {
             S.conv.title = ev.title;
@@ -6086,7 +6414,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (snapshotRequest?.view === view && (!resuming || snapshotRequest.resuming))
       return snapshotRequest.promise;
     const id = S.convId;
-    const request = { view, resuming };
+    const request = { view, resuming, folderAtRequest: currentFolderEvent };
     snapshotRequest = request;
     const wasRunning = S.running;
     const loaded = S.conv?.messages?.length ?? 30;
@@ -6094,6 +6422,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     request.promise = api('/api/conversation?id=' + encodeURIComponent(id) +
       '&limit=' + limit + '&light=1' + MOBILE_COMPACT, { timeout: resuming ? 15000 : 30000 }).then(data => {
       if (snapshotRequest !== request || S.loadSeq !== view || id !== S.convId || S.loadingOlder) return;
+      if (request.folderAtRequest !== currentFolderEvent && currentFolderEvent) data.cwd = currentFolderEvent.cwd;
       if (resuming && !data.running) {
         closeStopConfirm();
         if (wasRunning) notifyPageTask(false);
@@ -6111,18 +6440,19 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   // 对话打开期间用很轻的 limit=1 轮询兜底：发现远端开始/结束或历史条数变化就整页对齐。
   let convSyncTimer = null;
   let statePollRequest = null;
+  let currentFolderEvent = null;
 
-  async function readPolledState() {
+  async function readPolledState(stateOnly = false) {
     if (statePollRequest) return;
     const conversation = S.conv;
     const stream = S.es;
-    const lastEvent = lastSseAt;
+    const eventRevision = currentEventRevision;
     const request = api('/api/conversation?id=' + encodeURIComponent(S.convId) +
-      '&limit=1&light=1' + MOBILE_COMPACT, { timeout: 8000 });
+      '&limit=1&light=1' + MOBILE_COMPACT + (stateOnly ? '&stateOnly=1' : ''), { timeout: 8000 });
     statePollRequest = request;
     try {
       const data = await request;
-      if (statePollRequest === request && S.conv === conversation && S.es === stream && lastSseAt === lastEvent) {
+      if (statePollRequest === request && S.conv === conversation && S.es === stream && currentEventRevision === eventRevision) {
         return data;
       }
     } finally {
@@ -6149,8 +6479,12 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     // 本地正在跑且 SSE 有事件时，实时区已经够用，不额外拉历史。
     if (S.running && Date.now() - lastSseAt < 4000) return;
     try {
-      const data = await readPolledState();
+      const data = await readPolledState(!S.running);
       if (!data) return;
+      if (data.cwd && data.cwd !== S.conv.cwd) {
+        applyFolderChange(S.convId, data.cwd);
+        scheduleBootRefresh();
+      }
       const remoteRunning = !!data.running;
       const localRunning = !!S.running;
       const localTotal = Number(S.conv && S.conv.total) || 0;
@@ -6179,6 +6513,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   let livePollTimer = null;
   let lastLiveSeq = -1;
   let lastSseAt = 0;
+  let currentEventRevision = 0;
 
   function stopLivePolling() {
     if (livePollTimer) { clearInterval(livePollTimer); livePollTimer = null; }
@@ -7364,6 +7699,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (!text && !images.length && !refs.length && !files.length && !quotes.length) return;
     const seq = S.loadSeq;
     const sameView = () => S.convId === sendConvId && S.loadSeq === seq;
+    const sentPreview = composerSpace ? imgView : null;
+    const sentPreviewIndex = sentPreview?.index;
     const send = {
       prefix: sent.text, observedText: sent.text, prefixIntact: true, edit: null,
       posting: false, ended: false
@@ -7489,6 +7826,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           await composerComposition.done;
         }
         consumeSentDraft(sendConvId, sent, send);
+        if (sameView() && imgView === sentPreview && imgView.index === sentPreviewIndex && !imgAnimating) {
+          closeImageViewer();
+        }
       }
       S.sends.delete(sendConvId);
       if (S.convId === sendConvId) updateSendState();
@@ -7525,6 +7865,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const h = vv ? vv.height : window.innerHeight;
     if (h > 0) {
       document.documentElement.style.setProperty('--app-h', Math.round(h) + 'px');
+      document.documentElement.style.setProperty('--viewer-top', (vv?.offsetTop || 0) + 'px');
     }
   }
 
@@ -7669,7 +8010,48 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return null;
   }
 
-  function openFolderPicker() {
+  function folderKey(p) {
+    if (typeof p !== 'string') return '';
+    return /^(?:[a-z]:|\\\\)/i.test(p)
+      ? p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : p.replace(/\/+$/, '') || '/';
+  }
+
+  function sameFolder(a, b) {
+    return typeof a === 'string' && typeof b === 'string' && folderKey(a) === folderKey(b);
+  }
+
+  function applyFolderChange(id, cwd) {
+    if (!cwd || S.convId !== id) return;
+    currentFolderEvent = { cwd };
+    if (!S.conv || S.conv.cwd === cwd) return;
+    S.conv.cwd = cwd;
+    updateHeader();
+    const label = $('#messages .chat-empty-folder code');
+    if (label) label.textContent = cwd;
+    const messages = $('#messages');
+    for (const turn of messages.querySelectorAll('.msg.assistant')) turn.onFolderChange?.(cwd);
+    // 图片 URL 里原本只有会话 id 和相对路径；换目录后让 WebView 重新取图。
+    for (const img of messages.querySelectorAll('img.md-image[src^="/api/local-image?"]')) {
+      const url = new URL(img.src);
+      const path = url.searchParams.get('path') || '';
+      if (path && !/^(?:[a-z]:|[\\/]|file:)/i.test(path)) {
+        url.searchParams.set('cwd', cwd);
+        img.src = url.pathname + url.search;
+      }
+    }
+  }
+
+  let moveTarget = null;
+  let folderReadSeq = 0;
+
+  function chooseMoveFolder(id, cwd, running) {
+    if (!id) return;
+    if (running) { toast('对话正在运行，等这一轮结束后再移动', 'err'); return; }
+    openFolderPicker({ id, cwd, saving: false });
+  }
+
+  function openFolderPicker(target = null) {
+    moveTarget = target;
     S.pickPath = '';
     S.pickParent = null;
     S.pickEntries = [];
@@ -7678,21 +8060,25 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     $('#folderUp').disabled = true;
     $('#folderNew').disabled = true;
     $('#folderUse').disabled = true;
+    $('#folderUse').textContent = target ? '选择此文件夹' : '在此新建对话';
+    $('#folderDrives').textContent = IS_PHONE_LOCAL ? '位置' : '磁盘';
     $('#folderBrowser').innerHTML = '<div class="pc-empty">读取中…</div>';
     $('#folderSheet').hidden = false;
-    const start = (S.conv && S.conv.cwd) || '';
+    const start = target?.cwd || S.conv?.cwd || '';
     loadFolderPickerDir(start).catch(async e => {
       try {
-        await loadFolderPickerDir('');
-        toast('原文件夹不可用，已切到磁盘列表', 'err');
+        if (await loadFolderPickerDir('')) toast('原文件夹不可用，已切到位置列表', 'err');
       } catch {
         $('#folderBrowser').innerHTML = '';
-        toast('读取电脑目录失败：' + e.message, 'err');
+        renderFolderPicker();
+        toast('读取目录失败：' + e.message, 'err');
       }
     });
   }
 
   function closeFolderPicker() {
+    moveTarget = null;
+    folderReadSeq++;
     $('#folderSheet').hidden = true;
     closeNewFolderDialog();
   }
@@ -7745,22 +8131,39 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   async function loadFolderPickerDir(p) {
-    const data = await api('/api/fs?path=' + encodeURIComponent(p || ''));
+    const seq = ++folderReadSeq;
+    let data;
+    try { data = await api('/api/fs?path=' + encodeURIComponent(p || '')); }
+    catch (e) { if (seq === folderReadSeq && !$('#folderSheet').hidden) throw e; return false; }
+    if (seq !== folderReadSeq || $('#folderSheet').hidden) return false;
     S.pickPath = data.path || '';
     S.pickParent = data.parent || null;
     S.pickEntries = (data.entries || []).filter(e => e.isDir && !e.hidden);
     S.pickQuick = data.quick || [];
     renderFolderPicker();
+    return true;
   }
 
   function renderFolderPicker() {
-    $('#folderPath').textContent = S.pickPath || '此电脑（选择磁盘）';
+    $('#folderPath').textContent = S.pickPath || (IS_PHONE_LOCAL ? '手机存储位置' : '此电脑（选择磁盘）');
     $('#folderUp').disabled = folderPickerParent() === null;
     $('#folderNew').disabled = !S.pickPath;
     $('#folderUse').disabled = !S.pickPath;
 
     const box = $('#folderBrowser');
     box.innerHTML = '';
+
+    if (moveTarget) {
+      const folders = (S.boot?.folders || []).filter(f => f?.path && f.exists !== false);
+      if (folders.length) box.appendChild(el('div', 'pc-group', '工作台文件夹'));
+      for (const f of folders) {
+        const row = el('button', 'folder-pick');
+        row.type = 'button';
+        row.append(el('div', 'n', f.name || f.path), el('div', 'p', f.path));
+        row.onclick = () => submitFolderChoice(f.path);
+        box.appendChild(row);
+      }
+    }
 
     const quick = (S.pickQuick || []).filter(q => q && q.path && q.path !== S.pickPath);
     if (quick.length) {
@@ -7857,13 +8260,37 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
   }
 
-  async function usePickedFolder() {
-    if (!S.pickPath) {
+  async function submitFolderChoice(cwd) {
+    if (!cwd) {
       toast('请先选择磁盘和文件夹', 'err');
       return;
     }
-    const ok = await newConversation(S.pickPath);
-    if (ok) closeFolderPicker();
+    const target = moveTarget;
+    if (!target) {
+      if (await newConversation(cwd)) closeFolderPicker();
+      return;
+    }
+    if (target.saving) return;
+    if (sameFolder(cwd, target.cwd)) { closeFolderPicker(); return; }
+    target.saving = true;
+    const folderAtRequest = currentFolderEvent;
+    try {
+      const data = await api('/api/conversation?id=' + encodeURIComponent(target.id), {
+        method: 'PATCH', body: JSON.stringify({ cwd })
+      });
+      const saved = data.conversation?.cwd;
+      if (!sameFolder(saved, cwd)) throw new Error('当前服务未确认移动，请检查是否已更新工作台');
+      if (folderAtRequest === currentFolderEvent || sameFolder(currentFolderEvent?.cwd, saved)) {
+        applyFolderChange(target.id, saved);
+      }
+      scheduleBootRefresh();
+      if (target === moveTarget) closeFolderPicker();
+      toast('已移至所选文件夹');
+    } catch (e) {
+      toast(e.message, 'err');
+    } finally {
+      target.saving = false;
+    }
   }
 
   async function newConversation(cwd) {
@@ -8312,8 +8739,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     };
     es.onmessage = e => {
       if (S.es !== es) return;
-      lastSseAt = Date.now();
-      try { handleEvent(JSON.parse(e.data)); } catch { /* 忽略坏事件 */ }
+      try {
+        const ev = JSON.parse(e.data);
+        if (S.convId && (ev.convId === S.convId || ev.id === S.convId)) {
+          lastSseAt = Date.now();
+          currentEventRevision++;
+        }
+        handleEvent(ev);
+      } catch { /* 忽略坏事件 */ }
     };
   }
 
@@ -8366,12 +8799,13 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   // ---------------------------------------------------------------- 初始化
 
   function bind() {
+    bindFolderSorting($('#convList'));
     $('#newBtn').onclick = openSheet;
     $('#sheetClose').onclick = closeSheet;
     $('#sheet').addEventListener('click', e => {
       if (e.target === $('#sheet')) closeSheet();
     });
-    $('#pickFolderBtn').onclick = openFolderPicker;
+    $('#pickFolderBtn').onclick = () => openFolderPicker();
     if (IS_PHONE_LOCAL) $('#pickFolderBtn').hidden = true;
     // 手机本机页的 phone-folder-picker.js 仍通过这两个节点提交所选目录
     $('#pathGo').onclick = () => newConversation($('#pathInput').value);
@@ -8407,7 +8841,28 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       loadFolderPickerDir(parent)
         .catch(e => toast('读取失败：' + e.message, 'err'));
     };
-    $('#folderUse').onclick = usePickedFolder;
+    $('#folderUse').onclick = () => submitFolderChoice(S.pickPath);
+    const actions = $('#convActions');
+    // 长按松手时 WebView 可能把合成的 click 派给新出现的遮罩。
+    // 只有真正从遮罩开始的一次点按才应关闭菜单。
+    actions.onpointerdown = e => { pressedBackdrop = e.target === actions; };
+    actions.onclick = e => {
+      if (pressedBackdrop && e.target === actions) actions.hidden = true;
+      pressedBackdrop = false;
+    };
+    $('#convPin').onclick = toggleConvPin;
+    $('#convMove').onclick = () => {
+      actions.hidden = true;
+      if (actionConversation) chooseMoveFolder(actionConversation.id, actionConversation.cwd, actionConversation.running);
+    };
+    $('#convActionDelete').onclick = () => {
+      actions.hidden = true;
+      if (actionConversation) askDeleteConv(actionConversation.id);
+    };
+    const reposition = () => positionConvActions();
+    window.addEventListener('resize', reposition);
+    window.visualViewport?.addEventListener('resize', reposition);
+    window.visualViewport?.addEventListener('scroll', reposition);
     $('#searchInput').addEventListener('input', renderList);
     const filterRow = $('#filterRow');
     if (filterRow) filterRow.addEventListener('click', e => {
@@ -8565,6 +9020,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (S.convId && S.conn && !document.hidden) void resumeSync();
     });
     $('#downloadsBtn').onclick = openDownloadsSheet;
+    $('#downloadsRetry').onclick = refreshDownloads;
     $('#downloadsClose').onclick = closeDownloadsSheet;
     $('#downloadsSelect').onclick = () => setDownloadSelecting(!S.downloadSelecting);
     $('#downloadsSelectAll').onclick = toggleSelectAllDownloads;
@@ -8701,7 +9157,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
-        closeImageViewer();
+        if (!$('#imgViewer').hidden) {
+          if (e.isComposing || e.keyCode === 229 || composerComposition) return;
+          if (!closeTopSheetFromHistory()) closeImageViewer();
+          return;
+        }
+        if (!actions.hidden) { actions.hidden = true; return; }
+        if (!$('#newFolderSheet').hidden) { closeNewFolderDialog(); return; }
+        if (!$('#folderSheet').hidden) { closeFolderPicker(); return; }
         closeStopConfirm();
         closeChatSettings();
         closeDeleteConfirm();

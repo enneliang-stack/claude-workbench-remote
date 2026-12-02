@@ -18,6 +18,8 @@ const { fileURLToPath } = require('url');
 const { spawn, execFile } = require('child_process');
 const refDigest = require('./public/ref-digest.js');
 const { compactEdit, validToolIds, readEditDiff } = require('./edit-preview.js');
+const { planMove, applyMove, settleMove, conflict } = require('./conversation-move.js');
+const { createPinnedHistory } = require('./pinned-history.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -184,6 +186,9 @@ async function loadState() {
         settings: { ...DEFAULT_STATE.settings, ...(raw.settings || {}) },
         conversations: raw.conversations || {},
         folders: raw.folders || [],
+        desktopFolderOrder: Number.isSafeInteger(raw.desktopFolderOrder?.revision) &&
+          Array.isArray(raw.desktopFolderOrder.paths) && raw.desktopFolderOrder.paths.every(p => typeof p === 'string' && p)
+          ? raw.desktopFolderOrder : undefined,
         createdFolders: Array.isArray(raw.createdFolders) ? raw.createdFolders : [],
         cwdCache: raw.cwdCache || {}
       };
@@ -480,7 +485,7 @@ async function readdirSafe(dir) {
 }
 
 function normKey(p) {
-  return path.resolve(p).toLowerCase();
+  return IS_WIN ? path.resolve(p).toLowerCase() : path.resolve(p);
 }
 
 /**
@@ -816,7 +821,159 @@ function spawnClaude(args, cwd) {
   });
 }
 
+const pinnedHistory = createPinnedHistory({
+  directory: path.join(path.dirname(PROJECTS_DIR), 'workbench-pinned-history'), projectsDir: PROJECTS_DIR
+});
+const pinJobs = new Map();
+const pinSyncs = new Map();
+
+function withPinLock(id, action) {
+  const previous = pinJobs.get(id);
+  const job = previous ? previous.catch(() => {}).then(action) : Promise.resolve().then(action);
+  pinJobs.set(id, job);
+  return job.finally(() => { if (pinJobs.get(id) === job) pinJobs.delete(id); });
+}
+
+function pinLocationBusy(id, record) {
+  return movingConversations.has(id) || deletingConversations.has(id) || record?.pendingMove ||
+    (hasConversationCwd(record) && folderBeingDeleted(record.cwd));
+}
+
+function pinnedProjectDir(record) {
+  const previous = record.pinLocation;
+  if (previous && previous.cwd === (record.cwd || '') && typeof previous.project === 'string' &&
+      /^[^\\/:\x00]+$/.test(previous.project) && previous.project !== '.' && previous.project !== '..') {
+    return path.join(PROJECTS_DIR, previous.project);
+  }
+  return hasConversationCwd(record) ? projectDirFor(record.cwd) : null;
+}
+
+// Called under the pin lock or while a move owns this conversation.
+async function syncPinnedFiles(id, record) {
+  const live = await findLiveSessionFile(id, record.cwd);
+  const folder = live ? path.dirname(live) : pinnedProjectDir(record);
+  if (!folder) return false;
+  const hasTranscript = await pinnedHistory.sync(id, folder);
+  if (hasTranscript) {
+    sessionFileCache.set(id, path.join(folder, id + '.jsonl'));
+    pollSessionSearches.delete(id);
+    if (!record.hadTranscript || folder !== pinnedProjectDir(record)) {
+      record.hadTranscript = true;
+      if (folder !== pinnedProjectDir(record)) record.pinLocation = { cwd: record.cwd || '', project: path.basename(folder) };
+      saveState(false);
+    }
+  }
+  return hasTranscript;
+}
+
+function syncPinnedConversation(id) {
+  if (pinSyncs.has(id)) return pinSyncs.get(id);
+  const job = withPinLock(id, () => {
+    const record = state.conversations[id];
+    if (record?.pinned && !pinLocationBusy(id, record)) return syncPinnedFiles(id, record);
+    return false;
+  }).finally(() => { if (pinSyncs.get(id) === job) pinSyncs.delete(id); });
+  pinSyncs.set(id, job);
+  return job;
+}
+
+function logPinError(error) {
+  console.error('[pin] 置顶会话记录保护暂未完成：', error.message);
+}
+
+async function refreshPinnedHistories(onlyMissing = false) {
+  for (const [id, record] of Object.entries(state.conversations)) {
+    if (pinLocationBusy(id, record)) continue;
+    if (!record?.pinned) {
+      if (!onlyMissing && record?.pinCleanupPending) {
+        await withPinLock(id, () => clearReleasedPin(id, record)).catch(logPinError);
+      }
+      continue;
+    }
+    if (onlyMissing) {
+      const dir = pinnedProjectDir(record);
+      if (!dir || fs.existsSync(path.join(dir, id + '.jsonl')) === !!record.hadTranscript) continue;
+    }
+    await syncPinnedConversation(id).catch(logPinError);
+  }
+}
+
+async function clearReleasedPin(id, record) {
+  if (record.pinned || !record.pinCleanupPending) return;
+  await pinnedHistory.remove(id);
+  delete record.pinCleanupPending;
+  delete record.pinLocation;
+  saveState(false);
+}
+
+async function discardDeletedPin(id, file) {
+  const record = state.conversations[id];
+  if (!record?.pinned && !record?.pinCleanupPending) return;
+  const dir = file ? path.dirname(file) : pinnedProjectDir(record);
+  if (dir) await pinnedHistory.removeSideFiles(id, dir);
+  await pinnedHistory.remove(id);
+}
+
+async function setConversationPin(id, record, pinned) {
+  return withPinLock(id, async () => {
+    if (state.conversations[id] !== record || pinLocationBusy(id, record)) throw conflict('会话正在变更，请稍后重试');
+    if (!stateWritable) throw new Error('暂时无法保存置顶设置，请检查工作台设置文件');
+    await clearReleasedPin(id, record);
+    // Before removing the last protected link, put any automatically cleaned originals back.
+    if (pinned || record.pinned) {
+      if (!await syncPinnedFiles(id, record) && pinned && hadTranscript(id, record)) throw new Error(MISSING_HISTORY);
+    }
+    if (!!record.pinned === pinned) return;
+    const before = { pinned: record.pinned, pinnedAt: record.pinnedAt };
+    record.pinned = pinned;
+    record.pinnedAt = pinned ? Date.now() : 0;
+    if (!pinned) record.pinCleanupPending = true;
+    try { persistConversationState(); }
+    catch (e) {
+      delete record.pinCleanupPending;
+      Object.assign(record, before);
+      if (pinned) await pinnedHistory.remove(id).catch(logPinError);
+      throw e;
+    }
+    if (!pinned) await clearReleasedPin(id, record).catch(logPinError);
+  });
+}
+
 async function findSessionFile(id, cwd, polling = false) {
+  const record = state.conversations[id];
+  if (record?.pinned && !pinLocationBusy(id, record)) {
+    if (!polling || (record.hadTranscript && !await findLiveSessionFile(id, cwd, true))) {
+      try { await syncPinnedConversation(id); }
+      catch (e) {
+        if (!await findLiveSessionFile(id, cwd, polling)) throw e;
+        logPinError(e);
+      }
+    }
+  }
+  return findLiveSessionFile(id, cwd, polling);
+}
+
+async function findResumeTranscript(id, cwd) {
+  const record = state.conversations[id];
+  if (!record?.pinned) return findLiveSessionFile(id, cwd);
+  // Only a real send renews a stale mtime. Viewing and pinning preserve the original order.
+  // Retention has a minimum cutoff of one day. Retry if a sweep unlinked the live name.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await syncPinnedConversation(id);
+    const file = await findLiveSessionFile(id, cwd);
+    if (!file || !record.pinned || pinLocationBusy(id, record)) return file;
+    try {
+      const handle = await fsp.open(file, 'r+');
+      try {
+        const stat = await handle.stat();
+        if (Date.now() - stat.mtimeMs >= 86400000) await handle.utimes(stat.atime, new Date());
+      } finally { await handle.close(); }
+      return file;
+    } catch (e) { if (e.code !== 'ENOENT' || attempt) throw e; }
+  }
+}
+
+async function findLiveSessionFile(id, cwd, polling = false) {
   const cached = sessionFileCache.get(id);
   if (cached && fs.existsSync(cached)) return cached;
 
@@ -870,6 +1027,140 @@ async function searchSessionProjects(id) {
   return null;
 }
 
+function waitChildExit(child, ms = 1500) {
+  if (!child || child.exitCode !== null || child.signalCode != null) return Promise.resolve();
+  return new Promise(resolve => {
+    const done = () => {
+      clearTimeout(timer);
+      child.removeListener('exit', done);
+      child.removeListener('close', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    child.once('exit', done);
+    child.once('close', done);
+  });
+}
+
+const movingConversations = new Map();
+const deletingConversations = new Set();
+const deletingFolders = new Set();
+
+function folderBeingDeleted(cwd) {
+  for (const folder of deletingFolders) {
+    const rel = path.relative(folder, cwd);
+    if (!rel || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel))) return true;
+  }
+  return false;
+}
+
+function persistConversationState() {
+  if (!stateWritable) throw new Error('暂时无法保存会话设置，请检查设置文件后重试');
+  stateDirty = true;
+  writeDirtyState();
+}
+
+async function recoverMove(id, record) {
+  const journal = record.pendingMove;
+  if (!journal) return;
+  await settleMove(PROJECTS_DIR, id, journal, !!journal.committed);
+  delete record.pendingMove;
+  try { persistConversationState(); }
+  catch (e) { record.pendingMove = journal; throw e; }
+}
+
+async function recoverConversationMoves() {
+  for (const [id, record] of Object.entries(state.conversations)) {
+    if (!record?.pendingMove) continue;
+    try { await recoverMove(id, record); }
+    catch (e) { console.error('[move] 会话记录等待恢复：', e.message); }
+  }
+}
+
+async function moveConversation(id, targetCwd) {
+  const record = ensureConvState(id);
+  if (!record) throw Object.assign(new Error('会话不存在'), { status: 404 });
+  const target = path.resolve(targetCwd);
+  if (movingConversations.has(id) || deletingConversations.has(id) ||
+      folderBeingDeleted(record.cwd) || folderBeingDeleted(target)) throw conflict('会话或文件夹正在变更，请稍后重试');
+  movingConversations.set(id, { source: record.cwd, target });
+  try {
+    await pinJobs.get(id)?.catch(() => {});
+    await recoverMove(id, record);
+    if (record.pinned) await syncPinnedFiles(id, record);
+    const source = record.cwd;
+    if (!path.relative(source, target)) {
+      if (state.conversations[id] === record) broadcast({ t: 'conv_moved', id, cwd: target });
+      return;
+    }
+    const stat = await fsp.stat(target).catch(() => null);
+    if (!stat?.isDirectory()) throw Object.assign(new Error('目标文件夹不存在'), { status: 400 });
+    const runner = runners.get(id);
+    if (runner && (runner.busy || runner.starting || runner.launching)) {
+      throw conflict('对话正在运行，等这一轮结束后再移动');
+    }
+    const hasScheduledWork = runner ? runner.hasPendingScheduledWork() :
+      scheduledTasksIn(source).some(task => isActiveScheduledTask(task, id));
+    if (hasScheduledWork) {
+      throw conflict('对话仍有正在运行或等待执行的任务，请结束后再移动');
+    }
+    if (runner?.child) {
+      const child = runner.child;
+      runner.kill();
+      await waitChildExit(child);
+      if (child.exitCode === null && child.signalCode == null) throw conflict('正在关闭旧会话进程，请稍后重试');
+    }
+    const file = await findSessionFile(id, source);
+    if (!file && hadTranscript(id, record)) throw conflict(MISSING_HISTORY);
+    const destDir = projectDirFor(target);
+    const journal = await planMove({ id, sourceDir: projectDirFor(source), targetDir: destDir,
+      file, projectsDir: PROJECTS_DIR });
+    const previousMoveLength = record.movedTranscriptSize;
+    const movedSize = file ? (await fsp.stat(file)).size : null;
+    record.pendingMove = journal;
+    try { persistConversationState(); }
+    catch (e) { delete record.pendingMove; throw e; }
+    let added = false;
+    try {
+      if (journal.steps.length) await applyMove(PROJECTS_DIR, id, journal, persistConversationState);
+      if (!state.folders.some(f => normKey(f.path) === normKey(target))) {
+        state.folders.unshift({ path: target, addedAt: new Date().toISOString() });
+        added = true;
+      }
+      record.cwd = target;
+      if (movedSize != null) record.movedTranscriptSize = movedSize;
+      journal.committed = true;
+      persistConversationState();
+    } catch (cause) {
+      if (added) state.folders = state.folders.filter(f => f.path !== target);
+      record.cwd = source;
+      if (previousMoveLength == null) delete record.movedTranscriptSize;
+      else record.movedTranscriptSize = previousMoveLength;
+      delete journal.committed;
+      try { await recoverMove(id, record); }
+      catch (e) { throw new Error('会话移动未完成，重试将继续恢复原记录：' + e.message); }
+      throw cause;
+    }
+    if (runner) runner.cwd = target;
+    const cached = convIndex.get(id);
+    if (cached) cached.cwd = target;
+    if (file) {
+      transcriptCache.delete(file);
+      metaCache.delete(file);
+      if (metaDisk) { delete metaDisk[file]; saveMetaDiskSoon(); }
+      sessionFileCache.set(id, path.join(destDir, id + '.jsonl'));
+    }
+    pollSessionSearches.delete(id);
+    workbenchStatusCache.delete(id);
+    bootstrapRevision++;
+    // The committed journal remains durable if cross-volume cleanup must be retried.
+    await recoverMove(id, record);
+    broadcast({ t: 'conv_moved', id, cwd: target });
+  } finally {
+    movingConversations.delete(id);
+  }
+}
+
 /** 删除某个文件夹（含子文件夹）下的所有对话，返回删除数量。 */
 async function deleteConversationsUnder(target) {
   const key = normKey(target);
@@ -886,10 +1177,12 @@ async function deleteConversationsUnder(target) {
       try { r.kill({ removing: true }); } catch { /* ignore */ }
       runners.delete(id);
     }
+    await pinJobs.get(id)?.catch(() => {});
     const file = await findSessionFile(id);
     if (file) {
-      try { await fsp.unlink(file); } catch { /* ignore */ }
+      try { await fsp.unlink(file); } catch (e) { if (state.conversations[id]?.pinned) throw e; }
     }
+    await discardDeletedPin(id, file);
     delete state.conversations[id];
     convIndex.delete(id);
     bootstrapRevision++;
@@ -1710,7 +2003,7 @@ function handoffMessages(messages, maxMessages = 40, maxChars = 20000) {
 const transcriptCache = new Map();
 const TRANSCRIPT_CACHE_MAX = 4;
 
-async function readTranscript(file) {
+async function readTranscript(file, includeTurnMeta = true) {
   let stat = null;
   try { stat = await fsp.stat(file); } catch { /* 文件可能刚被删除 */ }
 
@@ -1735,6 +2028,7 @@ async function readTranscript(file) {
     }
   }
 
+  if (!includeTurnMeta) return parsed;
   const all = loadTurnMeta();
   for (const m of parsed.messages) {
     if (m.role !== 'assistant') continue;
@@ -2323,6 +2617,12 @@ async function pluginAction(action, id, scope) {
 
 let convIndex = new Map(); // id -> { cwd, title, updatedAt, ... }
 let bootstrapJob = null;
+let indexedFolderPaths = [];
+let indexedFolderRevision = -1;
+
+function conversationPin(record) {
+  return { pinned: !!record?.pinned, pinnedAt: record?.pinned ? Number(record.pinnedAt) || 0 : 0 };
+}
 
 async function listFolderSessions(folderPath) {
   const dir = projectDirFor(folderPath);
@@ -2337,11 +2637,14 @@ async function listFolderSessions(folderPath) {
     let meta;
     try { meta = await readSessionMeta(file, stat); } catch { return null; }
     const override = state.conversations[meta.id];
+    // Claude's project encoding maps distinct names (including Chinese folders) to the same directory.
+    if (hasConversationCwd(override) && path.relative(override.cwd, folderPath) &&
+        !path.relative(projectDirFor(override.cwd), dir)) return null;
     return {
       ...meta,
       title: (override && override.title) || meta.title,
       cwd: folderPath,
-      pinned: !!(override && override.pinned)
+      ...conversationPin(override)
     };
   }));
   return out.filter(Boolean);
@@ -2519,6 +2822,12 @@ function compactLive(live, lazyEdits) {
 }
 
 /** 计划任务是否还需要保持 CLI 进程存活（与状态面板、托盘提醒共用同一口径）。 */
+function scheduledTasksIn(cwd) {
+  if (!cwd) return [];
+  const data = readJsonFile(path.join(cwd, '.claude', 'scheduled_tasks.json'));
+  return data && Array.isArray(data.tasks) ? data.tasks : [];
+}
+
 function isActiveScheduledTask(t, sessionId, now = Date.now()) {
   if (!t || !t.id) return false;
   if (t.createdBySessionId && t.createdBySessionId !== sessionId) return false;
@@ -2587,6 +2896,14 @@ class Runner {
   }
 
   emit(ev) {
+    if ((ev.t === 'run_start' || ev.t === 'run_end') && state.conversations[this.id]?.pinned) {
+      syncPinnedConversation(this.id).catch(logPinError);
+      if (ev.t === 'run_end') {
+        setTimeout(() => {
+          if (state.conversations[this.id]?.pinned) syncPinnedConversation(this.id).catch(logPinError);
+        }, 1000).unref?.();
+      }
+    }
     if (IS_PHONE && (ev.t === 'run_start' || ev.t === 'run_end')) {
       phoneTaskRevision++;
       if (ev.t === 'run_end') {
@@ -2708,12 +3025,22 @@ class Runner {
   }
 
   async ensure(conv) {
+    if (this.launching) return this.launching;
+    const job = this.ensureProcess(conv);
+    this.launching = job;
+    try { await job; } finally { if (this.launching === job) this.launching = null; }
+  }
+
+  async ensureProcess(conv) {
     if (this.child && !this.child.killed) {
       if (!this.matches(conv)) this.kill();
       else return;
     }
 
-    const file = await findSessionFile(this.id, conv.cwd);
+    const file = await findResumeTranscript(this.id, conv.cwd);
+    if (runners.get(this.id) !== this || !lookupConv(this.id) || deletingConversations.has(this.id)) {
+      throw new Error('会话已删除或已关闭');
+    }
     if (!file && hadTranscript(this.id, state.conversations[this.id])) {
       throw Object.assign(new Error(MISSING_HISTORY), { code: 'HISTORY_NOT_FOUND' });
     }
@@ -3465,9 +3792,7 @@ class Runner {
       if (now < info.expiresAt) return true;
       this.sessionCronIds.delete(id);
     }
-    const data = readJsonFile(path.join(this.cwd, '.claude', 'scheduled_tasks.json'));
-    const list = data && Array.isArray(data.tasks) ? data.tasks : [];
-    return list.some(t => isActiveScheduledTask(t, this.id, now));
+    return scheduledTasksIn(this.cwd).some(t => isActiveScheduledTask(t, this.id, now));
   }
 
   scheduleIdleKill() {
@@ -3634,9 +3959,12 @@ async function refreshBootstrap() {
   for (;;) {
     const revision = bootstrapRevision;
     const nextIndex = new Map();
+    await refreshPinnedHistories(true);
     const result = await scanBootstrap(nextIndex);
     if (revision !== bootstrapRevision) continue;
     convIndex = nextIndex;
+    indexedFolderPaths = result.folders.map(f => f.path);
+    indexedFolderRevision = revision;
     // 记录已确认的历史，索引缓存淘汰后仍能识别遗留标题。
     let repaired = false;
     for (const [id, c] of Object.entries(state.conversations)) {
@@ -3683,12 +4011,28 @@ async function scanBootstrap(nextIndex) {
     for (const [id, c] of Object.entries(state.conversations)) {
       if (!hasConversationCwd(c) || normKey(c.cwd) !== normKey(info.path)) continue;
       if (sessionIds.has(id)) continue;
+      // A protected transcript may live in a legacy project directory, or its
+      // working folder may be offline while the chat history remains readable.
+      if (c.pinned && c.hadTranscript) {
+        const file = await findLiveSessionFile(id, c.cwd, true);
+        if (file) {
+          try {
+            const meta = await readSessionMeta(file, await fsp.stat(file));
+            const entry = { ...meta, title: c.title || meta.title, cwd: c.cwd, ...conversationPin(c) };
+            sessions.push(entry);
+            sessionIds.add(id);
+            nextIndex.set(id, entry);
+            continue;
+          } catch (e) { logPinError(e); }
+        }
+      }
       if (!runners.get(id)?.busy && hadTranscript(id, c)) continue;
       sessionIds.add(id);
       sessions.push({
         id,
         title: c.title || '新对话',
         preview: '还没有消息',
+        ...conversationPin(c),
         cwd: info.path,
         createdAt: c.createdAt,
         updatedAt: c.updatedAt,
@@ -3904,7 +4248,7 @@ function conversationsWithScheduledTasks() {
 async function resumeScheduledRunners() {
   for (const id of conversationsWithScheduledTasks()) {
     const conv = lookupConv(id);
-    if (!conv) continue;
+    if (!conv || movingConversations.has(id) || state.conversations[id]?.pendingMove) continue;
     const r = runnerFor(conv);
     if (r.child) continue;
     try {
@@ -3923,7 +4267,9 @@ async function buildWorkbenchStatus(conv) {
   if (file) {
     try { parsed = await readTranscript(file); } catch (e) { errors.push('读取会话失败：' + e.message); }
   }
-  const statusCwd = parsed.lastCwd || conv.cwd;
+  const movedSize = state.conversations[conv.id]?.movedTranscriptSize;
+  const movedSinceLastTurn = file && movedSize != null && (await fsp.stat(file).catch(() => null))?.size === movedSize;
+  const statusCwd = movedSinceLastTurn ? conv.cwd : (parsed.lastCwd || conv.cwd);
   const runner = runners.get(conv.id);
   const running = !!(runner && runner.busy);
 
@@ -4083,8 +4429,8 @@ async function buildWorkbenchStatus(conv) {
       cwd: conv.cwd,
       title: conv.title || '',
       running,
-      transcriptCwd: statusCwd,
-      gitBranch: parsed.gitBranch || '',
+      transcriptCwd: parsed.lastCwd || conv.cwd,
+      gitBranch: movedSinceLastTurn ? '' : (parsed.gitBranch || ''),
       version: parsed.version || ''
     },
     scheduled: {
@@ -4390,7 +4736,8 @@ async function handleApi(req, res, url) {
   }
 
   if (p === '/api/bootstrap' && req.method === 'GET') {
-    return json(res, await buildBootstrap());
+    const boot = await buildBootstrap();
+    return json(res, { ...boot, desktopFolderOrder: state.desktopFolderOrder });
   }
 
   if (p === '/api/extensions' && req.method === 'GET') {
@@ -4497,7 +4844,8 @@ async function handleApi(req, res, url) {
     const compact = url.searchParams.get('compact') === '1';
     const lazyEdits = url.searchParams.get('lazyEdits') === '1';
     const limitParam = url.searchParams.get('limit');
-    const polling = !handoff && limitParam === '1' && (light || compact) && !url.searchParams.has('before');
+    const stateOnly = url.searchParams.get('stateOnly') === '1';
+    const polling = stateOnly || (!handoff && limitParam === '1' && (light || compact) && !url.searchParams.has('before'));
     const file = await findSessionFile(id, conv.cwd, polling);
     if (!file && !runners.get(id)?.busy && hadTranscript(id, state.conversations[id])) {
       return json(res, { error: MISSING_HISTORY }, 404);
@@ -4507,7 +4855,7 @@ async function handleApi(req, res, url) {
     let compacted = false;
     if (file) {
       try {
-        const r = await readTranscript(file);
+        const r = await readTranscript(file, !stateOnly);
         messages = handoff ? handoffMessages(r.messages) : r.messages;
         contextTokens = r.contextTokens;
         compacted = r.compacted;
@@ -4521,6 +4869,7 @@ async function handleApi(req, res, url) {
     // 手机传 limit + light + compact，只返回最后一页并只带摘要。
     // 先按原始条数切片，再只压缩当前页；否则 limit=1 的轮询也会为整份历史建对象。
     const total = messages.length;
+    if (stateOnly) return json(res, { id, cwd: conv.cwd, running: !!runners.get(id)?.busy, total });
     let start = 0;
     let end = total;
     let hasMore = false;
@@ -4543,6 +4892,7 @@ async function handleApi(req, res, url) {
     return json(res, {
       id,
       cwd: conv.cwd,
+      ...conversationPin(s),
       // state 里的标题是权威值（可能被用户清空），不要再回退到可能过期的索引
       title: s ? (s.title || null) : ((convIndex.get(id) && convIndex.get(id).title) || null),
       model: conv.model,
@@ -4595,6 +4945,16 @@ async function handleApi(req, res, url) {
     const body = await readJson(req);
     const s = ensureConvState(id);
     if (!s) return json(res, { error: '会话不存在' }, 404);
+    if (typeof body.cwd === 'string' && body.cwd.trim()) {
+      try { await moveConversation(id, body.cwd.trim()); }
+      catch (e) { return json(res, { error: e.message }, e.status || 400); }
+    }
+    const hasPin = typeof body.pinned === 'boolean';
+    const pinOnly = hasPin && Object.keys(body).length === 1;
+    if (hasPin) {
+      try { await setConversationPin(id, s, body.pinned); }
+      catch (e) { return json(res, { error: '更改置顶失败：' + e.message }, e.status || 500); }
+    }
     if (typeof body.title === 'string') {
       s.title = body.title.trim() || null;
       const cached = convIndex.get(id);
@@ -4607,12 +4967,14 @@ async function handleApi(req, res, url) {
     if (typeof body.permissionMode === 'string' && PERMISSION_MODES.includes(body.permissionMode)) {
       s.permissionMode = body.permissionMode;
     }
-    if (typeof body.pinned === 'boolean') s.pinned = body.pinned;
-    s.updatedAt = new Date().toISOString();
+    // Pinning is list organization; keep the original activity time for unpinning.
+    if (!pinOnly) s.updatedAt = new Date().toISOString();
     saveState();
     broadcast({
-      t: 'conv_meta', id, title: s.title, permissionMode: s.permissionMode,
-      model: s.model, effort: s.effort || ''
+      t: 'conv_meta', id, ...(hasPin ? conversationPin(s) : {}),
+      ...(!pinOnly ? {
+        title: s.title, permissionMode: s.permissionMode, model: s.model, effort: s.effort || ''
+      } : {})
     });
     // 用户清空了标题 → 恢复自动生成
     if (typeof body.title === 'string' && !s.title) {
@@ -4620,25 +4982,33 @@ async function handleApi(req, res, url) {
       titleSkipped.delete(id);
       scheduleAutoTitle(id, null);
     }
-    return json(res, { ok: true, conversation: s });
+    return json(res, { ok: true, conversation: { ...s, ...conversationPin(s) } });
   }
 
   if (p === '/api/conversation' && req.method === 'DELETE') {
     const id = url.searchParams.get('id');
-    const r = runners.get(id);
-    if (r) { r.kill({ removing: true }); runners.delete(id); }
-    const file = await findSessionFile(id);
-    if (file) { try { await fsp.unlink(file); } catch (e) { return json(res, { error: '删除失败：' + e.message }, 500); } }
-    delete state.conversations[id];
-    convIndex.delete(id);
-    bootstrapRevision++;
-    if (state.lastConversation === id) state.lastConversation = null;
-    sessionFileCache.delete(id);
-    pollSessionSearches.delete(id);
-    dropTurnMeta(id);
-    saveState();
-    broadcast({ t: 'conv_removed', id });
-    return json(res, { ok: true });
+    if (movingConversations.has(id) || state.conversations[id]?.pendingMove || deletingConversations.has(id)) {
+      return json(res, { error: '会话正在变更，请稍后重试' }, 409);
+    }
+    deletingConversations.add(id);
+    try {
+      const r = runners.get(id);
+      if (r) { r.kill({ removing: true }); runners.delete(id); }
+      await pinJobs.get(id)?.catch(() => {});
+      const file = await findSessionFile(id);
+      if (file) { try { await fsp.unlink(file); } catch (e) { return json(res, { error: '删除失败：' + e.message }, 500); } }
+      await discardDeletedPin(id, file);
+      delete state.conversations[id];
+      convIndex.delete(id);
+      bootstrapRevision++;
+      if (state.lastConversation === id) state.lastConversation = null;
+      sessionFileCache.delete(id);
+      pollSessionSearches.delete(id);
+      dropTurnMeta(id);
+      saveState();
+      broadcast({ t: 'conv_removed', id });
+      return json(res, { ok: true });
+    } finally { deletingConversations.delete(id); }
   }
 
   if (p === '/api/chat' && req.method === 'POST') {
@@ -4657,19 +5027,21 @@ async function handleApi(req, res, url) {
 
     if (!text.trim() && !images.length) return json(res, { error: '消息为空' }, 400);
 
+    if (movingConversations.has(id) || deletingConversations.has(id) || state.conversations[id]?.pendingMove) return json(res, { error: '会话移动尚未完成，请稍后重试' }, 409);
     const conv = lookupConv(id);
     if (!conv) return json(res, { error: '会话不存在' }, 404);
     if (!fs.existsSync(conv.cwd)) return json(res, { error: '文件夹不存在：' + conv.cwd }, 400);
 
     const r = runnerFor(conv);
-    if (r.busy) return json(res, { error: '上一条消息还在处理中' }, 409);
+    if (r.busy || r.starting) return json(res, { error: '上一条消息还在处理中' }, 409);
+    r.starting = true;
 
     try {
       await r.start(conv, text, images);
     } catch (e) {
       broadcast({ convId: id, t: 'error', message: e.message });
       return json(res, { error: e.message }, e.code === 'HISTORY_NOT_FOUND' ? 404 : 500);
-    }
+    } finally { r.starting = false; }
     return json(res, { ok: true });
   }
 
@@ -4815,31 +5187,71 @@ async function handleApi(req, res, url) {
     }
     const key = normKey(target);
     const prefix = key.endsWith(path.sep) ? key : key + path.sep;
-    for (const [id, r] of runners) {
-      const c = state.conversations[id];
-      if (!hasConversationCwd(c)) continue;
-      const ck = normKey(c.cwd);
-      if (ck !== key && !ck.startsWith(prefix)) continue;
-      try { r.kill({ removing: true }); } catch { /* ignore */ }
-      runners.delete(id);
+    const touchesFolder = cwd => {
+      const rel = path.relative(target, cwd);
+      return !rel || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+    };
+    if ([...movingConversations.values()].some(m => touchesFolder(m.source) || touchesFolder(m.target)) ||
+        Object.values(state.conversations).some(c => c?.pendingMove && touchesFolder(c.cwd))) {
+      return json(res, { error: '有会话正在移动，请稍后重试' }, 409);
     }
+    if (folderBeingDeleted(target)) return json(res, { error: '文件夹正在删除' }, 409);
+    deletingFolders.add(target);
     try {
-      await fsp.rm(target, { recursive: st.isDirectory(), force: false });
-      const removedConversations = await deleteConversationsUnder(target);
-      state.folders = (state.folders || []).filter(f => {
-        if (!f || !f.path) return true;
-        const fk = normKey(f.path);
-        return fk !== key && !fk.startsWith(prefix);
-      });
-      state.createdFolders = (state.createdFolders || []).filter(p => {
-        const pk = normKey(p);
-        return pk !== key && !pk.startsWith(prefix);
-      });
-      saveState();
-      return json(res, { ok: true, path: target, removedConversations });
-    } catch (e) {
-      return json(res, { error: '删除失败：' + e.message }, 500);
+      for (const [id, r] of runners) {
+        const c = state.conversations[id];
+        if (!hasConversationCwd(c)) continue;
+        const ck = normKey(c.cwd);
+        if (ck !== key && !ck.startsWith(prefix)) continue;
+        try { r.kill({ removing: true }); } catch { /* ignore */ }
+        runners.delete(id);
+      }
+      try {
+        await fsp.rm(target, { recursive: st.isDirectory(), force: false });
+        const removedConversations = await deleteConversationsUnder(target);
+        state.folders = (state.folders || []).filter(f => {
+          if (!f || !f.path) return true;
+          const fk = normKey(f.path);
+          return fk !== key && !fk.startsWith(prefix);
+        });
+        state.createdFolders = (state.createdFolders || []).filter(p => {
+          const pk = normKey(p);
+          return pk !== key && !pk.startsWith(prefix);
+        });
+        saveState();
+        return json(res, { ok: true, path: target, removedConversations });
+      } catch (e) {
+        return json(res, { error: '删除失败：' + e.message }, 500);
+      }
+    } finally { deletingFolders.delete(target); }
+  }
+
+  if (p === '/api/folder/order' && req.method === 'PATCH') {
+    const { from, target, after } = await readJson(req);
+    if (typeof from !== 'string' || !from || typeof target !== 'string' || !target || typeof after !== 'boolean') {
+      return json(res, { error: '文件夹排序参数无效' }, 400);
     }
+    if (indexedFolderRevision !== bootstrapRevision) await buildBootstrap();
+    const known = new Map(indexedFolderPaths.map(p => [normKey(p), p]));
+    const source = known.get(normKey(from)), anchor = known.get(normKey(target));
+    if (!source || !anchor || source === anchor) return json(res, { error: '文件夹列表已变更，请刷新后重试' }, 409);
+    // 在当前顺序上移动一项。来自其他窗口的操作不会覆盖整个列表，新发现的目录保留原本的位置。
+    const previous = state.desktopFolderOrder;
+    const ranked = new Set((previous?.paths || []).map(p => known.get(normKey(p))).filter(Boolean));
+    const saved = [...ranked];
+    let index = 0;
+    const paths = indexedFolderPaths.map(p => ranked.has(p) ? saved[index++] : p);
+    paths.splice(paths.indexOf(source), 1);
+    paths.splice(paths.indexOf(anchor) + Number(after), 0, source);
+    const order = { revision: (previous?.revision || 0) + 1, paths };
+    state.desktopFolderOrder = order;
+    try { persistConversationState(); }
+    catch (e) {
+      state.desktopFolderOrder = previous;
+      return json(res, { error: '文件夹顺序未保存：' + e.message }, 500);
+    }
+    broadcast({ t: 'folder_order', order });
+    return json(res, { order });
   }
 
   if (p === '/api/folder' && req.method === 'POST') {
@@ -5117,6 +5529,10 @@ function openChromeBrowser() {
 
 async function main() {
   state = await loadState();
+  await recoverConversationMoves();
+  await refreshPinnedHistories();
+  const pinTimer = setInterval(() => { refreshPinnedHistories().catch(logPinError); }, 5 * 60 * 1000);
+  pinTimer.unref?.();
   migrateLegacyCreatedFolders();
   ensurePlaywrightSkill();
   await resolveClaude();
@@ -5180,14 +5596,19 @@ async function main() {
   process.exit(1);
 }
 
-process.on('SIGINT', () => {
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  server.close();
   for (const r of runners.values()) r.kill();
-  process.exit(0);
-});
-process.on('SIGTERM', () => {
-  for (const r of runners.values()) r.kill();
-  process.exit(0);
-});
+  try {
+    await Promise.allSettled([...pinJobs.values()]);
+    if (state) await refreshPinnedHistories();
+  } finally { process.exit(0); }
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
 process.on('exit', () => {
   try { writeDirtyState(); } catch (e) { console.error('[state] 退出保存失败', e.message); }
   for (const r of runners.values()) {

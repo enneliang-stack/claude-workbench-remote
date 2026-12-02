@@ -344,7 +344,8 @@ def build_server():
 
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "server.js").write_bytes(text.encode("utf-8"))
-    shutil.copyfile(SRC_SERVER.with_name("edit-preview.js"), OUT / "edit-preview.js")
+    for module in ("edit-preview.js", "conversation-move.js", "pinned-history.js"):
+        shutil.copyfile(SRC_SERVER.with_name(module), OUT / module)
     print(f"[patch] {OUT / 'server.js'} ({len(text)} bytes)")
 
 

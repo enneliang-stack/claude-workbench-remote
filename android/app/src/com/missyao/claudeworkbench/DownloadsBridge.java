@@ -24,7 +24,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.io.File;
 import java.io.DataInputStream;
@@ -40,8 +42,12 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
 import java.util.HashSet;
 import java.util.Set;
@@ -454,68 +460,70 @@ public class DownloadsBridge {
         }
     }
 
-    private String findPublicByPath(String path) {
-        synchronized (INDEX_LOCK) {
-            JSONArray arr = readIndex();
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o != null && norm(o.optString("path")).equals(norm(path))) {
-                    return o.optString("publicUri", "");
-                }
+    // 调用者持有 INDEX_LOCK，覆盖读、恢复以及依赖本次读取的修改。
+    private JSONArray readIndex() throws IOException {
+        File f = indexFile();
+        byte[] bytes;
+        try {
+            bytes = Files.readAllBytes(f.toPath());
+        } catch (NoSuchFileException missing) {
+            return new JSONArray();
+        }
+        try {
+            JSONTokener tokener = new JSONTokener(new String(bytes, StandardCharsets.UTF_8));
+            JSONArray arr = new JSONArray(tokener);
+            if (tokener.nextClean() != 0) throw new JSONException("下载记录末尾无效");
+            return arr;
+        } catch (JSONException corrupt) {
+            File dir = f.getParentFile();
+            File[] files = dir.listFiles();
+            if (files == null) throw new IOException("无法读取下载目录");
+            JSONArray recovered = recoverIndexFromDir(files);
+            preserveCorruptIndex(dir, files, bytes);
+            if (!writeIndex(recovered)) throw new IOException("无法保存恢复后的下载记录");
+            return recovered;
+        }
+    }
+
+    private void preserveCorruptIndex(File dir, File[] files, byte[] bytes) throws IOException {
+        // 恢复写盘失败后可再次尝试；已有的相同备份（含旧版本留下的）可继续使用。
+        for (File file : files) {
+            if (!file.getName().startsWith("_index.json.bad-") || file.length() != bytes.length
+                    || !Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) continue;
+            try {
+                if (Arrays.equals(bytes, Files.readAllBytes(file.toPath()))) return;
+            } catch (IOException ignored) {
+                // 这份备份不可读，继续找其他备份，必要时创建新副本。
             }
         }
-        return "";
-    }
-
-    private String readAll(File f) {
-        try (FileInputStream in = new FileInputStream(f)) {
-            int len = (int) Math.min(f.length(), 2 * 1024 * 1024);
-            byte[] buf = new byte[Math.max(1, len)];
-            int n = in.read(buf);
-            return n > 0 ? new String(buf, 0, n, StandardCharsets.UTF_8) : "";
-        } catch (Exception e) {
-            return "";
+        File bad = File.createTempFile("_index.json.bad-", ".bak", dir);
+        try (FileOutputStream out = new FileOutputStream(bad)) {
+            out.write(bytes);
+            out.getFD().sync();
+        } catch (IOException e) {
+            bad.delete();
+            throw e;
         }
     }
 
-    private JSONArray readIndex() {
-        File f = indexFile();
-        if (!f.isFile()) return new JSONArray();
-        try {
-            String s = readAll(f);
-            return s.isEmpty() ? new JSONArray() : new JSONArray(s);
-        } catch (Exception e) {
-            // 索引损坏时先留一份坏文件，再从目录恢复；绝不能返回空数组后把原索引覆盖掉。
-            backupCorruptIndex(f);
-            return recoverIndexFromDir(f.getParentFile());
-        }
-    }
-
-    private void backupCorruptIndex(File f) {
-        try {
-            File bad = new File(f.getParentFile(), "_index.json.bad-" + System.currentTimeMillis());
-            //noinspection ResultOfMethodCallIgnored
-            f.renameTo(bad);
-        } catch (Exception ignored) {
-        }
-    }
-
-    private JSONArray recoverIndexFromDir(File dir) {
+    private JSONArray recoverIndexFromDir(File[] files) throws IOException {
         JSONArray out = new JSONArray();
-        File[] files = dir == null ? null : dir.listFiles();
-        if (files != null) {
-            Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-            for (File f : files) {
-                if (!f.isFile() || f.getName().startsWith("_index.json")) continue;
-                try {
-                    JSONObject o = new JSONObject();
-                    o.put("name", f.getName());
-                    o.put("path", f.getAbsolutePath());
-                    o.put("size", f.length());
-                    o.put("mtime", f.lastModified());
-                    out.put(o);
-                } catch (Exception ignored) {
-                }
+        Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        for (File f : files) {
+            if (f.getName().startsWith("_index.json")) continue;
+            try {
+                BasicFileAttributes st = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
+                if (!st.isRegularFile()) continue;
+                JSONObject o = new JSONObject();
+                o.put("name", f.getName());
+                o.put("path", f.getAbsolutePath());
+                o.put("size", st.size());
+                o.put("mtime", st.lastModifiedTime().toMillis());
+                out.put(o);
+            } catch (NoSuchFileException gone) {
+                // 目录枚举后该文件已被移除。
+            } catch (JSONException e) {
+                throw new IOException(e);
             }
         }
         return out;
@@ -533,20 +541,19 @@ public class DownloadsBridge {
             }
         } catch (Exception ignored) {
             //noinspection ResultOfMethodCallIgnored
-            tmp.delete();
+            if (tmp.isFile()) tmp.delete();
             return false;
         }
         try {
-            Files.move(tmp.toPath(), f.toPath(),
-                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (Exception e) {
             try {
+                Files.move(tmp.toPath(), f.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
                 Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            } catch (Exception ignored) {
-                //noinspection ResultOfMethodCallIgnored
-                tmp.delete();
-                return false;
             }
+        } catch (IOException | SecurityException e) {
+            tmp.delete();
+            return false;
         }
         return true;
     }
@@ -557,23 +564,42 @@ public class DownloadsBridge {
 
     @JavascriptInterface
     public String list() {
+        // 已安装的旧版工作台页面仍需要 JSON 数组。
+        String result = listOrNull();
+        return result == null ? "[]" : result;
+    }
+
+    @JavascriptInterface
+    public String listOrNull() {
         synchronized (INDEX_LOCK) {
-            JSONArray arr = readIndex();
-            JSONArray out = new JSONArray();
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                File f = new File(o.optString("path"));
-                if (!f.isFile()) continue;
-                try {
-                    o.put("size", f.length());
-                    o.put("mtime", f.lastModified());
-                } catch (Exception ignored) {
+            try {
+                JSONArray arr = readIndex();
+                JSONArray out = new JSONArray();
+                boolean changed = false;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    File f = new File(o.optString("path"));
+                    BasicFileAttributes st;
+                    try {
+                        st = Files.readAttributes(f.toPath(), BasicFileAttributes.class);
+                    } catch (NoSuchFileException gone) {
+                        continue;
+                    }
+                    if (!st.isRegularFile()) continue;
+                    long mtime = st.lastModifiedTime().toMillis();
+                    if (o.optLong("size", -1) != st.size() || o.optLong("mtime", -1) != mtime) {
+                        o.put("size", st.size());
+                        o.put("mtime", mtime);
+                        changed = true;
+                    }
+                    out.put(o);
                 }
-                out.put(o);
+                if (changed || out.length() != arr.length()) writeIndex(out);
+                return out.toString();
+            } catch (IOException | JSONException | SecurityException e) {
+                return null;
             }
-            writeIndex(out);
-            return out.toString();
         }
     }
 
@@ -716,7 +742,7 @@ public class DownloadsBridge {
         }
     }
 
-    private File uniqueFile(String name, String source) {
+    private File uniqueFile(String name, String source) throws IOException {
         File d = dir();
         String safe = name == null ? "download"
             : name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
@@ -768,7 +794,21 @@ public class DownloadsBridge {
         final String mimeType = DownloadProvider.mimeOf(name);
         boolean isApk = "apk".equals(ext);
 
-        String publicUri = findPublicByPath(path);
+        String publicUri = "";
+        synchronized (INDEX_LOCK) {
+            try {
+                JSONArray arr = readIndex();
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o != null && norm(o.optString("path")).equals(norm(path))) {
+                        publicUri = o.optString("publicUri");
+                        break;
+                    }
+                }
+            } catch (IOException | SecurityException ignored) {
+                // 索引暂时不可读时仍可用 App 自己的 URI 打开文件。
+            }
+        }
         if (!publicUri.isEmpty()) {
             try (android.os.ParcelFileDescriptor p =
                      activity.getContentResolver().openFileDescriptor(Uri.parse(publicUri), "r")) {
@@ -835,21 +875,38 @@ public class DownloadsBridge {
         synchronized (INDEX_LOCK) {
             File f = checkedFile(path);
             if (f == null) return false;
-            String publicUri = findPublicByPath(path);
-            boolean ok = f.delete();
-            if (ok) {
-                deletePublic(publicUri);
+            try {
                 JSONArray arr = readIndex();
                 JSONArray next = new JSONArray();
+                String publicUri = "";
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject o = arr.optJSONObject(i);
-                    if (o == null) continue;
-                    if (norm(o.optString("path")).equals(norm(path))) continue;
-                    next.put(o);
+                    if (o != null && norm(o.optString("path")).equals(norm(path))) {
+                        publicUri = o.optString("publicUri");
+                    } else {
+                        next.put(arr.opt(i));
+                    }
                 }
-                writeIndex(next);
+                if (next.length() == arr.length()) return f.delete();
+                File staging = new File(f.getParentFile(), ".workbench-downloads");
+                Files.createDirectories(staging.toPath());
+                File removed = File.createTempFile("deleted-", ".part", staging);
+                try {
+                    Files.move(f.toPath(), removed.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (IOException e) {
+                    removed.delete();
+                    throw e;
+                }
+                if (!writeIndex(next)) {
+                    Files.move(removed.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE);
+                    return false;
+                }
+                removed.delete();
+                deletePublic(publicUri);
+                return true;
+            } catch (IOException | SecurityException e) {
+                return false;
             }
-            return ok;
         }
     }
 
