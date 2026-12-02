@@ -1,12 +1,12 @@
 {
-  "versionCode": 219,
-  "versionName": "2.4.178",
+  "versionCode": 221,
+  "versionName": "2.4.180",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.150/ClaudeWorkbench-full.apk",
   "sha256": "86a6e52c2f2b571a1d1fedd3f20e1a553578c828964ea605c38a8eca84d6695a",
   "fullVersionCode": 191,
   "fullVersionName": "2.4.150",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.178/ClaudeWorkbench-slim.apk",
-  "slimSha256": "42a0281e7e94d9b0db9518ae0f690313ba9c84241bb2ee7875a076df70962615",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.180/ClaudeWorkbench-slim.apk",
+  "slimSha256": "c58f9e05eff196e54521c13cf4dc40d54cceb20b41588408d27aa52529042750",
   "important": false,
-  "notes": "Android 2.4.178 精简更新\n\n- 长按拖动文件夹时，越过列表上端或下端松手即可放到首位或末位。仅长按时不会改变顺序。\n- 手机对话行优先显示运行圈和完成后的未读点，折叠的文件夹会汇总对话状态。\n- AI 操作手机且离开对应会话时显示左侧控制窗和右上任务窗。离开 App 时，只要有任务运行，也会显示右上任务窗。多任务的运行和完成状态分别记录，确认旧提示会保留后来完成的结果。\n\n手机本机资源版本 182。连接电脑时请配合电脑工作台 1.2.118 使用。已安装手机环境的用户可在「设置与日志 → 检查更新」中更新。"
+  "notes": "Android 2.4.180 精简更新\n\n- 在手机对话列表左右滑动，可在「全部」「运行中」「待确认」之间切换。浅色主题用橙色边框标出当前筛选。\n- 展开或折叠文件夹时，运行中的对话和文件夹图标会接着旋转。\n\n手机本机资源版本 184。连接电脑使用这些功能，请将电脑客户端更新到 1.2.119。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。"
 }
