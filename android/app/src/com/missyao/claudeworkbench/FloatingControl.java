@@ -35,7 +35,7 @@ import android.widget.Toast;
  * 所以不需要额外的「悬浮窗」权限，也能显示在其它 App 上面。
  */
 public final class FloatingControl {
-    private static FloatingControl instance;
+    private static volatile FloatingControl instance;
 
     private final AccessibilityService service;
     private final WindowManager wm;
@@ -84,9 +84,19 @@ public final class FloatingControl {
     private float dragDownRawX, dragDownRawY;
     private int dragStartX, dragStartY;
     private boolean draggingEdge;
+    private String pressedConversation = "";
 
     private boolean inputMode;
     private boolean messageMode;
+    private String edgeConversation = "", inputConversation = "";
+    private TaskStatus.End displayedEnd, inputEnd;
+
+    static void requestRefresh() {
+        FloatingControl control = instance;
+        if (control != null) control.handler.post(() -> {
+            if (instance == control && control.panel != null) control.refreshWindows();
+        });
+    }
 
     private FloatingControl(AccessibilityService service) {
         this.service = service;
@@ -270,12 +280,12 @@ public final class FloatingControl {
         panel.setPadding(dp(10), dp(6), dp(8), dp(6));
         panel.setElevation(dp(6));
         panel.setOnClickListener(v -> {
-            if (!inputMode && PhoneControlServer.isCompletionPending()) {
-                // 先移除悬浮窗，再清完成状态/打开 App，避免窗口在移除前重排一下。
-                String conv = PhoneControlServer.completionConvId();
+            TaskStatus.End end = displayedEnd;
+            if (!inputMode && end != null) {
+                TaskStatus.acknowledge(end);
                 hideAll();
-                PhoneControlServer.dismissCompletion();
-                openAppAtConversation(conv);
+                openAppAtConversation(end.id);
+                EngineService.notifyTaskStatusChanged(service);
             }
         });
 
@@ -314,11 +324,9 @@ public final class FloatingControl {
         doneBtn = iconButton(R.drawable.ic_overlay_done, "完成，收起提示");
         doneBtn.setVisibility(View.GONE);
         doneBtn.setOnClickListener(v -> {
-            // 先移除窗口再清状态：不再先 setText("")，避免面板在移除前
-            // 先缩成只有 logo 和两个图标的一条，看起来像“点了没反应”。
-            hideAll();
-            PhoneControlServer.dismissCompletion();
-            if (inputMode) finishInput(true);
+            TaskStatus.acknowledge(displayedEnd);
+            updateStatus();
+            EngineService.notifyTaskStatusChanged(service);
         });
         LinearLayout.LayoutParams dbp = new LinearLayout.LayoutParams(dp(28), dp(28));
         dbp.leftMargin = dp(6);
@@ -454,7 +462,7 @@ public final class FloatingControl {
 
         stopBtn = edgeButton("■", "停止手机操作");
         stopBtn.setOnClickListener(v -> {
-            PhoneControlServer.stopCurrent();
+            PhoneControlServer.stopConversation(edgeConversation);
             if (statusText != null) statusText.setText("正在停止…");
             if (inputMode) finishInput(false);
         });
@@ -497,6 +505,7 @@ public final class FloatingControl {
         v.setOnTouchListener((view, event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    pressedConversation = edgeConversation;
                     dragDownRawX = event.getRawX();
                     dragDownRawY = event.getRawY();
                     dragStartX = edgeParams.x;
@@ -529,7 +538,7 @@ public final class FloatingControl {
                         draggingEdge = false;
                         snapEdgeToSide();
                         saveEdgePosition();
-                    } else {
+                    } else if (pressedConversation.equals(edgeConversation)) {
                         view.performClick();
                     }
                     return true;
@@ -668,13 +677,6 @@ public final class FloatingControl {
         }
     }
 
-    private boolean shouldRun() {
-        return PhoneControlServer.isEnabled(service)
-            && PhoneControlServer.isAccessibilityConnected()
-            && PhoneControlServer.isRunning()
-            && PhoneControlServer.shouldShowOverlay(service);
-    }
-
     private void show() {
         if (attached) return;
         panel.setVisibility(View.VISIBLE);
@@ -770,45 +772,47 @@ public final class FloatingControl {
 
     private void updateStatus() {
         if (inputMode) return;
-        boolean done = PhoneControlServer.isCompletionPending()
-            && !PhoneControlServer.isClaudeRunning();
-
-        if (done) {
-            // 任务完成用可点击面板，用户要点「发消息」或绿色 ✓。
+        TaskStatus.Overlay display = PhoneControlServer.overlay();
+        edgeConversation = display.controlId;
+        displayedEnd = display.completion;
+        if (display.text.isEmpty()) {
+            hideAll();
+            return;
+        }
+        if (displayedEnd != null) {
             hideStatusBar();
             hideEdge();
-            // 被删除的对话只有结束提示，不再提供发消息入口。
-            messageBtn.setVisibility(PhoneControlServer.completionConvId().isEmpty() ? View.GONE : View.VISIBLE);
+            messageBtn.setVisibility(displayedEnd.id.isEmpty() ? View.GONE : View.VISIBLE);
             doneBtn.setVisibility(View.VISIBLE);
-            String text = PhoneControlServer.overlayStatus();
-            status.setText(text.isEmpty() ? "任务已完成" : text);
+            status.setText(display.text);
+            status.setContentDescription(display.text + "，打开对应会话");
             show();
             return;
         }
-
-        // 运行中不再使用面板和按钮：只有不可点击的细状态条 + 边缘小按钮。
         hide();
         messageBtn.setVisibility(View.GONE);
         doneBtn.setVisibility(View.GONE);
-        String text = PhoneControlServer.overlayStatus();
-        if (text.isEmpty()) {
-            hideStatusBar();
-            hideEdge();
-            return;
-        }
-        statusText.setText(text);
+        statusText.setText(display.text);
         showStatusBar();
-
-        boolean active = PhoneControlServer.isClaudeRunning()
-            || PhoneControlServer.isPaused()
-            || PhoneControlServer.isToolBusy();
-        if (active) {
+        if (edgeConversation.isEmpty()) {
+            hideEdge();
+        } else {
             resumeBtn.setVisibility(PhoneControlServer.isPaused() ? View.VISIBLE : View.GONE);
             showEdge();
             refreshEdgeLayout();
-            edge.post(this::refreshEdgeLayout);
-        } else {
-            hideEdge();
+        }
+    }
+
+    private boolean available() {
+        return PhoneControlServer.isEnabled(service) && PhoneControlServer.isAccessibilityConnected()
+            && PhoneControlServer.isRunning();
+    }
+
+    private void refreshWindows() {
+        if (available()) updateStatus();
+        else {
+            if (inputMode) finishInput(true);
+            hideAll();
         }
     }
 
@@ -817,43 +821,18 @@ public final class FloatingControl {
         public void run() {
             try {
                 syncTheme();
-                boolean alive = PhoneControlServer.isEnabled(service)
-                    && PhoneControlServer.isAccessibilityConnected()
-                    && PhoneControlServer.isRunning();
-                if (!alive) {
-                    if (inputMode) finishInput(false);
-                    hideAll();
-                } else if (!inputMode && PhoneControlServer.isPhoneChatVisible()) {
-                    // 用户已经停在手机端的对话页上：任务完成的回复就在页面里，
-                    // 不再弹完成悬浮窗；正看着同一个对话时把完成状态一并清掉。
-                    PhoneControlServer.refreshRunState();
-                    if (PhoneControlServer.isCompletionPending()) {
-                        String doneConv = PhoneControlServer.completionConvId();
-                        String viewing = PhoneControlServer.phoneChatConvId();
-                        if (doneConv.isEmpty() || doneConv.equals(viewing)) {
-                            PhoneControlServer.dismissCompletion();
-                        }
-                    }
-                    hideAll();
-                } else {
-                    // 即使悬浮窗暂时隐藏也要轮询，才能知道 Claude 是否还在跑。
-                    PhoneControlServer.refreshRunState();
-                    if (inputMode) {
-                        // 输入面板自己保持显示，期间不显示状态条和边缘按钮。
-                    } else if (shouldRun()) {
-                        updateStatus();
-                    } else {
-                        hideAll();
-                    }
-                }
-            } catch (Exception ignored) {
-            }
-            handler.postDelayed(this, 900);
+                if (available()) PhoneControlServer.refreshRunState();
+                refreshWindows();
+            } catch (RuntimeException ignored) {
+                // The accessibility window may be detached while the service is stopping.
+            } finally { handler.postDelayed(this, 900); }
         }
     };
 
     private void showInput(boolean forMessage) {
         if (inputMode) return;
+        String target = forMessage ? (displayedEnd == null ? "" : displayedEnd.id) : edgeConversation;
+        if (target.isEmpty()) return;
         if (!canFocusOverlay()) {
             Toast.makeText(service,
                 forMessage
@@ -871,6 +850,8 @@ public final class FloatingControl {
             return;
         }
         messageMode = forMessage;
+        inputConversation = target;
+        inputEnd = forMessage ? displayedEnd : null;
         PhoneControlServer.setPaused(true);
         inputMode = true;
         hideStatusBar();
@@ -882,6 +863,7 @@ public final class FloatingControl {
             params.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
         }
         inputRow.setVisibility(View.VISIBLE);
+        status.setContentDescription(null);
         status.setText(forMessage
             ? "输入新消息，发送后继续这个任务…"
             : "已暂停手机操作，输入插话…");
@@ -923,6 +905,8 @@ public final class FloatingControl {
         if (!inputMode) return;
         inputMode = false;
         messageMode = false;
+        inputConversation = "";
+        inputEnd = null;
         inputRow.setVisibility(View.GONE);
         hideKeyboard();
         params.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
@@ -930,7 +914,7 @@ public final class FloatingControl {
         params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         params.x = 0;
         params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
-        reattach();
+        hide();
         sendBtn.setEnabled(true);
         cancelBtn.setEnabled(true);
         if (clearPause) PhoneControlServer.clearPause();
@@ -952,15 +936,21 @@ public final class FloatingControl {
         String text = input.getText().toString().trim();
         if (text.isEmpty()) return;
         final boolean wasMessage = messageMode;
+        final String target = inputConversation;
+        final TaskStatus.End end = inputEnd;
         sendBtn.setEnabled(false);
         cancelBtn.setEnabled(false);
         status.setText(wasMessage ? "正在发送消息…" : "正在发送插话…");
         PhoneControlServer.ResultCallback cb = (ok, message) -> handler.post(() -> {
+            if (ok && end != null) {
+                TaskStatus.acknowledge(end);
+                EngineService.notifyTaskStatusChanged(service);
+            }
+            if (!inputMode || !target.equals(inputConversation) || end != inputEnd) return;
             sendBtn.setEnabled(true);
             cancelBtn.setEnabled(true);
             if (ok) {
                 finishInput(true);
-                status.setText(wasMessage ? "已发送，任务继续" : "已插话，继续操作");
                 Toast.makeText(service,
                     wasMessage ? "消息已发送，任务继续" : "已插话，手机操作继续",
                     Toast.LENGTH_SHORT).show();
@@ -969,10 +959,6 @@ public final class FloatingControl {
                     ? (wasMessage ? "发送失败" : "插话失败") : message);
             }
         });
-        if (wasMessage) {
-            PhoneControlServer.sendMessage(text, cb);
-        } else {
-            PhoneControlServer.steer(text, cb);
-        }
+        PhoneControlServer.sendToConversation(target, text, wasMessage, cb);
     }
 }

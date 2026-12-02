@@ -227,6 +227,17 @@ button { -webkit-tap-highlight-color: transparent; }
   margin-left: auto; background: #1b2028; color: var(--faint);
   border-radius: 999px; padding: 1px 8px; font-size: 11px;
 }
+.list-state { width: 22px; flex: 0 0 22px; display: grid; place-items: center; }
+.folder-head > .list-state { margin-left: auto; }
+.conv-row > .list-state { position: absolute; top: 0; bottom: 0; right: 10px; }
+.conv-row.with-state { padding-right: 38px; }
+.list-running {
+  width: 12px; height: 12px; border-radius: 50%;
+  border: 1.5px solid var(--line); border-top-color: var(--accent); border-right-color: var(--accent);
+  animation: agentSpinMobile 1.8s linear infinite;
+}
+.list-unread { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .list-running { animation: none; } }
 .pinned-section .folder-head { color: var(--accent); cursor: default; }
 .conv-row {
   position: relative;
@@ -266,7 +277,6 @@ html[data-theme="light"] .sheet.conv-actions { background: transparent; }
   flex: 0 0 auto; font-size: 10px; border-radius: 999px;
   padding: 2px 7px; font-weight: 600;
 }
-.badge.run { color: #082316; background: var(--green); }
 .badge.wait { color: #2a1607; background: var(--accent); }
 .empty { padding: 60px 20px; text-align: center; color: var(--faint); font-size: 13px; }
 .install-tip {
@@ -1333,16 +1343,6 @@ body { line-height: 1.58; }
   color: var(--accent); border-color: #4a3324; background: rgba(224, 138, 95, .09);
 }
 .conv-row.running { border-color: rgba(76, 195, 138, .16); }
-.badge.run { display: inline-flex; align-items: center; gap: 4px; }
-.run-dot {
-  width: 5px; height: 5px; border-radius: 50%; background: #082316;
-  animation: breathe 1.8s ease-in-out infinite;
-}
-.unread-dot {
-  display: inline-block; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--accent); margin-right: 6px; vertical-align: 1px;
-}
-@keyframes breathe { 0%, 100% { opacity: .35; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.15); } }
 
 .empty-state {
   display: flex; flex-direction: column; align-items: center;

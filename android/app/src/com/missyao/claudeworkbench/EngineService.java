@@ -153,6 +153,8 @@ public class EngineService extends Service {
         ++generation;
         starting = false;
         stopStatusPolling();
+        TaskStatus.engineStopped();
+        FloatingControl.requestRefresh();
         releaseWakeLock();
         engineQueue.execute(() -> {
             LocalEngine.stopServer(this);
@@ -195,6 +197,8 @@ public class EngineService extends Service {
 
     private void startStatusPolling() {
         if (statusHandler != null) return;
+        TaskStatus.engineStarted();
+        final long statusGeneration = TaskStatus.pollingGeneration();
         statusHandler = new Handler(Looper.getMainLooper());
         final long attempt = generation;
         statusPoll = () -> {
@@ -210,7 +214,7 @@ public class EngineService extends Service {
                 final JSONObject snapshot = state;
                 main.post(() -> {
                     if (attempt != generation || statusHandler == null) return;
-                    TaskStatus.onLocalSnapshot(snapshot);
+                    TaskStatus.onLocalSnapshot(statusGeneration, snapshot);
                     updateNotification(TaskStatus.notificationText());
                 });
             }, "phone-status").start();

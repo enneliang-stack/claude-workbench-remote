@@ -3253,6 +3253,18 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        PhoneControlServer.setAppForeground(true);
+    }
+
+    @Override
+    protected void onStop() {
+        PhoneControlServer.setAppForeground(false);
+        super.onStop();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
@@ -3268,9 +3280,6 @@ public class MainActivity extends Activity {
             LocalEngine.log(this, "网络已认证，自动重试电脑端");
             openPcMode();
         }
-        PhoneControlServer.setAppForeground(true);
-        // 用户已经回到 App，清掉“几个任务已完成”的通知计数；运行中的任务保留。
-        TaskStatus.clearCompleted();
         EngineService.notifyTaskStatusChanged(this);
         maybeAutoEnableAccessibility();
         refreshHomeStatus();
@@ -3287,7 +3296,6 @@ public class MainActivity extends Activity {
         resumed = false;
         // 回后台后主页状态轮询没有必要继续跑；onResume 会重新排。
         handler.removeCallbacks(homeStatusPoll);
-        PhoneControlServer.setAppForeground(false);
         super.onPause();
     }
 

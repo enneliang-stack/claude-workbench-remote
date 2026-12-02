@@ -1,0 +1,154 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const readline = require('node:readline');
+const { once } = require('node:events');
+const { fork, spawn } = require('node:child_process');
+const { setTimeout: delay } = require('node:timers/promises');
+
+test('two local runners retain their own task status and MCP conversation IDs', { timeout: 15000 }, async t => {
+  const assets = process.env.WORKBENCH_PHONE_ASSETS || path.join(__dirname, '../android/app/assets/phone');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-phone-task-overlay-'));
+  const workspace = path.join(root, 'workspace');
+  let child;
+  t.after(async () => {
+    if (child && child.exitCode === null && !child.signalCode) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 4 });
+  });
+  await fs.mkdir(workspace);
+  await fs.mkdir(path.join(root, 'public'));
+  for (const file of ['edit-preview.js', 'conversation-move.js', 'pinned-history.js',
+    'phone-mcp.js', 'phone-mcp.json', 'public/ref-digest.js']) {
+    await fs.copyFile(path.join(assets, file), path.join(root, file));
+  }
+  const packaged = await fs.readFile(path.join(assets, 'server.js'), 'utf8');
+  const serverFile = path.join(root, 'server.js');
+  // Keep the routes, Runner, CLI arguments and stream-json parsing from the package.
+  // The fixture only replaces the model subprocess and redirects Android mount points.
+  await fs.writeFile(serverFile, packaged.replaceAll("'/workspace'", JSON.stringify(workspace))
+    .replaceAll("'/sdcard'", JSON.stringify(path.join(root, 'sdcard'))) + `
+    const fixtureModels = new Map();
+    spawnClaude = (args, cwd) => {
+      const id = args[args.indexOf('--session-id') + 1];
+      const { PassThrough } = require('node:stream');
+      const model = new (require('node:events').EventEmitter)();
+      model.stdin = new PassThrough();
+      model.stdout = new PassThrough();
+      model.stderr = new PassThrough();
+      model.kill = () => { model.killed = true; model.emit('exit', 0); };
+      fs.writeFileSync(path.join(ROOT, id + '.launch.json'), JSON.stringify(args));
+      fixtureModels.set(id, model);
+      return model;
+    };
+    process.on('message', ({ finish }) => {
+      fixtureModels.get(finish).stdout.write(JSON.stringify({ type: 'result', subtype: 'success' }) + '\\n');
+    });
+    server.once('listening', () => process.send(server.address().port));
+  `);
+  child = fork(serverFile, { cwd: root, silent: true, env: {
+    ...process.env, HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: path.join(root, '.claude'),
+    ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', WORKBENCH_PHONE: '1', PORT: '0', NO_OPEN: '1'
+  } });
+  const port = await Promise.race([once(child, 'message').then(([value]) => value),
+    once(child, 'exit').then(([code]) => { throw new Error('isolated server exited: ' + code); })]);
+  async function api(route, body) {
+    const response = await fetch('http://127.0.0.1:' + port + '/api/' + route,
+      body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    return result;
+  }
+  async function snapshot(ids, afterRevision) {
+    let state = await api('phone/current');
+    for (let i = 0; afterRevision !== undefined && state.revision <= afterRevision && i < 100; i++) {
+      await delay(20);
+      state = await api('phone/current');
+    }
+    if (afterRevision !== undefined) assert.ok(state.revision > afterRevision);
+    assert.deepEqual([...state.runningIds].sort(), [...ids].sort());
+    assert.equal(state.count, ids.length);
+    assert.equal(state.running, !!ids.length);
+    assert.equal(ids.length ? ids.includes(state.id) : state.id === '', true);
+    return state;
+  }
+
+  const { id: a } = await api('conversation', { cwd: workspace });
+  const { id: b } = await api('conversation', { cwd: workspace });
+  assert.notEqual(a, b);
+  const idle = await snapshot([]);
+  await api('chat', { id: a, text: 'A' });
+  const onlyA = await snapshot([a], idle.revision);
+  await api('chat', { id: b, text: 'B' });
+  const both = await snapshot([a, b], onlyA.revision);
+
+  // Run the packaged bridge with the exact argv selected by each real Runner.
+  // Only phone_status is accepted by this isolated metadata receiver.
+  const received = [];
+  const receiver = http.createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/status' || req.headers.authorization !== 'Bearer fixture') {
+      res.writeHead(403).end();
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { conversationId } = JSON.parse(Buffer.concat(chunks));
+    received.push(conversationId);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ ok: true, conversationId }));
+  });
+  await new Promise(resolve => receiver.listen(0, '127.0.0.1', resolve));
+  try {
+    const control = path.join(root, 'mock-control.json');
+    await fs.writeFile(control, JSON.stringify({ enabled: true, port: receiver.address().port, token: 'fixture' }));
+    const baseConfig = JSON.parse(await fs.readFile(path.join(root, 'phone-mcp.json'), 'utf8')).mcpServers.phone;
+    await Promise.all([a, b].map(async id => {
+      const args = JSON.parse(await fs.readFile(path.join(root, id + '.launch.json'), 'utf8'));
+      assert.ok(args.includes('--mcp-config'));
+      const phone = JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers.phone;
+      assert.deepEqual(phone, { ...baseConfig, args: [...baseConfig.args, id] });
+      const [script, ...bridgeArgs] = phone.args;
+      const proc = spawn(process.execPath, [path.join(root, path.posix.basename(script)), ...bridgeArgs], {
+        env: { ...process.env, PHONE_CONTROL_CONFIG: control }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true
+      });
+      const lineReader = readline.createInterface({ input: proc.stdout });
+      const exited = once(proc, 'exit');
+      try {
+        const reply = once(lineReader, 'line');
+        proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name: 'phone_status', arguments: {} } }) + '\n');
+        const [line] = await Promise.race([reply, exited.then(() => { throw new Error('MCP exited before reply'); })]);
+        const result = JSON.parse(line).result;
+        assert.equal(result.isError, false);
+        assert.equal(JSON.parse(result.content[0].text).conversationId, id);
+      } finally {
+        proc.stdin.end();
+        await exited;
+        lineReader.close();
+      }
+    }));
+    assert.deepEqual(received.sort(), [a, b].sort());
+  } finally {
+    await new Promise(resolve => receiver.close(resolve));
+  }
+
+  child.send({ finish: a });
+  const onlyB = await snapshot([b], both.revision);
+  assert.deepEqual(onlyB.ends.map(event => [event.id, event.outcome]), [[a, 'completed']]);
+  const entries = (await api('bootstrap')).folders.flatMap(f => f.conversations);
+  assert.equal(entries.find(c => c.id === a).lastRunOutcome, 'completed');
+  assert.equal(entries.find(c => c.id === b).running, true);
+  assert.equal(entries.find(c => c.id === b).lastRunOutcome, undefined);
+  child.send({ finish: b });
+  const done = await snapshot([], onlyB.revision);
+  assert.deepEqual(done.ends.map(event => [event.id, event.outcome]), [[a, 'completed'], [b, 'completed']]);
+  assert.equal(done.epoch, idle.epoch);
+});

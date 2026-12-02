@@ -231,7 +231,11 @@ def build_server():
     text = rep(
         text,
         "    if (conv.model) args.push('--model', conv.model);",
-        "    if (IS_PHONE) args.push('--mcp-config', '/opt/workbench/phone-mcp.json');\n"
+        "    if (IS_PHONE) {\n"
+        "      const phone = require('./phone-mcp.json').mcpServers.phone;\n"
+        "      const config = { mcpServers: { phone: { ...phone, args: [...phone.args, this.id] } } };\n"
+        "      args.push('--mcp-config', JSON.stringify(config));\n"
+        "    }\n"
         "    let modelArg = conv.model;\n"
         "    if (IS_PHONE && process.env.CLAUDE_LEGACY === '1') {\n"
         "      modelArg = String(modelArg || '').replace(/\\[[^\\]]*\\]\\s*$/, '').trim();\n"

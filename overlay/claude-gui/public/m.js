@@ -45,7 +45,6 @@
     refSel: new Map(),
     pendingFiles: [],       // 待发送/引用的文件（手机上传或电脑路径）
     filter: 'all',          // 对话列表筛选：all / running / waiting
-    unread: new Set(),      // 本轮结束时不在当前对话的会话 id
     todos: null,            // 最新 TodoWrite 清单
     todoOpen: false,
     quoteTarget: null,      // 「引用至其他对话」待选择的引用
@@ -197,11 +196,54 @@
 
   // ---------------------------------------------------------------- 列表
 
+  // 仅记录见过的运行与尚未查看的结果。重载后用服务端快照补上离线期间的结束事件。
+  const listActivityKey = 'm.listActivity.' + (IS_PHONE_LOCAL ? 'phone' : 'remote');
+  const listActivity = new Map();
+  try {
+    const stored = JSON.parse(localStorage.getItem(listActivityKey) || '[]');
+    for (const [id, state] of stored) {
+      if (typeof id === 'string' && (state === 'running' || state === 'unread')) listActivity.set(id, state);
+    }
+  } catch { /* 存储不可用时在本页内记录 */ }
+
+  function saveListActivity() {
+    try { localStorage.setItem(listActivityKey, JSON.stringify([...listActivity])); } catch { /* ignore */ }
+  }
+
+  function updateListActivity(id, running, hasResult = listActivity.has(id)) {
+    const viewing = S.conv?.id === id && !document.hidden;
+    const next = running ? 'running' : hasResult && !viewing ? 'unread' : '';
+    if (next === (listActivity.get(id) || '')) return false;
+    if (next) listActivity.set(id, next);
+    else listActivity.delete(id);
+    return true;
+  }
+
   let bootRequest = null;
   function loadBoot(sharePending = false) {
-    if (sharePending && bootRequest) return bootRequest;
-    const request = api('/api/bootstrap').then(data => {
+    if (sharePending && bootRequest) return bootRequest.promise;
+    const request = { runEvents: new Map() };
+    request.promise = api('/api/bootstrap').then(data => {
       if (bootRequest !== request) return;
+      let changed = false;
+      const present = new Set();
+      for (const folder of data.folders || []) {
+        for (const c of folder.conversations || []) {
+          present.add(c.id);
+          // 请求发出后到达的 SSE 更新比这份列表快照新。
+          if (request.runEvents.has(c.id)) {
+            c.running = request.runEvents.get(c.id);
+            if (!c.running) c.waiting = false;
+          }
+          const interrupted = !request.runEvents.has(c.id) &&
+            listActivity.get(c.id) === 'running' && c.lastRunOutcome === 'stopped';
+          if (updateListActivity(c.id, c.running, !interrupted && !c.waiting && listActivity.has(c.id))) changed = true;
+        }
+      }
+      for (const id of listActivity.keys()) {
+        if (!present.has(id) && !request.runEvents.has(id)) { listActivity.delete(id); changed = true; }
+      }
+      if (changed) saveListActivity();
       S.boot = data;
       applyFolderOrder(data.desktopFolderOrder);
       showStateSaveWarning(data.stateSaveStatus);
@@ -210,7 +252,7 @@
       if (bootRequest === request) bootRequest = null;
     });
     bootRequest = request;
-    return request;
+    return request.promise;
   }
 
   function formatBalance(data) {
@@ -345,7 +387,7 @@
   }
 
   function convMatchesFilter(c) {
-    if (S.filter === 'running') return !!c.running;
+    if (S.filter === 'running') return listActivity.get(c.id) === 'running';
     if (S.filter === 'waiting') return !!c.waiting;
     return true;
   }
@@ -369,20 +411,24 @@
       `<button type="button" class="empty-act primary" data-empty-act="new">新建对话</button></div>`;
   }
 
+  function listStatusIcon(state) {
+    const label = state === 'running' ? '正在运行' : '有未读结果';
+    return `<span class="list-state" role="img" aria-label="${label}"><i class="list-${state}" aria-hidden="true"></i></span>`;
+  }
+
   function conversationRow(c, cwd) {
-    const row = el('button', 'conv-row' + (c.running ? ' running' : ''));
+    const state = listActivity.get(c.id);
+    const row = el('button', 'conv-row' + (state ? ' with-state' : '') + (state === 'running' ? ' running' : ''));
     row.type = 'button';
     row.dataset.convId = c.id;
     row.setAttribute('aria-haspopup', 'dialog');
-    const badges = [];
-    if (c.running) badges.push('<span class="badge run"><i class="run-dot"></i>运行中</span>');
-    if (c.waiting) badges.push('<span class="badge wait">待确认</span>');
-    const unread = S.unread.has(c.id) && !c.running && !c.waiting;
+    const waiting = c.waiting ? '<span class="badge wait">待确认</span>' : '';
     row.innerHTML =
+      (state ? listStatusIcon(state) : '') +
       `<div class="conv-top">` +
-      `<span class="conv-title">${unread ? '<i class="unread-dot"></i>' : ''}${escapeHtml(c.title || '未命名对话')}</span>` +
-      `<span class="conv-time">${escapeHtml(convTime(c.updatedAt))}</span></div>` +
-      `<div class="conv-sub"><span class="conv-preview">${escapeHtml(c.preview || '')}</span>${badges.join('')}</div>`;
+      `<span class="conv-title">${escapeHtml(c.title || '未命名对话')}</span>` +
+      (state ? '' : `<span class="conv-time">${escapeHtml(convTime(c.updatedAt))}</span>`) + '</div>' +
+      `<div class="conv-sub">${state ? waiting : ''}<span class="conv-preview">${escapeHtml(c.preview || '')}</span>${state ? '' : waiting}</div>`;
     let pressTimer = 0;
     let longPressed = false;
     let pressX, pressY;
@@ -459,25 +505,45 @@
 
   function bindFolderSorting(box) {
     let frame = 0;
+    const screen = box.closest('.screen');
+    const inListScreen = (g, list) => {
+      const bounds = screen.getBoundingClientRect();
+      return g.x >= list.left && g.x < list.right && g.y >= bounds.top && g.y < bounds.bottom;
+    };
     const updateTarget = () => {
       const g = folderTouch;
-      const section = document.elementFromPoint(g.x, g.y)?.closest('#convList section[data-folder-path]');
-      const target = section && section !== g.section ? section : null;
+      const list = box.getBoundingClientRect();
+      let target = null;
+      if (inListScreen(g, list)) {
+        // Extend the first and last drop zones through the pinned area and empty space.
+        if (g.y < list.top || g.y < g.first.getBoundingClientRect().top) {
+          target = g.first;
+          g.after = false;
+        } else if (g.y >= list.bottom || g.y >= g.last.getBoundingClientRect().bottom) {
+          target = g.last;
+          g.after = true;
+        } else {
+          target = document.elementFromPoint(g.x, g.y)?.closest('#convList section[data-folder-path]');
+          if (target) {
+            const r = target.querySelector('.folder-head').getBoundingClientRect();
+            g.after = g.y >= r.top + r.height / 2;
+          }
+        }
+        if (target === g.section) target = null;
+      }
       if (g.target && g.target !== target) delete g.target.dataset.folderInsert;
       g.target = target;
-      if (!target) return;
-      const r = target.querySelector('.folder-head').getBoundingClientRect();
-      g.after = g.y >= r.top + r.height / 2;
-      target.dataset.folderInsert = g.after ? 'after' : 'before';
+      if (target) target.dataset.folderInsert = g.after ? 'after' : 'before';
     };
     const scrollAtEdge = () => {
       frame = 0;
       const g = folderTouch;
       if (!g?.ghost) return;
       const r = box.getBoundingClientRect();
-      if (g.x < r.left || g.x > r.right || g.y < r.top || g.y > r.bottom) return;
-      const edge = 48;
-      const step = Math.max(0, g.y - (r.bottom - edge)) - Math.max(0, (r.top + edge) - g.y);
+      if (!inListScreen(g, r)) return;
+      const edge = Math.min(48, r.height / 2);
+      const y = Math.max(r.top, Math.min(r.bottom, g.y));
+      const step = Math.max(0, y - (r.bottom - edge)) - Math.max(0, (r.top + edge) - y);
       if (!step) return;
       const previous = box.scrollTop;
       box.scrollTop += Math.sign(step) * Math.ceil(Math.abs(step) / 4);
@@ -485,9 +551,14 @@
       updateTarget();
       frame = requestAnimationFrame(scrollAtEdge);
     };
-    function finish(commit) {
+    function finish(commit, point) {
       const g = folderTouch;
       if (!g) return;
+      if (commit && g.moved && point) {
+        g.x = point.clientX;
+        g.y = point.clientY;
+        updateTarget();
+      }
       folderTouch = null;
       clearTimeout(g.timer);
       cancelAnimationFrame(frame);
@@ -508,9 +579,12 @@
       if (e.touches.length !== 1) return;
       const head = e.target.closest('button.folder-head');
       const section = head?.closest('section[data-folder-path]');
-      if (!section || !box.querySelector('section[data-folder-path] ~ section[data-folder-path]')) return;
+      if (!section) return;
+      const sections = box.querySelectorAll(':scope > section[data-folder-path]');
+      if (sections.length < 2) return;
       const touch = e.touches[0];
-      const g = { section, x: touch.clientX, y: touch.clientY, target: null, ghost: null };
+      const g = { section, first: sections[0], last: sections[sections.length - 1],
+        x: touch.clientX, y: touch.clientY, target: null, ghost: null };
       folderTouch = g;
       g.timer = setTimeout(() => {
         const r = head.getBoundingClientRect();
@@ -536,6 +610,7 @@
       }
       if (!e.cancelable) { finish(false); return; }
       e.preventDefault();
+      g.moved = true;
       g.x = touch.clientX;
       g.y = touch.clientY;
       g.ghost.style.transform = 'translateY(' + (g.y - g.offsetY) + 'px)';
@@ -543,8 +618,8 @@
       if (!frame) frame = requestAnimationFrame(scrollAtEdge);
     }, { passive: false });
     box.addEventListener('touchend', e => {
-      if (folderTouch?.ghost) e.preventDefault(); // 长按松手时不要触发标题的折叠点击。
-      finish(true);
+      if (folderTouch?.ghost) e.preventDefault();
+      finish(e.touches.length === 0, e.changedTouches[0]);
     }, { passive: false });
     box.addEventListener('touchcancel', () => finish(false));
     box.addEventListener('contextmenu', e => {
@@ -596,12 +671,21 @@
       if (folder.path) sec.dataset.folderPath = folder.path;
       const key = folder.path || folder.name;
       const collapsed = !q && S.collapsedFolders.has(key);
+      let state = '';
+      if (collapsed) {
+        for (const c of folder.conversations || []) {
+          const status = listActivity.get(c.id);
+          if (status === 'running') { state = status; break; }
+          if (status === 'unread') state = status;
+        }
+      }
       const head = el('button', 'folder-head');
       head.type = 'button';
+      head.setAttribute('aria-expanded', String(!collapsed));
       head.innerHTML =
         `<span class="chev">${collapsed ? '▸' : '▾'}</span>` +
         `<span class="fname">${escapeHtml(folder.name)}</span>` +
-        `<span class="fcount">${convs.length}</span>`;
+        (state ? listStatusIcon(state) : `<span class="fcount">${convs.length}</span>`);
       head.onclick = () => {
         if (collapsed) S.collapsedFolders.delete(key);
         else S.collapsedFolders.add(key);
@@ -948,7 +1032,6 @@
     S.pendingEcho = null;
     S.todos = null;
     S.todoOpen = false;
-    S.unread.delete(id);
     // 草稿独立于历史请求；等待期间再次切走或输入，也属于这个会话。
     restoreDraft(id);
     closeStopConfirm();
@@ -1026,6 +1109,7 @@
       if (sel) sel.removeAllRanges();
     } catch { /* ignore */ }
     showChat(false);
+    renderList();
     loadBoot().catch(() => {});
   }
 
@@ -1038,7 +1122,10 @@
     ingestSubagentDataMobile(data.subagents || { agents: [], usageByTool: {} });
     S.live = data.live || null;
     S.running = !!data.running;
-    S.unread.delete(data.id);
+    if (updateListActivity(data.id, S.running)) {
+      saveListActivity();
+      renderList();
+    }
     S.todos = extractTodosFromMessages(data.messages || []);
     renderTodoBar();
     // 任务已经结束：历史里已经有这条用户消息，本地乐观回声不能再画一次
@@ -6148,11 +6235,20 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if ((t === 'run_start' || t === 'run_end') && ev.taskSnapshot) {
       notifyPageTask(t === 'run_start', ev.taskSnapshot);
     }
+    if (t === 'run_start' || t === 'run_end' || (t === 'error' && listActivity.get(ev.convId) === 'running')) {
+      const running = t === 'run_start';
+      bootRequest?.runEvents.set(ev.convId, running);
+      if (updateListActivity(ev.convId, running, !ev.stopped)) saveListActivity();
+      for (const folder of S.boot?.folders || []) {
+        const c = folder.conversations?.find(item => item.id === ev.convId);
+        if (c) { c.running = running; if (!running) c.waiting = false; }
+      }
+      if (!S.convId) renderList();
+    }
     // 列表页 / 其他对话：只刷新徽标
     if (!S.convId || ev.convId !== S.convId) {
-      if (t === 'run_end' && ev.convId) S.unread.add(ev.convId);
-      if (t === 'run_start' && ev.convId) S.unread.delete(ev.convId);
-      if (t === 'run_start' || t === 'run_end' || t === 'permission' || t === 'ask') {
+      if (t === 'run_start' || t === 'run_end' || t === 'error' || t === 'permission' ||
+          t === 'ask' || t === 'permission_resolved' || t === 'ask_resolved') {
         scheduleBootRefresh();
       }
       return;

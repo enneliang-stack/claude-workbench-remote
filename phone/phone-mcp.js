@@ -42,7 +42,7 @@ function callApp(path, body) {
       error: '手机控制未开启：请在 Claude 工作台 App →「设置与日志」→「手机控制」开启无障碍服务。'
     });
   }
-  const data = Buffer.from(JSON.stringify(body || {}), 'utf8');
+  const data = Buffer.from(JSON.stringify({ ...body, conversationId: process.argv[2] || '' }), 'utf8');
   return new Promise(resolve => {
     const req = http.request({
       host: '127.0.0.1',

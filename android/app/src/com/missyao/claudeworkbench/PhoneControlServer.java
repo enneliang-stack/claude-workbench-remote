@@ -87,15 +87,8 @@ public final class PhoneControlServer {
     private static String token = "";
     private static int port = 0;
 
-    // 悬浮窗状态：最近一次工具动作、是否暂停、Claude 是否还在跑。
-    private static volatile String actionText = "";
-    private static volatile String lastText = "";
-    private static volatile boolean toolBusy = false;
-    private static volatile boolean paused = false;
-    private static volatile long lastActionAt = 0;
-    private static volatile boolean refreshingRun = false;
-    // 任务结束后的完成提示：不自动过期，直到用户打开 App 里对应的对话。
-    private static volatile String activeConv = "";
+    private static volatile boolean paused;
+    private static volatile boolean refreshingRun;
     // App 手机页当前是否停在一个对话上（由 WebView 的 JS 桥接上报）。
     private static volatile String phoneChatConv = "";
     // App 的 Activity 是否在前台；后台时 WebView 的可见状态可能残留，不能据此清完成提示。
@@ -121,11 +114,7 @@ public final class PhoneControlServer {
         appContext = c.getApplicationContext();
         if (enabled) {
             paused = false;
-            toolBusy = false;
-            lastText = "";
-            lastActionAt = 0;
-            activeConv = "";
-            phoneChatConv = "";
+            TaskStatus.clearActions();
             if (service != null) start(service);
             else writeConfig(c, false, 0, "");
         } else {
@@ -189,109 +178,53 @@ public final class PhoneControlServer {
         return paused;
     }
 
-    public static boolean isToolBusy() {
-        return toolBusy;
+    static synchronized void setAppForeground(boolean visible) {
+        appForeground = visible;
+        updateViewedChat();
     }
 
-    public static boolean isClaudeRunning() {
-        return TaskStatus.isRunning();
-    }
-
-    public static boolean isCompletionPending() {
-        return TaskStatus.isCompletionPending();
-    }
-
-    public static String completionConvId() {
-        return TaskStatus.completionConv();
-    }
-
-    public static boolean isPhoneChatVisible() {
-        return appForeground && phoneModeVisible && !phoneChatConv.isEmpty();
-    }
-
-    /** 手机页当前正在看的对话 id；用于判断完成提示是否已经被用户看到。 */
-    public static String phoneChatConvId() {
-        return phoneChatConv;
-    }
-
-    /** App 进前台/退后台。后台时即使 WebView 还停在对话上，也不算“用户正在看”。 */
-    public static void setAppForeground(boolean foreground) {
-        appForeground = foreground;
-    }
-
-    /** 当前是否打开着手机端 WebView；主页/电脑端时即使 JS 还留着对话 id 也不算。 */
-    public static void setPhoneModeVisible(boolean visible) {
+    static synchronized void setPhoneModeVisible(boolean visible) {
         phoneModeVisible = visible;
+        if (!visible) phoneChatConv = "";
+        updateViewedChat();
     }
 
-    /** JS 桥接：App 手机页当前停留在某个对话上；只记录，不主动清完成提示。 */
-    public static void onPhoneChatVisible(String id) {
-        phoneChatConv = id == null ? "" : id.trim();
+    static synchronized void onPhoneChatVisible(String id) {
+        String next = id == null ? "" : id.trim();
+        if (next.equals(phoneChatConv)) return;
+        phoneChatConv = next;
+        updateViewedChat();
     }
 
-    /** 用户主动打开/切回对应对话时，完成提示才算已看到。 */
-    public static void onPhoneChatEntered(String id) {
-        phoneChatConv = id == null ? "" : id.trim();
-        String ended = completionConvId();
-        if (appForeground && phoneModeVisible && isCompletionPending() && !phoneChatConv.isEmpty()
-                && (ended.isEmpty() || ended.equals(phoneChatConv))) {
-            dismissCompletion();
-        }
+    static void onPhoneChatEntered(String id) { onPhoneChatVisible(id); }
+
+    static void onPhoneChatHidden() { onPhoneChatVisible(""); }
+
+    private static void updateViewedChat() {
+        TaskStatus.setViewed(appForeground && phoneModeVisible ? phoneChatConv : "");
+        FloatingControl.requestRefresh();
     }
 
-    public static void onPhoneChatHidden() {
-        phoneChatConv = "";
+    static synchronized TaskStatus.Overlay overlay() {
+        return TaskStatus.overlay(appForeground);
     }
 
-    /** 悬浮窗绿色 ✓：只收起「任务已完成」提示，不打开 App。 */
-    public static void dismissCompletion() {
-        lastText = "";
-        lastActionAt = 0;
-        TaskStatus.clearCompleted();
-    }
+    public static void setPaused(boolean value) { paused = value; }
 
-    public static void setPaused(boolean value) {
-        paused = value;
-        lastActionAt = System.currentTimeMillis();
-        if (value) lastText = "手机操作已暂停";
-    }
-
-    public static void clearPause() {
-        if (paused) {
-            paused = false;
-            lastText = "";
-            lastActionAt = System.currentTimeMillis();
-        }
-    }
-
-    public static String overlayStatus() {
-        if (paused) return toolBusy ? "手机操作已暂停（等当前步骤收尾）" : "手机操作已暂停";
-        if (toolBusy) return "正在" + actionText + "…";
-        // 运行中统一显示通用状态，不再拼接对话标题或上一次动作。
-        if (TaskStatus.isRunning()) return "任务进行中";
-        if (TaskStatus.isCompletionPending()) return TaskStatus.completionText();
-        if (lastActionAt > 0 && System.currentTimeMillis() - lastActionAt < 12000) return lastText;
-        return "";
-    }
-
-    public static boolean shouldShowOverlay(Context c) {
-        if (c == null || !isEnabled(c) || !isAccessibilityConnected() || !isRunning()) return false;
-        if (TaskStatus.isRunning() || TaskStatus.isCompletionPending()) return true;
-        if (paused || toolBusy) return true;
-        return lastActionAt > 0 && System.currentTimeMillis() - lastActionAt < 12000;
-    }
+    public static void clearPause() { paused = false; }
 
     /** 悬浮窗每秒查一次 Claude 是否还在跑，用来区分「进行中」和「已完成」。 */
     public static void refreshRunState() {
         final Context c = appContext;
         if (c == null || refreshingRun || !isRunning() || LocalEngine.currentPort() <= 0) return;
+        final long generation = TaskStatus.pollingGeneration();
+        if (generation == 0) return;
         refreshingRun = true;
         new Thread(() -> {
             try {
                 JSONObject r = LocalEngine.phoneServerCall(c, "GET", "/api/phone/current", null, 1800);
-                TaskStatus.onLocalSnapshot(r);
-                String id = r != null ? r.optString("id", "") : "";
-                if (!id.isEmpty()) activeConv = id;
+                TaskStatus.onLocalSnapshot(generation, r);
+                FloatingControl.requestRefresh();
             } catch (Exception ignored) {
                 // 没有收到有效快照时保留上次状态。
             } finally {
@@ -300,142 +233,47 @@ public final class PhoneControlServer {
         }, "phone-run-state").start();
     }
 
-    public static void stopCurrent() {
+    static void stopConversation(String id) {
         final Context c = appContext;
-        paused = true;
-        toolBusy = false;
-        actionText = "";
-        lastText = "正在停止…";
-        lastActionAt = System.currentTimeMillis();
-        if (c == null) {
-            paused = false;
-            return;
-        }
+        if (c == null || id == null || id.isEmpty()) return;
         new Thread(() -> {
             try {
-                LocalEngine.phoneServerCall(c, "POST", "/api/stop", new JSONObject(), 3000);
-                lastText = "已停止";
+                LocalEngine.phoneServerCall(c, "POST", "/api/stop", new JSONObject().put("id", id), 3000);
             } catch (Exception e) {
-                lastText = "停止失败：" + e.getMessage();
-            } finally {
-                paused = false;
+                MAIN.post(() -> android.widget.Toast.makeText(c, "停止失败：" + e.getMessage(),
+                    android.widget.Toast.LENGTH_SHORT).show());
             }
-            lastActionAt = System.currentTimeMillis();
         }, "phone-stop").start();
     }
 
-    /** 悬浮窗插话：直接发给当前运行中的 Claude 会话。 */
-    public static void steer(String text, ResultCallback callback) {
+    /** 始终使用打开输入框时的会话，其他任务执行或完成不会改变目标。 */
+    static void sendToConversation(String id, String text, boolean continueEnded, ResultCallback callback) {
         final Context c = appContext;
-        if (c == null) {
-            callback.onResult(false, "App 上下文不可用");
-            return;
-        }
         final String msg = text == null ? "" : text.trim();
-        if (msg.isEmpty()) {
-            callback.onResult(false, "插话内容为空");
+        if (c == null || id == null || id.isEmpty() || msg.isEmpty()) {
+            callback.onResult(false, "缺少会话或消息内容");
             return;
         }
         new Thread(() -> {
             try {
-                JSONObject cur = LocalEngine.phoneServerCall(c, "GET", "/api/phone/current", null, 2000);
-                String id = cur != null ? cur.optString("id", "") : "";
-                if (id.isEmpty() || cur == null || !cur.optBoolean("running", false)) {
-                    callback.onResult(false, "当前没有运行中的对话");
-                    return;
+                JSONObject body = new JSONObject().put("id", id).put("text", msg);
+                boolean steer = !continueEnded || TaskStatus.isRunning(id);
+                JSONObject result;
+                try {
+                    result = LocalEngine.phoneServerCall(c, "POST", steer ? "/api/steer" : "/api/chat", body, 120000);
+                } catch (IOException e) {
+                    String error = String.valueOf(e.getMessage());
+                    // 仅在服务端明确拒收时切换发送方式；网络超时不能重发。
+                    if (!continueEnded || !(steer ? error.contains("本轮刚刚结束") : error.contains("还在处理中"))) throw e;
+                    steer = !steer;
+                    result = LocalEngine.phoneServerCall(c, "POST", steer ? "/api/steer" : "/api/chat", body, 120000);
                 }
-                JSONObject body = new JSONObject();
-                body.put("id", id);
-                body.put("text", msg);
-                JSONObject r = LocalEngine.phoneServerCall(c, "POST", "/api/steer", body, 120000);
-                if (r != null && r.optBoolean("ok", false)) {
-                    paused = false;
-                    lastText = "已插话";
-                    lastActionAt = System.currentTimeMillis();
-                    callback.onResult(true, "已插话");
-                } else {
-                    callback.onResult(false, r != null ? r.optString("error", "插话失败") : "插话失败");
-                }
-            } catch (Exception e) {
-                callback.onResult(false, "插话失败：" + e.getMessage());
-            }
-        }, "phone-steer").start();
-    }
-
-    /**
-     * 任务完成后的「发消息」：会话已经结束，正常走 /api/chat 重新开始一轮；
-     * 如果这期间它又跑起来了，就退化成插话，避免消息丢掉。
-     */
-    public static void sendMessage(String text, ResultCallback callback) {
-        final Context c = appContext;
-        if (c == null) {
-            callback.onResult(false, "App 上下文不可用");
-            return;
-        }
-        final String msg = text == null ? "" : text.trim();
-        if (msg.isEmpty()) {
-            callback.onResult(false, "消息内容为空");
-            return;
-        }
-        new Thread(() -> {
-            try {
-                JSONObject cur = LocalEngine.phoneServerCall(c, "GET", "/api/phone/current", null, 2000);
-                boolean running = cur != null && cur.optBoolean("running", false);
-                String activeId = cur != null ? cur.optString("id", "") : "";
-                String target = !activeId.isEmpty() ? activeId : completionConvId();
-                if (target == null || target.isEmpty()) target = activeConv;
-                if (target == null || target.isEmpty()) target = phoneChatConv;
-                if (target == null || target.isEmpty()) {
-                    callback.onResult(false, "没有可发送的对话");
-                    return;
-                }
-                JSONObject body = new JSONObject();
-                body.put("id", target);
-                body.put("text", msg);
-                JSONObject r;
-                if (running) {
-                    r = LocalEngine.phoneServerCall(c, "POST", "/api/steer", body, 120000);
-                    if (!(r != null && r.optBoolean("ok", false))
-                            && (r == null || r.optBoolean("notRunning", false)
-                                || r.optString("error", "").contains("刚刚结束"))) {
-                        r = LocalEngine.phoneServerCall(c, "POST", "/api/chat", body, 120000);
-                        running = false;
-                    }
-                } else {
-                    r = LocalEngine.phoneServerCall(c, "POST", "/api/chat", body, 120000);
-                    if (!(r != null && r.optBoolean("ok", false))
-                            && r != null && r.optString("error", "").contains("还在处理中")) {
-                        r = LocalEngine.phoneServerCall(c, "POST", "/api/steer", body, 120000);
-                        running = true;
-                    }
-                }
-                if (r != null && r.optBoolean("ok", false)) {
-                    paused = false;
-                    activeConv = target;
-                    lastText = running ? "已插话" : "已发送";
-                    lastActionAt = System.currentTimeMillis();
-                    callback.onResult(true, running ? "已插话" : "已发送");
-                } else {
-                    callback.onResult(false,
-                        r != null ? r.optString("error", "发送失败") : "发送失败");
-                }
+                if (result != null && result.optBoolean("ok")) callback.onResult(true, steer ? "已插话" : "已发送");
+                else callback.onResult(false, result == null ? "发送失败" : result.optString("error", "发送失败"));
             } catch (Exception e) {
                 callback.onResult(false, "发送失败：" + e.getMessage());
             }
-        }, "phone-send").start();
-    }
-
-    private static void beginAction(String text) {
-        actionText = text;
-        toolBusy = true;
-        lastActionAt = System.currentTimeMillis();
-    }
-
-    private static void endAction(String text, boolean ok) {
-        toolBusy = false;
-        actionText = "";
-        lastText = text + (ok ? " 完成" : " 失败");
-        lastActionAt = System.currentTimeMillis();
+        }, "phone-message").start();
     }
 
     private static String actionTextFor(String path, JSONObject body) {
@@ -449,7 +287,7 @@ public final class PhoneControlServer {
             case "/open_app": return "打开「" + body.optString("name", "") + "」";
             case "/apps": return "读取 App 列表";
             case "/screenshot": return "截图";
-            default: return path;
+            default: return "";
         }
     }
 
@@ -523,6 +361,8 @@ public final class PhoneControlServer {
     }
 
     private static void stop() {
+        TaskStatus.clearActions();
+        paused = false;
         synchronized (LOCK) {
             try {
                 if (serverSocket != null) serverSocket.close();
@@ -578,9 +418,7 @@ public final class PhoneControlServer {
 
     private static void handle(Socket socket) {
         Socket s = socket;
-        String action = "";
-        boolean actionStarted = false;
-        boolean actionEnded = false;
+        TaskStatus.Action action = null;
         try {
             s.setSoTimeout(15000);
             InputStream in = new BufferedInputStream(s.getInputStream());
@@ -655,46 +493,51 @@ public final class PhoneControlServer {
                 respond(s.getOutputStream(), 200, error("用户正在悬浮窗插话/暂停，手机操作已暂停"));
                 return;
             }
-            action = actionTextFor(path, body);
-            actionStarted = !"/status".equals(path);
-            if (actionStarted) beginAction(action);
-            switch (path) {
-                case "/status":
-                    result = status();
-                    break;
-                case "/ui":
-                    result = ui(body);
-                    break;
-                case "/tap":
-                    result = tap(body);
-                    break;
-                case "/tap_text":
-                    result = tapText(body);
-                    break;
-                case "/type":
-                    result = typeText(body);
-                    break;
-                case "/swipe":
-                    result = swipe(body);
-                    break;
-                case "/global":
-                    result = global(body);
-                    break;
-                case "/open_app":
-                    result = openApp(body);
-                    break;
-                case "/apps":
-                    result = apps();
-                    break;
-                case "/screenshot":
-                    result = screenshot();
-                    break;
-                default:
-                    result = error("未知接口：" + path);
+            String label = actionTextFor(path, body);
+            if (!label.isEmpty()) {
+                action = TaskStatus.beginAction(body.optString("conversationId"), label);
+                FloatingControl.requestRefresh();
             }
-            if (actionStarted) {
-                endAction(action, result.optBoolean("ok", false));
-                actionEnded = true;
+            try {
+                switch (path) {
+                    case "/status":
+                        result = status();
+                        break;
+                    case "/ui":
+                        result = ui(body);
+                        break;
+                    case "/tap":
+                        result = tap(body);
+                        break;
+                    case "/tap_text":
+                        result = tapText(body);
+                        break;
+                    case "/type":
+                        result = typeText(body);
+                        break;
+                    case "/swipe":
+                        result = swipe(body);
+                        break;
+                    case "/global":
+                        result = global(body);
+                        break;
+                    case "/open_app":
+                        result = openApp(body);
+                        break;
+                    case "/apps":
+                        result = apps();
+                        break;
+                    case "/screenshot":
+                        result = screenshot();
+                        break;
+                    default:
+                        result = error("未知接口：" + path);
+                }
+            } finally {
+                if (action != null) {
+                    TaskStatus.endAction(action);
+                    FloatingControl.requestRefresh();
+                }
             }
             audit(path, body, result);
             respond(s.getOutputStream(), 200, result);
@@ -704,8 +547,6 @@ public final class PhoneControlServer {
             } catch (Exception ignored) {
             }
         } finally {
-            // 工具方法抛异常时也要复位 toolBusy/actionText，否则悬浮窗会一直显示“正在…”。
-            if (actionStarted && !actionEnded) endAction(action, false);
             try {
                 s.close();
             } catch (Exception ignored) {
@@ -795,9 +636,10 @@ public final class PhoneControlServer {
         o.put("running", isRunning());
         o.put("port", port);
         o.put("paused", paused);
-        o.put("toolBusy", toolBusy);
-        o.put("claudeRunning", isClaudeRunning());
-        o.put("action", actionText);
+        String action = TaskStatus.currentAction();
+        o.put("toolBusy", !action.isEmpty());
+        o.put("claudeRunning", TaskStatus.isRunning());
+        o.put("action", action);
         DisplayMetrics dm = screenMetrics();
         JSONObject screen = new JSONObject();
         screen.put("width", dm.widthPixels);

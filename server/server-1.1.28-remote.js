@@ -2672,6 +2672,7 @@ function phoneTaskSnapshot() {
   const active = [...runners.values()].filter(r => r.busy);
   return {
     ok: true, id: active[0]?.id || '', running: !!active.length, count: active.length,
+    runningIds: active.map(r => r.id),
     epoch: phoneTaskEpoch, revision: phoneTaskRevision, ends: phoneTaskEnds
   };
 }
@@ -2896,6 +2897,9 @@ class Runner {
   }
 
   emit(ev) {
+    if (ev.t === 'run_start') this.lastRunOutcome = undefined;
+    if (ev.t === 'run_end') this.lastRunOutcome = ev.stopped ? 'stopped' : (ev.error || ev.isError) ? 'failed' : 'completed';
+    if (ev.t === 'error' && this.busy) this.lastRunOutcome = 'failed';
     if ((ev.t === 'run_start' || ev.t === 'run_end') && state.conversations[this.id]?.pinned) {
       syncPinnedConversation(this.id).catch(logPinError);
       if (ev.t === 'run_end') {
@@ -2907,8 +2911,7 @@ class Runner {
     if (IS_PHONE && (ev.t === 'run_start' || ev.t === 'run_end')) {
       phoneTaskRevision++;
       if (ev.t === 'run_end') {
-        const outcome = ev.stopped ? 'stopped' : (ev.error || ev.isError) ? 'failed' : 'completed';
-        phoneTaskEnds.push({ revision: phoneTaskRevision, id: ev.removing ? '' : this.id, outcome });
+        phoneTaskEnds.push({ revision: phoneTaskRevision, id: ev.removing ? '' : this.id, outcome: this.lastRunOutcome });
         if (phoneTaskEnds.length > 32) phoneTaskEnds.shift();
       }
       ev.taskSnapshot = phoneTaskSnapshot();
@@ -4064,6 +4067,7 @@ async function scanBootstrap(nextIndex) {
           return {
             ...s,
             running: !!(r && r.busy),
+            lastRunOutcome: r?.lastRunOutcome,
             asking: !!(r && r.live && r.live.ask),
             waiting: !!(r && r.live && (r.live.ask || r.live.permission))
           };

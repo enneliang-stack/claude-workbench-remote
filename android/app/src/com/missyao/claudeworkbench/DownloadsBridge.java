@@ -170,6 +170,7 @@ public class DownloadsBridge {
     public void taskState(String json) {
         try {
             TaskStatus.onPageState(new JSONObject(json));
+            FloatingControl.requestRefresh();
             EngineService.notifyTaskStatusChanged(activity);
         } catch (Exception ignored) {
         }
