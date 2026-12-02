@@ -11,14 +11,15 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 最新 APK（2.4.175 精简 / 2.4.150 完整）
+## 最新 APK（2.4.178 精简 / 2.4.150 完整）
 
 - 完整包（新用户/未装环境）：`ClaudeWorkbench-full.apk`，2.4.150，202,873,948 字节。安装手机端环境后可在 App 内更新至本版。
   SHA-256：`86a6e52c2f2b571a1d1fedd3f20e1a553578c828964ea605c38a8eca84d6695a`
   下载：[2.4.150 完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.150/ClaudeWorkbench-full.apk)
-- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.175，8,764,784 字节。
-  SHA-256：`5f3fae2c0d1926e9cfa8381fa7486a894a35819cd8673c8ebf4b2ddf9fcdb7bd`
-  下载：[2.4.175 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.175/ClaudeWorkbench-slim.apk)
+- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.178，8,768,880 字节。
+  SHA-256：`42a0281e7e94d9b0db9518ae0f690313ba9c84241bb2ee7875a076df70962615`
+  下载：[2.4.178 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.178/ClaudeWorkbench-slim.apk)
+- 2.4.178 支持把文件夹拖过列表两端放到首位或末位，对话和折叠文件夹会优先显示运行圈和未读点。手机悬浮窗按所在页面和操作会话显示，可分别确认并行任务的完成结果。手机本机资源版本 182，配套电脑客户端 1.2.118。
 - 2.4.175 支持看图时编辑并发送消息、对话置顶保护与移动、拖动文件夹排序。改善下载列表读取和恢复，保护跨卷移动期间新增的记录。手机本机资源版本 179，配套电脑客户端 1.2.113。
 - 2.4.168：手机页同步客户端 1.2.98 的消息引用显示：已发送的引用对话显示来源标题，文件/文件夹引用改为附件标签（文件名 + 图标，悬停看完整路径）。手机页资源版本 171，对应 PC 客户端 1.2.98。
 - 2.4.166：电脑端/手机端卡片标题后加电脑/手机图标；内置 Tailscale 增加控制面 IP 探活、30 分钟缓存和失败重试前等待网络就绪，同 Wi-Fi/局域网优先直连；内置代理静态缓存按完整 URL 区分；手机页同步客户端 1.2.97 的界面调整。手机页资源版本 170，对应 PC 客户端 1.2.97。
