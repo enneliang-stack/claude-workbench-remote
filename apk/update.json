@@ -1,12 +1,12 @@
 {
-  "versionCode": 221,
-  "versionName": "2.4.180",
+  "versionCode": 222,
+  "versionName": "2.4.181",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.150/ClaudeWorkbench-full.apk",
   "sha256": "86a6e52c2f2b571a1d1fedd3f20e1a553578c828964ea605c38a8eca84d6695a",
   "fullVersionCode": 191,
   "fullVersionName": "2.4.150",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.180/ClaudeWorkbench-slim.apk",
-  "slimSha256": "c58f9e05eff196e54521c13cf4dc40d54cceb20b41588408d27aa52529042750",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.181/ClaudeWorkbench-slim.apk",
+  "slimSha256": "939c176e06c71ee9d52eb91afb3e0030d106d328e4ee905ae8754b2e339a78b2",
   "important": false,
-  "notes": "Android 2.4.180 精简更新\n\n- 在手机对话列表左右滑动，可在「全部」「运行中」「待确认」之间切换。浅色主题用橙色边框标出当前筛选。\n- 展开或折叠文件夹时，运行中的对话和文件夹图标会接着旋转。\n\n手机本机资源版本 184。连接电脑使用这些功能，请将电脑客户端更新到 1.2.119。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。"
+  "notes": "Android 2.4.181 精简更新\n\n- 切换「全部」「运行中」「待确认」时，列表会随着手指滑动，逐步露出相邻页面。滑动距离较短时松手，会平滑回到原页。\n- 点击筛选也会沿对应方向滑入。开启系统「减少动态效果」时，筛选直接切换。\n\n手机本机资源版本 185。连接电脑使用这些功能，请将电脑客户端更新到 1.2.120。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。"
 }
