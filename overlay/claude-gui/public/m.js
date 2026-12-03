@@ -386,13 +386,13 @@
     return `${d.getMonth() + 1}/${d.getDate()}`;
   }
 
-  function convMatchesFilter(c) {
-    if (S.filter === 'running') return listActivity.get(c.id) === 'running';
-    if (S.filter === 'waiting') return !!c.waiting;
+  function convMatchesFilter(c, filter) {
+    if (filter === 'running') return listActivity.get(c.id) === 'running';
+    if (filter === 'waiting') return !!c.waiting;
     return true;
   }
 
-  function emptyState(query) {
+  function emptyState(query, filter) {
     const q = String(query || '').trim();
     if (q) {
       return `<div class="empty-state"><div class="empty-art">⌕</div>` +
@@ -400,7 +400,7 @@
         `<div class="empty-sub">换个关键词，或清空搜索</div></div>`;
     }
     const logo = `<div class="empty-art logo" aria-hidden="true">${PROCESS_STAR_SVG}</div>`;
-    if (S.filter !== 'all') {
+    if (filter !== 'all') {
       return `<div class="empty-state">${logo}` +
         `<div class="empty-title">这个筛选下没有对话</div>` +
         `<button type="button" class="empty-act" data-empty-act="all">看全部对话</button></div>`;
@@ -473,7 +473,8 @@
 
   let folderOrder = { revision: 0, paths: [] };
   let folderTouch = null;
-  let folderRenderDeferred = false;
+  let filterTouch = null;
+  let listRenderDeferred = false;
 
   function applyFolderOrder(order) {
     if (!order || !Number.isSafeInteger(order.revision) || !Array.isArray(order.paths) ||
@@ -569,10 +570,7 @@
         if (g.target) delete g.target.dataset.folderInsert;
         if (commit && g.target) void reorderFolder(g.section.dataset.folderPath, g.target.dataset.folderPath, g.after);
       }
-      if (folderRenderDeferred) {
-        folderRenderDeferred = false;
-        renderList();
-      }
+      if (listRenderDeferred) renderList();
     }
     box.addEventListener('touchstart', e => {
       if (folderTouch) finish(false);
@@ -629,15 +627,13 @@
     document.addEventListener('visibilitychange', () => { if (document.hidden) finish(false); });
   }
 
-  function renderList() {
-    if (folderTouch) { folderRenderDeferred = true; return; }
-    const box = $('#convList');
+  function paintConversationList(box, filter) {
     box.innerHTML = '';
     const q = ($('#searchInput').value || '').trim().toLowerCase();
     let total = 0;
 
     const folders = orderedConversationFolders();
-    const matches = c => convMatchesFilter(c) && (!q ||
+    const matches = c => convMatchesFilter(c, filter) && (!q ||
       `${c.title || ''} ${c.preview || ''}`.toLowerCase().includes(q));
     const pinsById = new Map();
     for (const folder of folders) {
@@ -704,14 +700,22 @@
       box.appendChild(sec);
     }
 
-    if (!total) {
-      box.innerHTML = emptyState(q);
-    } else if (!S.convId && box.querySelector('.list-running')) {
-      // Rebuilt rows and collapsed folder headers share the document's rotation phase.
-      for (const animation of box.getAnimations?.({ subtree: true }) || []) {
-        if (animation.animationName === 'agentSpinMobile') animation.startTime = 0;
-      }
+    if (!total) box.innerHTML = emptyState(q, filter);
+    else syncListSpinners(box);
+  }
+
+  function syncListSpinners(box) {
+    if (S.convId || !box.querySelector('.list-running')) return;
+    for (const animation of box.getAnimations?.({ subtree: true }) || []) {
+      if (animation.animationName === 'agentSpinMobile') animation.startTime = 0;
     }
+  }
+
+  function renderList() {
+    // Keep the original touch target attached until the gesture has been classified.
+    if (folderTouch || filterTouch) { listRenderDeferred = true; return; }
+    listRenderDeferred = false;
+    paintConversationList($('#convList'), S.filter);
     updateFilterChips();
     if (!$('#convActions').hidden && actionConversation) {
       const current = allConversations().find(c => c.id === actionConversation.id);
@@ -784,7 +788,7 @@
   function positionConvActions(row) {
     const layer = $('#convActions');
     if (layer.hidden || !actionConversation) return;
-    row ||= document.querySelector('.conv-row[data-conv-id="' + CSS.escape(actionConversation.id) + '"]');
+    row ||= document.querySelector('#convList .conv-row[data-conv-id="' + CSS.escape(actionConversation.id) + '"]');
     if (!row) { layer.hidden = true; return; }
     const rect = row.getBoundingClientRect();
     const card = layer.firstElementChild;
@@ -798,42 +802,151 @@
     card.style.left = Math.max(left, Math.min(rect.left + (rect.width - card.offsetWidth) / 2, right - card.offsetWidth)) + 'px';
   }
 
-  function setListFilter(filter) {
-    if (filter === S.filter) return;
-    S.filter = filter;
-    renderList();
-  }
-
   function bindListFilters() {
-    const screen = $('#listScreen');
-    const tabs = $('#filterRow');
+    const screen = $('#listScreen'), tabs = $('#filterRow');
+    const list = $('#convList'), track = list.parentElement;
+    const viewport = $('#listViewport');
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    let preview = null, animation = null;
+
+    function clearSlide() {
+      if (animation) {
+        animation.onfinish = null;
+        animation.cancel();
+        animation = null;
+      }
+      preview?.remove();
+      preview = null;
+      track.style.transform = '';
+    }
+    const translate = offset => 'translateX(' + offset + 'px)';
+
+    function prepare(filter, side) {
+      if (preview?.dataset.filter === filter) return;
+      preview?.remove();
+      preview = el('div', 'conv-list');
+      preview.dataset.filter = filter;
+      preview.inert = true;
+      preview.setAttribute('aria-hidden', 'true');
+      preview.style.transform = 'translateX(' + (side * 100) + '%)';
+      track.appendChild(preview);
+      paintConversationList(preview, filter);
+      preview.scrollTop = list.scrollTop;
+    }
+
+    // The live list keeps its identity and delegated handlers. Exchange the already
+    // painted contents at release, preserving the scroll positions of both pages.
+    function settle(filter, side, offset) {
+      const width = viewport.clientWidth;
+      if (filter !== S.filter) {
+        S.filter = filter;
+        updateFilterChips();
+        if (reducedMotion.matches || !width) {
+          clearSlide();
+          renderList();
+          return;
+        }
+        prepare(filter, side);
+        const incoming = Array.from(preview.children);
+        const sourceTop = list.scrollTop, targetTop = preview.scrollTop;
+        preview.replaceChildren(...list.children);
+        list.replaceChildren(...incoming);
+        list.scrollTop = targetTop;
+        preview.scrollTop = sourceTop;
+        syncListSpinners(track);
+        preview.style.transform = 'translateX(' + (-side * 100) + '%)';
+        offset += side * width;
+      }
+      if (listRenderDeferred) renderList();
+      if (!preview || !offset || reducedMotion.matches) { clearSlide(); return; }
+      track.style.transform = '';
+      animation = track.animate([{ transform: translate(offset) }, { transform: 'none' }], {
+        duration: Math.max(90, 220 * Math.min(1, Math.abs(offset) / width)), easing: 'cubic-bezier(.2,.7,.25,1)'
+      });
+      animation.onfinish = clearSlide;
+    }
+
+    function select(filter) {
+      if (filter === S.filter) return;
+      cancelGesture();
+      const buttons = Array.from(tabs.children, tab => tab.dataset.filter);
+      settle(filter, Math.sign(buttons.indexOf(filter) - buttons.indexOf(S.filter)), 0);
+    }
     tabs.addEventListener('click', e => {
       const tab = e.target.closest('[data-filter]');
-      if (tab) setListFilter(tab.dataset.filter);
+      if (tab) select(tab.dataset.filter);
     });
-    let start = null;
+    list.addEventListener('click', e => {
+      const button = e.target.closest('[data-empty-act]');
+      if (button?.dataset.emptyAct === 'new') openSheet();
+      else if (button) select('all');
+    });
+
+    function cancelGesture() {
+      filterTouch = null;
+      clearSlide();
+      if (listRenderDeferred) renderList();
+    }
     screen.addEventListener('touchstart', e => {
-      start = e.touches.length === 1 && e.target.closest('#convList, #filterRow') ? e.touches[0] : null;
-    }, { passive: true });
-    screen.addEventListener('touchmove', e => {
-      if (!start) return;
+      if (e.touches.length !== 1 || !e.target.closest('#listViewport, #filterRow')) {
+        cancelGesture();
+        return;
+      }
+      clearSlide(); // A new gesture starts from the selected page, even during settling.
       const point = e.touches[0];
-      const dy = Math.abs(point.clientY - start.clientY);
-      if (e.defaultPrevented || (dy > 10 && dy >= Math.abs(point.clientX - start.clientX))) start = null;
+      filterTouch = { x: point.clientX, y: point.clientY, horizontal: false, offset: 0 };
     }, { passive: true });
-    screen.addEventListener('touchcancel', () => { start = null; }, { passive: true });
-    screen.addEventListener('touchend', e => {
-      const from = start;
-      start = null;
-      if (!from || e.defaultPrevented || !$('#convActions').hidden) return;
-      const point = e.changedTouches[0];
-      const dx = point.clientX - from.clientX;
-      if (Math.abs(dx) < 48 || Math.abs(dx) < 1.5 * Math.abs(point.clientY - from.clientY)) return;
-      if (e.cancelable) e.preventDefault(); // A completed swipe, including at the first/last tab, must not tap a row.
-      const active = tabs.querySelector('.on');
-      const next = dx < 0 ? active.nextElementSibling : active.previousElementSibling;
-      if (next) setListFilter(next.dataset.filter);
+
+    function drag(g, point) {
+      const dx = point.clientX - g.x, dy = Math.abs(point.clientY - g.y);
+      if (!g.horizontal) {
+        if (dy > 10 && dy >= Math.abs(dx)) { cancelGesture(); return; }
+        if (Math.abs(dx) <= 10 || Math.abs(dx) < 1.5 * dy) return;
+        g.horizontal = true;
+      }
+      const current = tabs.querySelector('.on');
+      const side = dx < 0 ? 1 : -1;
+      const next = side > 0 ? current.nextElementSibling : current.previousElementSibling;
+      g.next = next?.dataset.filter;
+      g.side = side;
+      if (!g.next || reducedMotion.matches) { g.offset = 0; clearSlide(); return; }
+      prepare(g.next, side);
+      g.offset = Math.sign(dx) * Math.min(Math.abs(dx), viewport.clientWidth);
+      track.style.transform = translate(g.offset);
+    }
+
+    screen.addEventListener('touchmove', e => {
+      if (!filterTouch) return;
+      if (e.defaultPrevented || !$('#convActions').hidden) { cancelGesture(); return; }
+      drag(filterTouch, e.touches[0]);
+      // Claim horizontal motion before Chrome suppresses the tap following a fling.
+      if (filterTouch?.horizontal && e.cancelable) e.preventDefault();
     }, { passive: false });
+    screen.addEventListener('touchend', e => {
+      const g = filterTouch;
+      if (!g) return;
+      if (e.defaultPrevented || !$('#convActions').hidden) { cancelGesture(); return; }
+      const point = e.changedTouches[0];
+      drag(g, point);
+      filterTouch = null;
+      if (!g.horizontal) {
+        // A pending redraw must wait for the compatibility click on this row.
+        if (listRenderDeferred) requestAnimationFrame(() => { if (listRenderDeferred) renderList(); });
+        return;
+      }
+      if (e.cancelable) e.preventDefault();
+      const commit = g.next && Math.abs(point.clientX - g.x) >= 48;
+      settle(commit ? g.next : S.filter, g.side, g.offset);
+    }, { passive: false });
+    screen.addEventListener('touchcancel', () => {
+      const g = filterTouch;
+      filterTouch = null;
+      if (g) settle(S.filter, g.side, g.offset);
+    }, { passive: true });
+    reducedMotion.addEventListener('change', cancelGesture);
+    window.addEventListener('resize', cancelGesture);
+    window.addEventListener('pagehide', cancelGesture);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) cancelGesture(); });
   }
 
   function updateFilterChips() {
@@ -9004,12 +9117,6 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     window.visualViewport?.addEventListener('scroll', reposition);
     $('#searchInput').addEventListener('input', renderList);
     bindListFilters();
-    $('#convList').addEventListener('click', e => {
-      const b = e.target.closest('[data-empty-act]');
-      if (!b) return;
-      if (b.dataset.emptyAct === 'new') openSheet();
-      else setListFilter('all');
-    });
     const todoToggle = $('#todoToggle');
     if (todoToggle) todoToggle.onclick = toggleTodoBar;
     $('#backBtn').onclick = () => closeChat();

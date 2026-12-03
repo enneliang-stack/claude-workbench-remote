@@ -195,7 +195,10 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .downloads-btn:active { background: var(--panel-2); }
 
-.conv-list { flex: 1; overflow-y: auto; padding: 4px 10px calc(24px + var(--safe-bottom)); -webkit-overflow-scrolling: touch; }
+.list-viewport { flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: pan-y pinch-zoom; }
+.list-track, .list-track > .conv-list { position: absolute; inset: 0; }
+.list-track > [inert] { pointer-events: none; }
+.conv-list { overflow-y: auto; padding: 4px 10px calc(24px + var(--safe-bottom)); -webkit-overflow-scrolling: touch; }
 /* 列表分组用 .folder；必须限定在对话列表内，避免命中标题栏里的文件夹标签 */
 .conv-list > .folder { margin-top: 0; }
 .conv-list > .folder:first-child { margin-top: 10px; }
