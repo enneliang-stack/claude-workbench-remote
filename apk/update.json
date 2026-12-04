@@ -1,12 +1,12 @@
 {
-  "versionCode": 225,
-  "versionName": "2.4.184",
+  "versionCode": 227,
+  "versionName": "2.4.186",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.150/ClaudeWorkbench-full.apk",
   "sha256": "86a6e52c2f2b571a1d1fedd3f20e1a553578c828964ea605c38a8eca84d6695a",
   "fullVersionCode": 191,
   "fullVersionName": "2.4.150",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.184/ClaudeWorkbench-slim.apk",
-  "slimSha256": "d7824862f34602b6f610434abad1786cda4f24ea1affbb5cc1d70e6fad6aa0bb",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.186/ClaudeWorkbench-slim.apk",
+  "slimSha256": "821e32e19549580168dbd5d83af3955fbd0a65a02bd4efbda36d0f05c717d94a",
   "important": false,
-  "notes": "Android 2.4.184 精简更新\n\n- 长按文字可以引用到当前或其他对话。点原文编号可单独提问或添加注释，已发送的引用也能点回原文。\n- 选字工具栏优先显示在选区上方，给蓝色手柄留出位置。键盘弹出、候选栏变高时，原文高亮与注释框保持可见。超长选区可在注释框里滚动查看。\n- 手机会话显示当前推理档位，并同步其他客户端对这个会话的档位调整。\n- 调整会话搜索框的清除按钮和空结果图标。在 App 主页切换深浅主题后，「设置与日志」会保持关闭。\n\n手机本机资源版本 189。连接电脑时请将电脑客户端更新到 1.2.121。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。"
+  "notes": "Android 2.4.186 精简更新\n\n- 选中文字添加引用后，编号显示在选区右上方。文字较密时只在引用所在行留出空间，移除引用后恢复原来的行距。\n- 上下滚动长对话时，引用编号和高亮跟随原文移动。给引用留出空间时保留当前阅读位置。\n\n手机本机资源版本 191。连接电脑使用时请将电脑客户端更新到 1.2.123。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。"
 }
