@@ -30,8 +30,9 @@ test((pc ? 'PC' : 'packaged phone') + ' server sends only edit summaries until t
   await fs.copyFile(path.join(assets, 'public/ref-digest.js'), path.join(root, 'public/ref-digest.js'));
   if (pc) await fs.mkdir(path.join(root, 'tools'));
   const modules = pc ? ['tools/transcript-cache.js', 'tools/edit-preview.js', 'tools/chrome-path.js',
-    'tools/subagent-transcripts.js', 'tools/desktop-history.js', 'tools/conversation-move.js', 'tools/pinned-history.js'] :
-    ['edit-preview.js', 'conversation-move.js', 'pinned-history.js'];
+    'tools/subagent-transcripts.js', 'tools/desktop-history.js', 'tools/conversation-move.js', 'tools/pinned-history.js',
+    'tools/quote-positions.js', 'tools/turn-meta.js', 'tools/conversation-effort.js', 'tools/delegation-compatibility.json'] :
+    ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'quote-positions.js', 'turn-meta.js'];
   for (const name of modules) {
     await fs.copyFile(path.join(assets, name), path.join(root, name));
   }

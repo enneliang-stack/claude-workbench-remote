@@ -22,6 +22,7 @@ const { compactEdit, validToolIds, readEditDiff } = require('./edit-preview.js')
 const { planMove, applyMove, settleMove, conflict } = require('./conversation-move.js');
 const { createPinnedHistory } = require('./pinned-history.js');
 const { createQuotePositions } = require('./quote-positions.js');
+const { createTurnMeta } = require('./turn-meta.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -222,50 +223,8 @@ async function loadState() {
 }
 
 // 每轮的耗时 / 用量 / 费用，按该轮最后一条 assistant 消息 id 记录，供历史回显
-let turnMetaCache = null;
-let turnMetaTimer = null;
-
-function loadTurnMeta() {
-  if (turnMetaCache) return turnMetaCache;
-  try { turnMetaCache = JSON.parse(fs.readFileSync(TURN_META_FILE, 'utf8')) || {}; }
-  catch { turnMetaCache = {}; }
-  return turnMetaCache;
-}
-
-function saveTurnMetaSoon() {
-  if (turnMetaTimer) return;
-  turnMetaTimer = setTimeout(() => {
-    turnMetaTimer = null;
-    try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      const tmp = TURN_META_FILE + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(turnMetaCache || {}), 'utf8');
-      fs.renameSync(tmp, TURN_META_FILE);
-    } catch (e) {
-      console.error('[turn-meta] 保存失败', e.message);
-    }
-  }, 200);
-}
-
-function recordTurnMeta(convId, rec) {
-  if (!convId || !rec || !rec.assistantId) return;
-  const all = loadTurnMeta();
-  all[rec.assistantId] = { convId, ...rec };
-  const keys = Object.keys(all);
-  if (keys.length > 3000) {
-    for (const k of keys.slice(0, keys.length - 3000)) delete all[k];
-  }
-  saveTurnMetaSoon();
-}
-
-function dropTurnMeta(convId) {
-  const all = loadTurnMeta();
-  let changed = false;
-  for (const k of Object.keys(all)) {
-    if (all[k] && all[k].convId === convId) { delete all[k]; changed = true; }
-  }
-  if (changed) saveTurnMetaSoon();
-}
+const turnMeta = createTurnMeta(TURN_META_FILE);
+const { read: loadTurnMeta, record: recordTurnMeta, remove: dropTurnMeta } = turnMeta;
 
 let saveTimer = null;
 function writeDirtyState() {
@@ -4811,53 +4770,45 @@ async function handleApi(req, res, url) {
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
     const ext = path.extname(safeName);
     const stem = safeName.slice(0, safeName.length - ext.length) || 'upload';
-    let target = path.join(dir, `${stamp}-${stem}${ext}`);
-    for (let i = 2; fs.existsSync(target); i++) {
-      target = path.join(dir, `${stamp}-${stem}-${i}${ext}`);
-    }
-    const part = target + '.part';
-
+    const part = path.join(dir, '.' + crypto.randomUUID() + '.part');
+    let ownsPart = false;
     let size = 0;
-    let over = false;
+    let saving = false;
     try {
-      await new Promise((resolve, reject) => {
-        const ws = fs.createWriteStream(part);
-        req.on('data', chunk => {
+      const fd = await fsp.open(part, 'wx');
+      ownsPart = true;
+      try {
+        // Keep the HTTP socket available for the 413 response on chunked uploads.
+        for await (const chunk of req.iterator({ destroyOnReturn: false })) {
           size += chunk.length;
-          if (size > MAX_UPLOAD_BYTES && !over) {
-            over = true;
-            ws.destroy();
+          if (size > MAX_UPLOAD_BYTES) throw Object.assign(new Error('文件超过 100MB'), { status: 413 });
+          await fd.writeFile(chunk);
+        }
+      } finally { await fd.close(); }
+
+      saving = true;
+      for (let i = 1; ; i++) {
+        const storedName = stamp + '-' + stem + (i === 1 ? '' : '-' + i) + ext;
+        const target = path.join(dir, storedName);
+        try {
+          try { await fsp.link(part, target); }
+          catch (err) {
+            // Android shared storage and FAT volumes may not support hard links.
+            if (!['EPERM', 'EACCES', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EINVAL'].includes(err.code)) throw err;
+            await fsp.copyFile(part, target, fs.constants.COPYFILE_EXCL);
           }
-        });
-        req.on('error', reject);
-        ws.on('error', reject);
-        ws.on('finish', resolve);
-        req.pipe(ws);
-      });
-    } catch (e) {
-      try { await fsp.unlink(part); } catch { /* ignore */ }
-      if (over) return json(res, { error: '文件超过 100MB' }, 413);
-      return json(res, { error: '上传失败：' + e.message }, 500);
-    }
-
-    if (over) {
-      try { await fsp.unlink(part); } catch { /* ignore */ }
-      return json(res, { error: '文件超过 100MB' }, 413);
-    }
-
-    try {
-      await fsp.rename(part, target);
-      const st = await fsp.stat(target);
-      return json(res, {
-        ok: true,
-        path: target,
-        name: safeName,
-        storedName: path.basename(target),
-        size: st.size
-      });
-    } catch (e) {
-      try { await fsp.unlink(part); } catch { /* ignore */ }
-      return json(res, { error: '保存失败：' + e.message }, 500);
+        } catch (err) {
+          if (err.code === 'EEXIST') continue;
+          throw err;
+        }
+        return json(res, { ok: true, path: target, name: safeName, storedName, size });
+      }
+    } catch (err) {
+      req.resume();
+      if (err.status === 413) return json(res, { error: err.message }, 413);
+      return json(res, { error: (saving ? '保存失败：' : '上传失败：') + err.message }, 500);
+    } finally {
+      if (ownsPart) await fsp.rm(part, { force: true }).catch(err => console.error('[upload] 临时文件清理失败：', err.message));
     }
   }
 
@@ -5936,6 +5887,7 @@ async function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('exit', () => {
+  turnMeta.close();
   try { writeDirtyState(); } catch (e) { console.error('[state] 退出保存失败', e.message); }
   for (const r of runners.values()) {
     try { r.kill(); } catch { /* ignore */ }

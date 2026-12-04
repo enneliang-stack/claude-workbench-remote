@@ -7,9 +7,16 @@ import android.os.Build;
 import android.os.Environment;
 
 import org.json.JSONObject;
+import org.json.JSONTokener;
+import org.json.JSONException;
 
 import java.io.File;
-import java.io.FileInputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
@@ -197,30 +204,55 @@ public final class LocalConfig {
         return ext != null ? ext : new File(c.getFilesDir(), "linux/workspace");
     }
 
-    private static JSONObject readJson(File f) {
-        if (!f.isFile()) return new JSONObject();
-        try (FileInputStream in = new FileInputStream(f)) {
-            byte[] buf = new byte[(int) Math.min(f.length(), 1024 * 1024)];
-            int n = in.read(buf);
-            if (n <= 0) return new JSONObject();
-            return new JSONObject(new String(buf, 0, n, StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            return new JSONObject();
+    interface ConfigEdit {
+        void apply(JSONObject root) throws JSONException;
+    }
+
+    private static byte[] readConfig(File file) throws IOException {
+        try {
+            return Files.readAllBytes(file.toPath());
+        } catch (NoSuchFileException missing) {
+            return null;
         }
     }
 
-    private static void writeJson(File f, JSONObject obj) {
-        File dir = f.getParentFile();
-        if (dir != null) dir.mkdirs();
-        try (FileOutputStream out = new FileOutputStream(f)) {
-            out.write(obj.toString(2).getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ignored) {
+    static void updateJson(File original, ConfigEdit edit) throws IOException, JSONException {
+        // 已有符号链接仍指向原来的文件，避免用 rename 把链接本身覆盖。
+        File file = original.getCanonicalFile();
+        Files.createDirectories(file.getParentFile().toPath());
+        for (int attempt = 0; attempt < 3; attempt++) {
+            byte[] before = readConfig(file);
+            JSONObject root = new JSONObject();
+            if (before != null) {
+                String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(before)).toString();
+                JSONTokener parser = new JSONTokener(text);
+                try {
+                    root = new JSONObject(parser);
+                    if (parser.nextClean() != 0) throw new JSONException("trailing data");
+                } catch (JSONException malformed) {
+                    // Android JSONTokener 的原始异常可能包含整份配置和 API Key。
+                    throw new IOException("配置格式无效，已保留原文件：" + file.getName());
+                }
+            }
+            String previous = root.toString();
+            edit.apply(root);
+            if (before != null && previous.equals(root.toString())) return;
+            File tmp = File.createTempFile(".workbench-config-", ".tmp", file.getParentFile());
+            try {
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    out.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
+                    out.getFD().sync();
+                }
+                // CLI 也维护项目记录，准备临时文件期间有新写入就用最新内容重新合并。
+                if (!Arrays.equals(before, readConfig(file))) continue;
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+                return;
+            } finally {
+                tmp.delete();
+            }
         }
-        try {
-            f.setReadable(true, true);
-            f.setWritable(true, true);
-        } catch (Exception ignored) {
-        }
+        throw new IOException("配置正在被其他进程更新：" + file.getName());
     }
 
     private static String haikuModel(String model) {
@@ -231,25 +263,15 @@ public final class LocalConfig {
     }
 
     /** 写入 proot 里的 ~/.claude/settings.json，Claude Code 和本地服务端都读这一份。 */
-    public static void writeClaudeSettings(Context c, File alpineDir) {
+    public static void writeClaudeSettings(Context c, File alpineDir) throws IOException, JSONException {
         File file = new File(new File(alpineDir, "root/.claude"), "settings.json");
-        JSONObject root = readJson(file);
-        JSONObject env;
-        try {
-            env = root.optJSONObject("env");
-        } catch (Exception e) {
-            env = null;
-        }
-        if (env == null) {
-            try {
+        updateJson(file, root -> {
+            JSONObject env = root.optJSONObject("env");
+            if (env == null) {
                 env = new JSONObject();
                 root.put("env", env);
-            } catch (Exception e) {
-                env = new JSONObject();
             }
-        }
-        String model = model(c);
-        try {
+            String model = model(c);
             env.put("ANTHROPIC_BASE_URL", baseUrl(c));
             env.put("ANTHROPIC_AUTH_TOKEN", apiKey(c));
             env.put("ANTHROPIC_MODEL", model);
@@ -267,16 +289,13 @@ public final class LocalConfig {
             String effort = effort(c);
             if (effort.isEmpty()) env.remove("CLAUDE_CODE_EFFORT_LEVEL");
             else env.put("CLAUDE_CODE_EFFORT_LEVEL", effort);
-        } catch (Exception ignored) {
-        }
-        writeJson(file, root);
+        });
     }
 
     /** 预置首次启动引导，避免 headless 模式卡在欢迎/信任界面。 */
-    public static void writeClaudeJson(Context c, File alpineDir) {
+    public static void writeClaudeJson(Context c, File alpineDir) throws IOException, JSONException {
         File file = new File(alpineDir, "root/.claude.json");
-        JSONObject root = readJson(file);
-        try {
+        updateJson(file, root -> {
             root.put("hasCompletedOnboarding", true);
             root.put("hasSeenTasksHint", true);
             if (!root.has("theme")) root.put("theme", "dark");
@@ -295,8 +314,6 @@ public final class LocalConfig {
                 p.put("hasTrustDialogAccepted", true);
                 p.put("hasCompletedProjectOnboarding", true);
             }
-        } catch (Exception ignored) {
-        }
-        writeJson(file, root);
+        });
     }
 }

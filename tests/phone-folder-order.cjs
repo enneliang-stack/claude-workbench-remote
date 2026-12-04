@@ -25,7 +25,7 @@ test('phone folder moves persist, merge concurrent requests and reach the compac
   const workspace = path.join(root, 'workspace'), sdcard = path.join(root, 'sdcard');
   const folders = ['A', 'B', 'C'].map(name => path.join(workspace, name));
   for (const dir of [...folders, sdcard, path.join(root, 'public')]) await fs.mkdir(dir, { recursive: true });
-  for (const module of ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'public/ref-digest.js']) {
+  for (const module of ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'quote-positions.js', 'turn-meta.js', 'public/ref-digest.js']) {
     await fs.copyFile(path.join(assets, module), path.join(root, module));
   }
   const serverFile = path.join(root, 'server.js');

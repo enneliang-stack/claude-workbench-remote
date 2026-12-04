@@ -1,0 +1,171 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+
+const limit = 3000;
+const recordMap = () => Object.create(null);
+const isMap = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function trim(records) {
+  const keys = Object.keys(records);
+  for (let i = 0; i < keys.length - limit; i++) delete records[keys[i]];
+}
+
+function removeConversation(records, convId) {
+  let changed = false;
+  for (const [key, record] of Object.entries(records)) {
+    if (record?.convId !== convId) continue;
+    delete records[key];
+    changed = true;
+  }
+  return changed;
+}
+
+function readObject(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); }
+  catch (err) { if (err.code === 'ENOENT') return null; throw err; }
+  const value = JSON.parse(text.replace(/^\uFEFF/, ''));
+  if (!isMap(value)) throw new Error(path.basename(file) + ' 数据结构无效');
+  return value;
+}
+
+function replaceJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = file + '.' + randomUUID() + '.tmp';
+  const fd = fs.openSync(temp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, JSON.stringify(value), 'utf8');
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    fs.renameSync(temp, file);
+  } finally { fs.rmSync(temp, { force: true }); }
+}
+
+function createTurnMeta(file) {
+  const journal = file + '.pending';
+  let history;
+  let updates = recordMap();
+  let removed = new Set();
+  let journalLoaded = false;
+  let journalExists = false;
+  let journalCurrent = false;
+  let dirty = false;
+  let timer;
+  let failures = 0;
+  let nextRead = 0;
+
+  function load() {
+    if (!journalLoaded) {
+      const saved = readObject(journal);
+      if (saved) {
+        if (saved.version !== 1 || !isMap(saved.updates) ||
+            !Array.isArray(saved.removed) || !saved.removed.every(id => typeof id === 'string')) {
+          throw new Error('轮次统计待恢复文件的数据结构无效');
+        }
+        const earlier = Object.assign(recordMap(), saved.updates);
+        for (const id of removed) removeConversation(earlier, id);
+        updates = Object.assign(earlier, updates);
+        trim(updates);
+        removed = new Set([...saved.removed, ...removed]);
+        while (removed.size > limit) removed.delete(removed.values().next().value);
+        journalExists = true;
+        journalCurrent = !dirty;
+        dirty = true;
+      }
+      journalLoaded = true;
+    }
+    if (!history) {
+      const original = Object.assign(recordMap(), readObject(file));
+      for (const id of removed) removeConversation(original, id);
+      history = Object.assign(original, updates);
+      if (dirty) trim(history);
+    }
+  }
+
+  function schedule(delay) {
+    if (!timer) {
+      timer = setTimeout(flush, delay);
+      timer.unref?.();
+    }
+  }
+
+  function failed(err, retry = true) {
+    if (!failures) console.error('[turn-meta] 暂未保存或读取完整统计：', err.message);
+    const delay = [1000, 5000, 30000][failures++];
+    nextRead = Date.now() + (delay || 30000);
+    if (retry && delay) schedule(delay);
+  }
+
+  function read() {
+    if (!history && Date.now() >= nextRead) {
+      try {
+        load();
+        if (dirty) schedule(200);
+      } catch (err) { failed(err); }
+    }
+    return history || updates;
+  }
+
+  function flush(retry = true) {
+    clearTimeout(timer);
+    timer = null;
+    if (!dirty && !failures) return;
+    try {
+      load();
+      if (dirty) {
+        replaceJson(file, history);
+        if (journalExists) fs.rmSync(journal, { force: true });
+        updates = recordMap();
+        removed.clear();
+        journalExists = journalCurrent = dirty = false;
+      }
+      failures = nextRead = 0;
+    } catch (err) {
+      // Snapshot only the pending changes. The unreadable original stays in place.
+      if (dirty && journalLoaded && !journalCurrent) {
+        try {
+          replaceJson(journal, { version: 1, removed: [...removed], updates });
+          journalExists = journalCurrent = true;
+        } catch (writeError) { console.error('[turn-meta] 待恢复统计暂未写入：', writeError.message); }
+      }
+      failed(err, retry);
+    }
+  }
+
+  function record(convId, rec) {
+    const key = rec?.assistantId || (rec?.stopped && rec.userId && 'user:' + rec.userId);
+    if (!convId || !key) return;
+    const records = read();
+    records[key] = updates[key] = { convId, ...rec };
+    trim(records);
+    if (records !== updates) trim(updates);
+    dirty = true;
+    journalCurrent = false;
+    if (rec.stopped || !history) flush();
+    else schedule(200);
+  }
+
+  function remove(convId) {
+    const records = read();
+    const changed = removeConversation(records, convId);
+    if (!changed && history) return;
+    if (records !== updates) removeConversation(updates, convId);
+    // Keep cleanup hints bounded during long storage outages. Beyond the
+    // retention limit, stale stats belong only to conversations already removed.
+    removed.delete(convId);
+    removed.add(convId);
+    if (removed.size > limit) removed.delete(removed.values().next().value);
+    dirty = true;
+    journalCurrent = false;
+    if (history) schedule(200);
+    else flush();
+  }
+
+  return { read, record, remove, close: () => flush(false) };
+}
+
+module.exports = { createTurnMeta };

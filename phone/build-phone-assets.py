@@ -348,7 +348,7 @@ def build_server():
 
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "server.js").write_bytes(text.encode("utf-8"))
-    for module in ("edit-preview.js", "conversation-move.js", "pinned-history.js", "quote-positions.js"):
+    for module in ("edit-preview.js", "conversation-move.js", "pinned-history.js", "quote-positions.js", "turn-meta.js"):
         shutil.copyfile(SRC_SERVER.with_name(module), OUT / module)
     print(f"[patch] {OUT / 'server.js'} ({len(text)} bytes)")
 
@@ -363,23 +363,9 @@ def build_public():
         raise SystemExit("[picker] 找不到 phone/phone-folder-picker.js")
     shutil.copy2(picker, dest / "phone-folder-picker.js")
 
-    # 只在手机端页面加「返回模式选择」浮钮；PC 版手机页保持原样。
+    # 手机本机使用专用文件夹选择器。
     inject = """
 <style>#httpsTip,#installTip{display:none!important}#phoneFolderPicker[hidden]{display:none!important}#sheet .path-row{display:none!important}</style>
-<script>
-(function () {
-  function addHome() {
-    // 模式角标由 m.js 的 ensureModeBadge 统一生成（电脑/手机图标），这里不再插文字角标
-    var empty = document.querySelector('#folderList .empty');
-    if (empty && empty.textContent.indexOf('输入路径') >= 0) {
-      empty.textContent = '点下方「浏览手机文件夹」选择文件夹';
-    }
-  }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addHome);
-  else addHome();
-  setInterval(addHome, 1500);
-})();
-</script>
 <script src="/phone-folder-picker.js?v=__ASSET_TAG__"></script>
 """
     inject = inject.replace("__ASSET_TAG__", ASSET_TAG)

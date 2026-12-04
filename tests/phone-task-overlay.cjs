@@ -26,7 +26,7 @@ test('two local runners retain their own task status and MCP conversation IDs', 
   });
   await fs.mkdir(workspace);
   await fs.mkdir(path.join(root, 'public'));
-  for (const file of ['edit-preview.js', 'conversation-move.js', 'pinned-history.js',
+  for (const file of ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'quote-positions.js', 'turn-meta.js',
     'phone-mcp.js', 'phone-mcp.json', 'public/ref-digest.js']) {
     await fs.copyFile(path.join(assets, file), path.join(root, file));
   }
@@ -47,6 +47,7 @@ test('two local runners retain their own task status and MCP conversation IDs', 
       model.kill = () => { model.killed = true; model.emit('exit', 0); };
       fs.writeFileSync(path.join(ROOT, id + '.launch.json'), JSON.stringify(args));
       fixtureModels.set(id, model);
+      process.nextTick(() => model.emit('spawn'));
       return model;
     };
     process.on('message', ({ finish }) => {

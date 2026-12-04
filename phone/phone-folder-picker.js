@@ -414,11 +414,6 @@
     row.insertAdjacentElement('afterend', b);
   }
 
-  function boot() {
-    addButton();
-    setInterval(addButton, 1500);
-  }
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-  else boot();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addButton);
+  else addButton();
 })();

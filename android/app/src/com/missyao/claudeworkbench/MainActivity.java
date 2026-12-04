@@ -1247,41 +1247,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean probePcUrl(String url, int connectMs, int readMs) {
-        return probePcLatency(url, connectMs, readMs) >= 0;
-    }
-
-    /** 返回首字节耗时（毫秒），失败返回 -1；用于在多个地址里选最快的一条。 */
-    private long probePcLatency(String url, int connectMs, int readMs) {
-        HttpURLConnection con = null;
-        long started = System.currentTimeMillis();
-        try {
-            con = (HttpURLConnection) new URL(url).openConnection();
-            con.setConnectTimeout(connectMs);
-            con.setReadTimeout(readMs);
-            con.setInstanceFollowRedirects(true);
-            con.setRequestProperty("User-Agent", "ClaudeWorkbench/2.1 (Android)");
-            // 探测只要判断返回内容，不要求压缩；避免代理 gzip 后误判。
-            con.setRequestProperty("Accept-Encoding", "identity");
-            int code = con.getResponseCode();
-            if (code < 200 || code >= 400) return -1L;
-            try (InputStream in = con.getInputStream()) {
-                byte[] buf = new byte[8192];
-                int n = in.read(buf);
-                if (n <= 0) return -1L;
-                String head = new String(buf, 0, n, StandardCharsets.UTF_8);
-                // 只认页面主结构，不能认 "token"：远程登录页也有 name="token"，
-                // 旧令牌会因此被误判成“能打开”，最后选中一个只能显示登录页的地址。
-                if (head.contains("id=\"listScreen\"") || head.contains("id=\"app\"")
-                        || head.contains("Claude 工作台")) {
-                    return System.currentTimeMillis() - started;
-                }
-                return -1L;
-            }
-        } catch (Exception e) {
-            return -1L;
-        } finally {
-            if (con != null) con.disconnect();
-        }
+        return PcPageProbe.latency(url, connectMs, readMs) >= 0;
     }
 
     /** 并行探测配置的地址：首个成功后短暂收尾，选 TTFB 最低的一条。 */
@@ -1296,7 +1262,7 @@ public class MainActivity extends Activity {
         if (list.size() == 1) {
             String only = list.get(0);
             boolean lan = isPrivateLanUrl(only);
-            long ms = probePcLatency(only, lan ? 800 : 2000, lan ? 1500 : 2000);
+            long ms = PcPageProbe.latency(only, lan ? 800 : 2000, lan ? 1500 : 2000);
             return ms >= 0 ? only : null;
         }
         final Object lock = new Object();
@@ -1308,7 +1274,7 @@ public class MainActivity extends Activity {
             final boolean lan = isPrivateLanUrl(u);
             Thread t = new Thread(() -> {
                 // LAN 正常几十毫秒就返回；给它更短的超时，公网 Wi-Fi 下不再白等 3-7 秒。
-                long ms = probePcLatency(u, lan ? 800 : 2000, lan ? 1500 : 2000);
+                long ms = PcPageProbe.latency(u, lan ? 800 : 2000, lan ? 1500 : 2000);
                 synchronized (lock) {
                     if (ms >= 0 && ms < bestMs[0]) {
                         bestMs[0] = ms;

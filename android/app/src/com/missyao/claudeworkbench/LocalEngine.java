@@ -18,6 +18,7 @@ import org.json.JSONObject;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.DataInputStream;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -33,7 +34,6 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -66,7 +66,7 @@ public final class LocalEngine {
                     + ALPINE_VERSION + "-aarch64.tar.gz"
     };
     private static final int SERVER_PORT = 4712;
-    private static final int ASSET_VERSION = 200;
+    private static final int ASSET_VERSION = 201;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
     private static final String FALLBACK_CLAUDE_VERSION = "2.1.319";
@@ -94,6 +94,7 @@ public final class LocalEngine {
     private static volatile boolean tsIpProbePending;
 
     private static Process serverProcess;
+    private static File serverAssets;
     private static Thread watchThread;
     private static Process tsProxyProcess;
     private static Thread tsWatchThread;
@@ -122,6 +123,14 @@ public final class LocalEngine {
 
     public static File phoneDir(Context c) {
         return new File(baseDir(c), "phone");
+    }
+
+    private static File assetSlots(Context c) {
+        return new File(baseDir(c), "phone-assets");
+    }
+
+    private static File activeAssets(Context c) throws IOException {
+        return PhoneAssets.active(assetSlots(c), phoneDir(c));
     }
 
     public static File workspaceDir(Context c) {
@@ -295,8 +304,7 @@ public final class LocalEngine {
     public static boolean isInstalled(Context c) {
         return new File(alpineDir(c), "etc/alpine-release").isFile()
                 && new File(alpineDir(c), "usr/bin/node").isFile()
-                && new File(alpineDir(c), "root/.local/bin/claude").isFile()
-                && new File(phoneDir(c), "server.js").isFile();
+                && new File(alpineDir(c), "root/.local/bin/claude").isFile();
     }
 
     /**
@@ -346,6 +354,7 @@ public final class LocalEngine {
             if (claudeJson.isFile()) copy(claudeJson, new File(backup, ".claude.json"));
             deleteTree(root);
             deleteTree(phoneDir(c));
+            deleteTree(assetSlots(c));
             File cache = new File(c.getCacheDir(), "alpine.tar.gz");
             cache.delete();
             log(c, "已重置手机端环境，对话备份在 " + backup);
@@ -395,7 +404,7 @@ public final class LocalEngine {
             try {
                 ensureSpace(c);
                 installRootfs(c, logListener);
-                copyAssets(c, logListener);
+                ensureAssets(c, logListener);
                 prepareDirs(c);
                 PhoneControlServer.ensureConfigFile(c);
                 progress(logListener, "检查 proot 兼容性…");
@@ -428,10 +437,10 @@ public final class LocalEngine {
     /** 安装成功后删掉已经用不到的离线包副本，给手机省 180 MB 左右。 */
     private static void cleanupBundledAssets(Context c) {
         try {
-            deleteTree(new File(phoneDir(c), "apk"));
-            File tgz = new File(phoneDir(c), "claude-musl.tgz");
+            deleteTree(new File(activeAssets(c), "apk"));
+            File tgz = new File(activeAssets(c), "claude-musl.tgz");
             if (tgz.isFile()) tgz.delete();
-            File rootfs = new File(phoneDir(c),
+            File rootfs = new File(activeAssets(c),
                 "alpine-minirootfs-" + ALPINE_VERSION + "-aarch64.tar.gz");
             if (rootfs.isFile()) rootfs.delete();
         } catch (Exception ignored) {
@@ -511,36 +520,55 @@ public final class LocalEngine {
         progress(listener, "Alpine 已就绪");
     }
 
-    private static boolean copyAssets(Context c, Listener listener) throws Exception {
-        File dest = phoneDir(c);
-        File marker = new File(dest, "asset-version");
-        if (marker.isFile()) {
+    private static final Object ASSET_LOCK = new Object();
+    private static final String[] CHECK_ASSETS = {
+        "server.js", "conversation-move.js", "edit-preview.js", "pinned-history.js", "quote-positions.js",
+        "turn-meta.js", "phone-mcp.js", "phone-mcp.json", "start.sh", "public/m.html", "public/m.js",
+        "public/m.css", "public/ref-digest.js", "public/quote-locator.js", "public/scheduled-task-ui.js",
+        "public/phone-folder-picker.js"
+    };
+
+    private static File ensureAssets(Context c, Listener listener) throws IOException {
+        // 手机引擎启动和代理预热分别持有不同的锁，发布资源必须单独串行。
+        synchronized (ASSET_LOCK) {
+            File current = activeAssets(c);
             try {
-                String v = readText(marker).trim();
-                if (String.valueOf(ASSET_VERSION).equals(v)
-                        && assetEquals(c, "phone/server.js", new File(dest, "server.js"))
-                        && assetEquals(c, "phone/conversation-move.js", new File(dest, "conversation-move.js"))
-                        && assetEquals(c, "phone/pinned-history.js", new File(dest, "pinned-history.js"))
-                        && assetEquals(c, "phone/quote-positions.js", new File(dest, "quote-positions.js"))
-                        && assetEquals(c, "phone/public/m.html", new File(dest, "public/m.html"))
-                        && assetEquals(c, "phone/phone-mcp.js", new File(dest, "phone-mcp.js"))) {
-                    return false;
+                File marker = new File(current, "asset-version");
+                if (marker.isFile() && String.valueOf(ASSET_VERSION).equals(readText(marker).trim())
+                        && new File(current, "tsproxy").length() > 0) {
+                    boolean same = true;
+                    for (String name : CHECK_ASSETS) {
+                        if (!assetEquals(c, "phone/" + name, new File(current, name))) { same = false; break; }
+                    }
+                    if (same) return current;
                 }
-                log(c, "手机端资源与 APK 不一致，强制刷新");
-            } catch (Exception ignored) {
+                progress(listener, "部署手机端界面…");
+                PhoneAssets.install(assetSlots(c), current, next -> {
+                    copyAssetDir(c.getAssets(), "phone", next);
+                    for (String name : CHECK_ASSETS) {
+                        if (!assetEquals(c, "phone/" + name, new File(next, name)))
+                            throw new IOException("手机资源校验失败：" + name);
+                    }
+                    if (!assetEquals(c, "phone/tsproxy", new File(next, "tsproxy")))
+                        throw new IOException("手机代理资源校验失败");
+                    for (String name : new String[]{"start.sh", "tsproxy"}) {
+                        if (!new File(next, name).setExecutable(true, true))
+                            throw new IOException("无法设置手机资源执行权限：" + name);
+                    }
+                    writeFile(new File(next, "asset-version"), String.valueOf(ASSET_VERSION));
+                    PhoneAssets.bindings(phoneDir(c), next); // 发布前确认所有嵌套挂载目标已就绪。
+                });
+                return activeAssets(c);
+            } catch (IOException failed) {
+                try { PhoneAssets.validate(current); }
+                catch (IOException incomplete) {
+                    failed.addSuppressed(incomplete);
+                    throw failed;
+                }
+                log(c, "刷新手机资源失败，继续使用完整的旧资源：" + failed);
+                return current;
             }
         }
-        progress(listener, "部署手机端界面…");
-        deleteTree(new File(dest, "public"));
-        deleteTree(new File(dest, "server.js"));
-        deleteTree(new File(dest, "start.sh"));
-        dest.mkdirs();
-        copyAssetDir(c.getAssets(), "phone", dest);
-        chmod(new File(dest, "start.sh"), 0755);
-        File tsproxy = new File(dest, "tsproxy");
-        if (tsproxy.isFile()) chmod(tsproxy, 0755);
-        writeFile(marker, String.valueOf(ASSET_VERSION));
-        return true;
     }
 
     private static void prepareDirs(Context c) throws Exception {
@@ -563,7 +591,7 @@ public final class LocalEngine {
             return;
         }
         // APK 里带了完整的 Alpine aarch64 包；先在本地仓库离线安装。
-        File bundledApk = new File(phoneDir(c), "apk");
+        File bundledApk = new File(activeAssets(c), "apk");
         File[] apkFiles = bundledApk.listFiles((dir, name) -> name.endsWith(".apk"));
         if (apkFiles != null && apkFiles.length > 0) {
             progress(listener, "安装内置工具和 Node（无需下载）…");
@@ -683,8 +711,8 @@ public final class LocalEngine {
      * 安装时复制到 /opt/workbench，再用 proot 里的 tar 解出 package/claude。
      * 这样首次安装不需要从 GCS 下 324 MB，国内也不用挂 VPN。
      */
-    private static boolean installBundledClaude(Context c, Listener listener, File bin) {
-        File tgz = new File(phoneDir(c), "claude-musl.tgz");
+    private static boolean installBundledClaude(Context c, Listener listener, File bin) throws IOException {
+        File tgz = new File(activeAssets(c), "claude-musl.tgz");
         if (!tgz.isFile()) return false;
         progress(listener, "安装内置 Claude Code（无需下载）…");
         try {
@@ -873,19 +901,14 @@ public final class LocalEngine {
         synchronized (LOCK) {
             if (!isInstalled(c)) throw new IOException("手机端环境尚未安装");
             // App 升级后即使环境已装好，也要按 ASSET_VERSION 刷新 server.js / 手机页 / MCP 资源。
-            boolean assetsChanged = false;
-            try {
-                assetsChanged = copyAssets(c, listener);
-            } catch (Exception e) {
-                log(c, "刷新手机端资源失败，继续用现有文件：" + e);
-            }
+            File assets = ensureAssets(c, listener);
             prepareDirs(c);
             LocalConfig.writeClaudeSettings(c, alpineDir(c));
             LocalConfig.writeClaudeJson(c, alpineDir(c));
             PhoneControlServer.refreshConfig(c);
 
             boolean serving = running && ping(currentPort);
-            if (serving && !assetsChanged) return currentPort;
+            if (serving && assets.equals(serverAssets)) return currentPort;
             stopServer(c);
             // 上一次 App 进程退出后，proot 里的 node 可能还活着并占着 4712；
             // 只杀已知子进程不够，否则新 server 会换端口，App 探测仍连到旧登录页。
@@ -900,10 +923,10 @@ public final class LocalEngine {
             }
 
             File alpine = alpineDir(c);
-            File start = new File(phoneDir(c), "start.sh");
+            File start = new File(assets, "start.sh");
             log(c, "启动前检查：node=" + new File(alpine, "usr/bin/node").isFile()
                 + " claude=" + new File(alpine, "root/.local/bin/claude").exists()
-                + " server=" + new File(phoneDir(c), "server.js").isFile()
+                + " server=" + new File(assets, "server.js").isFile()
                 + " start=" + start.isFile());
             String mount = exec(c, "test -f /opt/workbench/server.js && echo MOUNT_OK", 30);
             if (!mount.contains("MOUNT_OK")) {
@@ -918,6 +941,7 @@ public final class LocalEngine {
             log(c, "\n===== " + new java.util.Date() + " 启动手机端服务 =====");
             pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile(c)));
             serverProcess = pb.start();
+            serverAssets = assets;
             try {
                 serverProcess.getOutputStream().close();
             } catch (Exception ignored) {
@@ -1362,13 +1386,9 @@ public final class LocalEngine {
             if (key.isEmpty() && !hasTsState(c)) {
                 throw new IOException("首次使用需要 Tailscale auth key");
             }
-            try {
-                copyAssets(c, listener);
-            } catch (Exception e) {
-                log(c, "刷新 tsproxy 资源失败，继续用现有文件：" + e);
-            }
+            File assets = ensureAssets(c, listener);
             prepareDirs(c);
-            File bin = new File(phoneDir(c), "tsproxy");
+            File bin = new File(assets, "tsproxy");
             if (!bin.isFile()) throw new IOException("tsproxy 未安装，请重新安装手机端环境");
 
             // 更新 App 后旧进程可能已经退出，但它启动的 tsproxy 还占着 4720。
@@ -1618,6 +1638,8 @@ public final class LocalEngine {
         cmd.add("-b");
         cmd.add("/sys");
         addBind(cmd, phone.getAbsolutePath(), "/opt/workbench");
+        // 原目录保留 data、用户文件和 CLI 标记，只覆盖 APK 管理的资源。
+        cmd.addAll(PhoneAssets.bindings(phone, activeAssets(c)));
         addBind(cmd, workspace.getAbsolutePath(), "/workspace");
         addBind(cmd, sdcard.getAbsolutePath(), "/sdcard");
         cmd.add("-w");
@@ -1980,19 +2002,18 @@ public final class LocalEngine {
     private static boolean assetEquals(Context c, String assetPath, File f) {
         if (f == null || !f.isFile()) return false;
         try (InputStream in = c.getAssets().open(assetPath);
-             InputStream file = new FileInputStream(f)) {
-            return Arrays.equals(readAll(in), readAll(file));
+             DataInputStream file = new DataInputStream(new FileInputStream(f))) {
+            byte[] expected = new byte[16384];
+            byte[] actual = new byte[expected.length];
+            int n;
+            while ((n = in.read(expected)) != -1) {
+                file.readFully(actual, 0, n);
+                for (int i = 0; i < n; i++) if (expected[i] != actual[i]) return false;
+            }
+            return file.read() == -1;
         } catch (Exception e) {
             return false;
         }
-    }
-
-    private static byte[] readAll(InputStream in) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[64 * 1024];
-        int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-        return out.toByteArray();
     }
 
     private static void copyAssetDir(AssetManager am, String assetPath, File dest) throws IOException {
