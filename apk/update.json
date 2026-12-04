@@ -1,12 +1,12 @@
 {
-  "versionCode": 227,
-  "versionName": "2.4.186",
+  "versionCode": 235,
+  "versionName": "2.4.194",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.150/ClaudeWorkbench-full.apk",
   "sha256": "86a6e52c2f2b571a1d1fedd3f20e1a553578c828964ea605c38a8eca84d6695a",
   "fullVersionCode": 191,
   "fullVersionName": "2.4.150",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.186/ClaudeWorkbench-slim.apk",
-  "slimSha256": "821e32e19549580168dbd5d83af3955fbd0a65a02bd4efbda36d0f05c717d94a",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.194/ClaudeWorkbench-slim.apk",
+  "slimSha256": "3594431537d6cc9d5d8290187e37a1d128f813c06ec99a3af575aae1e124f64b",
   "important": false,
-  "notes": "Android 2.4.186 精简更新\n\n- 选中文字添加引用后，编号显示在选区右上方。文字较密时只在引用所在行留出空间，移除引用后恢复原来的行距。\n- 上下滚动长对话时，引用编号和高亮跟随原文移动。给引用留出空间时保留当前阅读位置。\n\n手机本机资源版本 191。连接电脑使用时请将电脑客户端更新到 1.2.123。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。"
+  "notes": "Android 2.4.194 精简更新\n\n- 点击引用可跳回原文，包括从电脑发出的引用。旧引用遇到重复文字时可选定位置，连接同一工作台的设备会记住选择。离线时点击旧引用也可继续选择原文。\n- 工作台状态支持新增、编辑和删除计划任务，可查看完整任务内容、运行时间和临时计划的有效期。\n\n手机本机资源版本 199。连接电脑使用时请将电脑客户端更新到 1.2.124。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。"
 }
