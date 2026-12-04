@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="/icon-180.png?v=20261127j">
 <link rel="icon" href="/icon-192.png?v=20261127j" type="image/png">
 <title>Claude Code 工作台</title>
-<link rel="stylesheet" href="/m.css?v=20261204s">
+<link rel="stylesheet" href="/m.css?v=20261204u">
 </head>
 <body>
 <div id="app">
@@ -171,6 +171,7 @@
         <div class="set-row"><span>权限模式</span><select id="setMode" hidden></select><button id="setModeBtn" class="set-pick" type="button" aria-haspopup="listbox"></button></div>
         <div class="set-row"><span>模型</span><select id="setModel" hidden></select><button id="setModelBtn" class="set-pick" type="button" aria-haspopup="listbox"></button></div>
         <div class="set-row"><span>推理档位</span><select id="setEffort" hidden></select><button id="setEffortBtn" class="set-pick" type="button" aria-haspopup="listbox"></button></div>
+        <div class="sheet-note" id="delegationWarning" hidden></div>
         <div class="set-row"><span>对话字号</span><select id="setFontSize" hidden></select><button id="setFontSizeBtn" class="set-pick" type="button" aria-haspopup="listbox"></button></div>
         <button id="settingsSave" type="button" class="btn primary wide">保存</button>
         <button id="convDelete" type="button" class="btn danger wide">删除这个对话</button>
@@ -293,7 +294,6 @@
         <b id="statusHeadingMobile">工作台状态</b>
         <button id="statusClose" class="icon-btn" type="button" title="关闭" aria-label="关闭">×</button>
       </header>
-      <div class="sheet-note" id="statusNote"></div>
       <div id="statusBody" class="status-body"></div>
     </div>
   </div>
@@ -303,12 +303,13 @@
       <header class="sheet-hd">
         <button id="agentBackBtn" class="icon-btn agent-back" type="button" title="返回" hidden>‹</button>
         <b id="agentSheetTitle">子智能体</b>
+        <span class="agent-sheet-model" id="agentSheetModel"></span>
         <div class="sheet-hd-actions">
-          <button id="agentRefreshBtn" class="icon-btn" type="button" title="刷新">↻</button>
           <button id="agentCloseBtn" class="icon-btn" type="button" title="关闭">×</button>
         </div>
       </header>
       <div class="sheet-note" id="agentSheetNote"></div>
+      <div class="sheet-note agent-sheet-stats" id="agentSheetStats" hidden></div>
       <div id="agentSheetLive" class="agent-pane-live" hidden></div>
       <div id="agentSheetBody" class="agent-sheet-body"></div>
     </div>
@@ -374,6 +375,6 @@
 <script>window.__GUI_TOKEN__ = "__TOKEN__";</script>
 <script src="/ref-digest.js?v=20261201p"></script>
 <script src="/quote-locator.js?v=20261204-quote-sync"></script>
-<script src="/m.js?v=20261204t"></script>
+<script src="/m.js?v=20261204u"></script>
 </body>
 </html>

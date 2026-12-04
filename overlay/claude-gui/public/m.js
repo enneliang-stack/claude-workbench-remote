@@ -75,6 +75,7 @@
     subagentTimer: 0,
     subagentFetching: false,
     subagentRefreshQueued: false,
+    agentGroupCollapsed: new Set(),
     loadingOlder: false,
     sends: new Map(),       // 每个会话独立等待发送回执，切换页面不会解除锁
     get sending() { return this.sends.has(this.convId); },
@@ -246,6 +247,11 @@
       if (changed) saveListActivity();
       S.boot = data;
       scanMobileQuotePositions(present);
+      const notice = $('#delegationWarning');
+      if (notice) {
+        notice.textContent = data.app?.delegationWarning || '';
+        notice.hidden = !notice.textContent;
+      }
       if (S.conv) updateQuickEffort();
       applyFolderOrder(data.desktopFolderOrder);
       showStateSaveWarning(data.stateSaveStatus);
@@ -1633,10 +1639,26 @@
     return (a && a.agentType) || '子代理';
   }
 
+  /** 与 PC 客户端一致：DeepSeek 模型名（compact 时用 DS- 前缀）+ 推理档位 */
+  const AGENT_EFFORT_NAMES_M = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max', ultra: 'Ultra' };
+  function displayModelNameMobile(id, { compact = false } = {}) {
+    const match = /^deepseek-(.+?)(?:\s*(?:\[(\d+(?:\.\d+)?[km])\]|\((\d+(?:\.\d+)?[km])\)))?$/i.exec(id);
+    if (!match) return id || '默认模型';
+    const model = match[1].split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join('-');
+    return (compact ? 'DS-' : 'DeepSeek-') + model;
+  }
+  function effortNameMobile(level) {
+    return AGENT_EFFORT_NAMES_M[level] || level || 'Auto';
+  }
+  function subagentModelLabelMobile(a, options) {
+    a = a || {};
+    return [a.model && displayModelNameMobile(a.model, options), a.effort && effortNameMobile(a.effort)]
+      .filter(Boolean).join(' ');
+  }
+
   function subagentStatusLineMobile(a) {
-    const bits = [a.finished ? '已完成' : '处理中'];
-    if (a.toolCount) bits.push(a.toolCount + ' 次工具');
-    if (!a.finished && a.lastToolName) bits.push('最后 ' + a.lastToolName);
+    a = a || {};
+    const bits = [subagentModelLabelMobile(a)].filter(Boolean);
     if (a.usage) bits.push(fmtTok(usageTokenTotalMobile(a.usage)) + ' tokens');
     return bits.join(' · ');
   }
@@ -3393,17 +3415,14 @@
 
   function renderStatus(data) {
     const body = $('#statusBody');
-    const note = $('#statusNote');
     if (!body) return;
     if (S.status.details && data) {
-      if (note) note.textContent = '';
       renderMobileScheduledDetails(body, data.scheduled || {});
       return;
     }
     body.innerHTML = '';
     if (!data) {
       body.appendChild(el('div', 'status-empty', '读取中…'));
-      if (note) note.textContent = '';
       return;
     }
     const section = title => body.appendChild(el('div', 'status-ov-section', title));
@@ -3470,8 +3489,6 @@
     });
     if (count) taskRow.dataset.statusTasks = '';
     body.appendChild(taskRow);
-
-    if (note) note.textContent = total ? `${running.length} 运行中 · ${done.length} 已完成` : '';
   }
 
   async function refreshStatus() {
@@ -3625,28 +3642,48 @@
     const back = $('#agentBackBtn');
     const title = $('#agentSheetTitle');
     const note = $('#agentSheetNote');
+    const modelEl = $('#agentSheetModel');
+    const statsEl = $('#agentSheetStats');
     if (back) back.hidden = !view;
+    if (modelEl) modelEl.textContent = '';
+    if (statsEl) {
+      statsEl.textContent = '';
+      statsEl.hidden = true;
+    }
     if (!view) {
       if (title) title.textContent = '子智能体';
+      if (note) note.textContent = '';
       updateAgentLiveStatusMobile({}, {}, null);
       return;
     }
     const data = view._timeline;
-    const agent = (data && data.agent) || S.subagentById.get(view._viewId) || {};
     const t = (data && data.agent) || {};
+    // 实时摘要比时间线快照新：完成状态、工具数和用量优先用轮询数据
+    const agent = S.subagentById.get(view._viewId) || {};
     if (title) title.textContent = agentPaneTitleMobile(agent, data);
+    const finished = !!(agent.finished || t.finished);
+    const tools = Number(agent.toolCount != null ? agent.toolCount : t.toolCount) || 0;
     if (note) {
-      const finished = !!(agent.finished || t.finished);
       const bits = [finished ? '已完成' : '运行中'];
-      const tools = Number(agent.toolCount != null ? agent.toolCount : t.toolCount) || 0;
-      if (tools) bits.push(tools + ' 次工具');
       if (!finished) {
         const lastTool = agent.lastToolName || t.lastToolName;
         if (lastTool) bits.push('最后 ' + lastTool);
       }
-      const usage = agent.usage || t.usage;
-      if (usage) bits.push(fmtTok(usageTokenTotalMobile(usage)) + ' tokens');
       note.textContent = bits.join(' · ');
+    }
+    const observed = [agent, t].filter(item => item && (item.model || item.effort))
+      .sort((left, right) => (right.updatedAt || 0) - (left.updatedAt || 0))[0];
+    if (modelEl) modelEl.textContent = subagentModelLabelMobile(observed || {}, { compact: true });
+    if (statsEl) {
+      const stats = [];
+      const start = Number(agent.startedAt || t.startedAt) || 0;
+      const end = Math.max(Number(agent.updatedAt) || 0, Number(t.updatedAt) || 0);
+      if (start && end && end > start) stats.push('用时 ' + fmtDuration(end - start));
+      if (tools) stats.push(tools + ' 次工具');
+      const usage = agent.usage || t.usage;
+      if (usage) stats.push(fmtTok(usageTokenTotalMobile(usage)) + ' tokens');
+      statsEl.textContent = stats.join(' · ');
+      statsEl.hidden = !statsEl.textContent;
     }
     updateAgentLiveStatusMobile(agent, t, data);
   }
@@ -3677,14 +3714,28 @@
     }
     const group = (label, items) => {
       if (!items.length) return;
-      body.appendChild(el('div', 'status-agent-group', label + ' · ' + items.length));
+      const key = (S.convId || '') + '|' + label;
+      const foldable = items.length > 5;
+      const collapsed = foldable && S.agentGroupCollapsed.has(key);
+      const node = document.createElement(foldable ? 'button' : 'div');
+      node.className = 'status-agent-group' + (foldable ? ' foldable' : '') + (collapsed ? ' collapsed' : '');
+      if (foldable) {
+        node.type = 'button';
+        node.setAttribute('aria-expanded', String(!collapsed));
+        node.addEventListener('click', () => {
+          if (collapsed) S.agentGroupCollapsed.delete(key);
+          else S.agentGroupCollapsed.add(key);
+          renderAgentSheetListMobile();
+        });
+      }
+      node.textContent = label + ' · ' + items.length;
+      body.appendChild(node);
+      if (collapsed) return;
       for (const a of items) body.appendChild(agentSheetRowMobile(a));
     };
     group('运行中', running);
     group('已完成', done);
     body.scrollTop = top;
-    const note = $('#agentSheetNote');
-    if (note) note.textContent = `${running.length} 个运行中 · ${done.length} 个已完成`;
   }
 
   function showAgentSheetListMobile() {
@@ -3726,6 +3777,8 @@
   function openAgentSheet() {
     const sheet = $('#agentSheet');
     if (!sheet) return;
+    // 每次打开子智能体页，分组默认展开
+    S.agentGroupCollapsed = new Set();
     S.agentSheetOpen = true;
     sheet.hidden = false;
     showAgentSheetListMobile();
@@ -3750,18 +3803,6 @@
     S.agentView = null;
     const live = $('#agentSheetLive');
     if (live) live.hidden = true;
-  }
-
-  function refreshAgentSheetMobile() {
-    refreshSubagentsMobile(true).catch(() => {});
-    if (S.agentView) {
-      const v = S.agentView;
-      v._timeline = null;
-      v._startAtTop = true;
-      loadSubagentTimelineMobile(v, v._viewId);
-    } else {
-      renderAgentSheetListMobile();
-    }
   }
 
   window.__onDownloadComplete = (source, ok, error) => {
@@ -4517,6 +4558,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     S.subagentEnabled = false;
     S.subagentFetching = false;
     S.subagentRefreshQueued = false;
+    S.agentGroupCollapsed = new Set();
   }
 
   function claimAgentMobile(a, b) {
@@ -10404,8 +10446,6 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     });
     const agentCloseBtn = $('#agentCloseBtn');
     if (agentCloseBtn) agentCloseBtn.onclick = closeAgentSheet;
-    const agentRefreshBtn = $('#agentRefreshBtn');
-    if (agentRefreshBtn) agentRefreshBtn.onclick = refreshAgentSheetMobile;
     const agentBackBtn = $('#agentBackBtn');
     if (agentBackBtn) agentBackBtn.onclick = () => {
       if (S.agentView) showAgentSheetListMobile();

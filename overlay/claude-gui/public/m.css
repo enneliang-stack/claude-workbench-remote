@@ -1085,6 +1085,7 @@ html[data-theme="light"] .img-viewer {
 .sheet-hd b { font-size: 15px; }
 .sheet-hd .icon-btn { margin-left: auto; }
 .sheet-note { padding: 0 16px 8px; color: var(--faint); font-size: 12px; }
+#agentSheetNote:empty { display: none; }
 .sheet-hd-actions { margin-left: auto; display: flex; gap: 4px; }
 .sheet-hd-actions .icon-btn { margin-left: 0; }
 #statusSheet {
@@ -1097,7 +1098,6 @@ html[data-theme="light"] .img-viewer {
 }
 #statusSheet .sheet-hd { flex: none; }
 #statusSheet [data-status-back] { margin: 0 4px 0 -6px; }
-#statusNote:empty { display: none; }
 .status-body {
   flex: 1; min-height: 0; overflow-y: auto;
   padding: 0 8px 12px;
@@ -1167,6 +1167,23 @@ button.status-ov-row:active { background: var(--panel-2); }
   50% { opacity: .5; }
 }
 .status-agent-group { margin: 10px 6px 2px; font-size: 11px; color: var(--faint); }
+.status-agent-group.foldable {
+  display: flex; align-items: center; gap: 4px; width: calc(100% - 12px);
+  padding: 0; border: 0; background: transparent; font: inherit;
+  color: var(--faint); text-align: left; cursor: pointer;
+}
+.status-agent-group.foldable::before {
+  content: ''; flex: 0 0 auto; width: 0; height: 0;
+  border-left: 5px solid currentColor;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+}
+.status-agent-group.foldable:not(.collapsed)::before {
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+  border-bottom: 0;
+}
 .status-agent-row {
   display: flex; align-items: center; gap: 10px; width: 100%;
   padding: 9px 8px; border: 0; border-radius: 10px; background: transparent;
@@ -1185,6 +1202,17 @@ button.status-ov-row:active { background: var(--panel-2); }
 
 /* 子智能体面板：列表层 / 详情层共用 */
 .sheet-hd .agent-back { margin-left: 0; font-size: 26px; color: var(--text); }
+#agentSheetTitle {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.agent-sheet-model {
+  margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; color: var(--faint); font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-sheet-model:empty { display: none; }
+.agent-sheet-model:not(:empty) + .sheet-hd-actions { margin-left: 6px; }
+.agent-sheet-stats { padding-top: 0; margin-top: -5px; font-variant-numeric: tabular-nums; }
 .agent-sheet-body {
   flex: 1; min-height: 0; overflow-y: auto;
   padding: 2px 10px calc(14px + var(--safe-bottom));
