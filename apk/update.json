@@ -1,12 +1,12 @@
 {
-  "versionCode": 235,
-  "versionName": "2.4.194",
+  "versionCode": 236,
+  "versionName": "2.4.195",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.150/ClaudeWorkbench-full.apk",
   "sha256": "86a6e52c2f2b571a1d1fedd3f20e1a553578c828964ea605c38a8eca84d6695a",
   "fullVersionCode": 191,
   "fullVersionName": "2.4.150",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.194/ClaudeWorkbench-slim.apk",
-  "slimSha256": "3594431537d6cc9d5d8290187e37a1d128f813c06ec99a3af575aae1e124f64b",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.195/ClaudeWorkbench-slim.apk",
+  "slimSha256": "4326ee9952dba4036ab281c2a0d89b6253a2900b77c5bf7a6f05e14a42c85b8d",
   "important": false,
-  "notes": "Android 2.4.194 精简更新\n\n- 点击引用可跳回原文，包括从电脑发出的引用。旧引用遇到重复文字时可选定位置，连接同一工作台的设备会记住选择。离线时点击旧引用也可继续选择原文。\n- 工作台状态支持新增、编辑和删除计划任务，可查看完整任务内容、运行时间和临时计划的有效期。\n\n手机本机资源版本 199。连接电脑使用时请将电脑客户端更新到 1.2.124。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。"
+  "notes": "Android 2.4.195 精简更新\n\n- 子智能体列表与详情同步电脑端：列表显示模型档位和 tokens，详情标题右侧显示模型；状态行与统计行分开，工具数不再重复。\n- 子智能体分组保留数量，超过 5 个时可点击分组标题折叠或展开，每次打开默认展开。\n- 去掉子智能体页的刷新按钮，以及工作台状态和子智能体列表里重复的总数统计。\n\n手机本机资源版本 200。连接电脑使用时请将电脑客户端更新到 1.2.125。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。"
 }
