@@ -128,7 +128,6 @@ public class MainActivity extends Activity {
     private static int LOG_TEXT;
     private static int BODY_TEXT;
     private static int PRIMARY_INK;
-    private static boolean pendingOpenSettings;
     private static final String PREF_THEME = "app_theme";
 
     private static boolean isLightTheme(Context c) {
@@ -256,10 +255,6 @@ public class MainActivity extends Activity {
         try {
             createUi();
             maybePrewarmTailscale();
-            if (pendingOpenSettings) {
-                pendingOpenSettings = false;
-                handler.postDelayed(this::showPhoneSettings, 250);
-            }
         } catch (Throwable t) {
             showCrash(t);
         }
@@ -1868,7 +1863,6 @@ public class MainActivity extends Activity {
         boolean light = isLightTheme(this);
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
             .putString(PREF_THEME, light ? "dark" : "light").apply();
-        pendingOpenSettings = true;
         dismissSettingsDialog();
         recreate();
     }

@@ -182,6 +182,9 @@ button { -webkit-tap-highlight-color: transparent; }
   font-size: 16px;
 }
 .search-wrap input:focus { border-color: #3d4652; }
+html[data-theme="light"] #searchInput::-webkit-search-cancel-button {
+  filter: grayscale(1) brightness(.8);
+}
 .downloads-btn {
   flex: 0 0 auto; width: 46px; height: 46px; border-radius: 11px;
   border: 1px solid var(--line); background: var(--panel);
@@ -1353,15 +1356,10 @@ body { line-height: 1.58; }
   padding: 64px 24px 40px; text-align: center;
 }
 .empty-art {
-  width: 54px; height: 54px; border-radius: 16px;
-  display: grid; place-items: center; margin-bottom: 14px;
-  color: var(--accent); font-size: 24px;
-  background: rgba(224, 138, 95, .09); border: 1px solid #34271e;
+  width: 54px; height: 54px; display: grid; place-items: center;
+  margin-bottom: 14px; color: var(--accent);
 }
-/* 筛选空状态直接用星形 logo，不要背景方框 */
-.empty-art.logo {
-  background: none; border: 0;
-}
+.empty-search-icon { width: 46px; height: 46px; display: block; }
 .empty-art.logo svg { width: 54px; height: 54px; display: block; }
 .empty-title { font-size: 16px; font-weight: 650; color: var(--text); }
 .empty-sub { margin-top: 5px; font-size: 12.5px; color: var(--faint); line-height: 1.6; }
@@ -1506,10 +1504,36 @@ body { line-height: 1.58; }
 .todo-mark { flex: 0 0 auto; width: 14px; color: var(--accent); text-align: center; }
 
 /* 引用 chip */
-.quote-chip { border-color: #4a3324; background: rgba(224, 138, 95, .07); color: #f0c9a8; }
-.quote-chip .quote-ic { flex: 0 0 auto; color: var(--accent); font-size: 13px; }
+.ref-chip.quote-chip { gap: 0; padding: 0 2px 0 4px; border-radius: 11px; }
+.quote-chip .quote-chip-open { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 34px; padding: 0 5px; color: var(--text); font-size: 13px; }
+.quote-chip .quote-ic { flex: none; color: var(--accent); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.quote-chip .quote-note-action { width: 32px; height: 34px; }
+.quote-chip .quote-note-action svg { width: 14px; height: 14px; }
 
 /* 消息文字选择：长按由系统接管，工具条负责复制/引用选中段 */
+.mobile-quote-markers {
+  position: fixed; inset: 0; z-index: 7; pointer-events: none;
+  --quote-marker-bg: #ab5f3c; --quote-marker-fg: #fffaf5; --quote-blue: rgba(159,194,232,.35);
+}
+html[data-theme="light"] .mobile-quote-markers {
+  --quote-marker-bg: #e2977e; --quote-marker-fg: #201e1b; --quote-blue: rgba(95,135,175,.28);
+}
+.mobile-quote-markers .quote-source-marker {
+  position: absolute; top: 0; left: 0; box-sizing: border-box;
+  width: 22px; height: 22px; display: grid; place-items: center; padding: 0;
+  border: 0; border-radius: 11px 11px 11px 3px; box-shadow: 0 0 0 1px var(--bg);
+  background: var(--quote-marker-bg); color: var(--quote-marker-fg);
+  font: 650 12px/1 var(--font, sans-serif); font-variant-numeric: lining-nums tabular-nums;
+  pointer-events: auto; touch-action: manipulation; -webkit-user-select: none; user-select: none;
+}
+.mobile-quote-markers .quote-source-marker[hidden] { display: none; }
+.mobile-quote-markers .quote-source-marker:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mobile-quote-markers .quote-highlight-rect { position: fixed; background: var(--quote-blue); pointer-events: none; }
+#messages .mobile-quote-line { line-height: calc(1.3em + 26px); padding-top: 11px; }
+::highlight(quote-source-edit), ::highlight(quote-source-flash) { background: rgba(159,194,232,.35); color: #fff; }
+html[data-theme="light"] ::highlight(quote-source-edit), html[data-theme="light"] ::highlight(quote-source-flash) {
+  background: rgba(95,135,175,.28); color: #1d2733;
+}
 .msg .txt, .msg .utext, .msg .md-p, .msg .md-list, .msg .md-list li,
 .msg .txt pre, .msg .txt code, .msg .txt blockquote,
 .msg .utext pre, .msg .utext code, .msg .utext blockquote {
@@ -2000,4 +2024,63 @@ html[data-theme="light"] .quote-node {
 html[data-theme="light"] .quote-preview { color: #a1502f; }
 html[data-theme="light"] .quote-source { color: #8b8378; }
 html[data-theme="light"] .quote-full { color: var(--text); }
+
+.sent-quote { margin: 6px 0; min-width: 0; }
+.sent-quote .quote-node { display: block; width: 100%; margin: 0; border: 0; border-inline-start: 2px solid var(--accent); text-align: start; }
+button.quote-node { cursor: pointer; }
+.sent-quote .quote-preview, .quote-sent-comment { display: block; overflow-wrap: anywhere; }
+.has-quote-detail .quote-preview, .has-quote-detail .quote-sent-comment { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.quote-sent-comment { margin-top: 2px; font-size: 13px; color: var(--text); }
+.sent-quote .quote-source { display: block; }
+.quote-disclosure { margin: 1px 0 0 7px; font-size: 11px; color: var(--muted); }
+.quote-disclosure summary { width: fit-content; padding: 3px 0; cursor: pointer; }
+.quote-disclosure .quote-full { margin: 2px 0; overflow-wrap: anywhere; }
+
+.sheet.mobile-quote-layer, html[data-theme="light"] .sheet.mobile-quote-layer {
+  top: var(--viewer-top, 0px); bottom: auto; height: var(--app-h, 100%); padding: max(8px, var(--safe-top)) max(8px, var(--safe-right)) max(8px, var(--safe-bottom)) max(8px, var(--safe-left)); background: transparent;
+}
+.mobile-quote-card {
+  position: absolute; width: min(340px, calc(100% - max(8px, var(--safe-left)) - max(8px, var(--safe-right))));
+  overflow: auto; overscroll-behavior: contain; padding: 10px 13px 6px;
+  border: 1px solid var(--line); border-radius: 13px; background: var(--panel);
+  color: var(--text); box-shadow: 0 6px 26px rgba(0,0,0,.24);
+}
+.mobile-quote-layer[data-mode="edit"] .mobile-quote-card {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto auto; align-items: start; gap: 4px;
+  padding: 5px 5px 5px 10px;
+}
+.mobile-quote-title { display: block; font-size: 13px; font-weight: 650; }
+.mobile-quote-layer[data-mode="edit"] .mobile-quote-title { line-height: 36px; white-space: nowrap; }
+.mobile-quote-card .mobile-quote-area {
+  display: block; width: 100%; min-width: 0; min-height: 24px; max-height: min(154px, calc(var(--app-h,100vh) * .31));
+  padding: 0; border: 0; border-radius: 0; outline: none; background: transparent;
+  color: var(--text); font: inherit; font-size: 16px; line-height: 24px; resize: none; overflow-y: auto;
+}
+.mobile-quote-layer[data-mode="edit"] .mobile-quote-area { margin-block: 6px; }
+.mobile-quote-excerpt {
+  grid-column: 1 / -1; margin: 0 4px 3px 0; padding-left: 8px;
+  border-left: 2px solid var(--muted); color: var(--muted); font-size: 13px;
+  max-height: min(72px, calc(var(--app-h,100vh) * .18)); overflow: auto; overscroll-behavior: contain;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.mobile-quote-area::placeholder { color: var(--faint); }
+.quote-note-action {
+  flex: none; display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0;
+  border: 0; border-radius: 9px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.quote-note-action svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.quote-note-action:not(:disabled):active { background: var(--accent-soft); }
+.quote-note-action:disabled { opacity: .42; }
+.quote-note-action[data-quote-action="save"] { align-self: end; background: #9c542e; color: #fffaf5; }
+html[data-theme="light"] .quote-note-action[data-quote-action="save"] { background: var(--accent); color: var(--text); }
+.mobile-quote-label { color: var(--muted); font-size: 12px; }
+.mobile-quote-title + .mobile-quote-label { margin-top: 6px; }
+.mobile-quote-text { max-height: min(155px, calc(var(--app-h,100vh) * .29)); overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+.mobile-quote-comment-label, .mobile-quote-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mobile-quote-comment-label { margin-top: 3px; }
+.mobile-quote-footer { margin-top: 3px; padding-top: 3px; border-top: 1px solid var(--line); }
+.mobile-quote-footer .quote-source { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+.mobile-quote-footer .quote-note-action { display: inline-flex; gap: 3px; width: auto; height: 34px; color: var(--accent); font-size: 13px; font-weight: 600; }
+.mobile-quote-footer .quote-note-action svg { width: 15px; height: 15px; }
+.mobile-quote-card button:focus-visible, .quote-chip button:focus-visible, button.quote-node:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 

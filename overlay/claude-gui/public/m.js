@@ -245,6 +245,7 @@
       }
       if (changed) saveListActivity();
       S.boot = data;
+      if (S.conv) updateQuickEffort();
       applyFolderOrder(data.desktopFolderOrder);
       showStateSaveWarning(data.stateSaveStatus);
       renderList();
@@ -371,6 +372,7 @@
     else if (top.id === 'folderSheet') closeFolderPicker();
     else if (top.id === 'agentSheet') closeAgentSheet();
     else if (top.id === 'statusSheet') closeStatusSheet();
+    else if (top.id === 'mobileQuoteNote') closeMobileQuoteNote();
     else top.hidden = true;
     return true;
   }
@@ -395,7 +397,7 @@
   function emptyState(query, filter) {
     const q = String(query || '').trim();
     if (q) {
-      return `<div class="empty-state"><div class="empty-art">⌕</div>` +
+      return `<div class="empty-state"><div class="empty-art" aria-hidden="true"><svg class="empty-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10" cy="10" r="6.75"/><path d="m15 15 5.5 5.5"/></svg></div>` +
         `<div class="empty-title">没有匹配的对话</div>` +
         `<div class="empty-sub">换个关键词，或清空搜索</div></div>`;
     }
@@ -1059,7 +1061,7 @@
       imageIndexes: images.map(im => snapshot.indexes.get(im)).filter(Number.isInteger)
     });
     if (!withImages && snapshot && images.length && writeEdit()) return;
-    if (images.length && (withImages || snapshot)) {
+    if (images.length) {
       const imgChars = images.reduce((n, im) => n + im.data.length, 0);
       if (imgChars < 4 * 1024 * 1024) {
         const revision = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
@@ -1097,7 +1099,73 @@
     };
   }
 
+  function numberMobileQuotes(quotes) {
+    return quotes.map((q, i) => q.number === i + 1 ? q : { ...q, number: i + 1 });
+  }
+
+  // 原生桥按键读取；维护仅含会话 ID 的索引，查看原文时不必扫描每份草稿的图片。
+  const quoteOwnerIndexKey = 'quote-owners.v1';
+  const mobileQuoteOwners = new Map(Object.entries(draftRawRead(quoteOwnerIndexKey) || {}));
+
+  function indexMobileQuotes(owner, quotes) {
+    const sources = [...new Set(quotes.map(q => q.sourceId).filter(Boolean))];
+    const old = mobileQuoteOwners.get(owner) || [];
+    if (sources.length !== old.length || sources.some(id => !old.includes(id))) {
+      if (sources.length) mobileQuoteOwners.set(owner, sources);
+      else mobileQuoteOwners.delete(owner);
+      draftRawWrite(quoteOwnerIndexKey, Object.fromEntries(mobileQuoteOwners));
+    }
+    if (sources.includes(S.convId) || old.includes(S.convId)) scheduleMobileQuoteMarkers();
+  }
+
+  function mobileEntryForPending(q) { return { owner: S.convId, q }; }
+
+  function currentMobileQuoteEntry(entry) {
+    const quotes = entry.owner === S.convId ? S.pendingQuotes : readMobileDraft(entry.owner)?.quotes;
+    const q = quotes?.find(item => item.id === entry.q.id);
+    return q ? { ...entry, q } : null;
+  }
+
+  function mobileQuotesForSource(sourceId) {
+    if (!sourceId) return [];
+    const entries = [];
+    for (const [owner, sources] of mobileQuoteOwners) {
+      if (!sources.includes(sourceId)) continue;
+      const quotes = owner === S.convId ? S.pendingQuotes : readMobileDraft(owner)?.quotes;
+      if (!quotes?.length) continue;
+      const ownerTitle = owner === S.convId ? S.conv?.title : allConversations().find(c => c.id === owner)?.title;
+      for (const q of quotes) if (q.sourceId === sourceId) entries.push({ owner, q, ownerTitle: ownerTitle || '对话' });
+    }
+    return entries;
+  }
+
+  function changeMobileQuote(entry, comment, options) {
+    const active = S.convId === entry.owner;
+    const original = active ? composerDraft() : readMobileDraft(entry.owner);
+    const current = original?.quotes.find(q => q.id === entry.q.id);
+    if (!current) { toast('这条引用已发送或移除'); return false; }
+    if (comment !== null && (current.comment || '') === comment) return true;
+    const draft = { ...original };
+    draft.quotes = numberMobileQuotes(comment === null ? draft.quotes.filter(q => q.id !== current.id)
+      : draft.quotes.map(q => q.id === current.id ? { ...q, comment } : q));
+    if (active) S.pendingQuotes = draft.quotes;
+    storeDraft(entry.owner, draft);
+    if (active && options?.inline) schedulePersistDraft(entry.owner);
+    else persistDraftNow(entry.owner);
+    if (active && !options?.inline) { renderPendingQuotes(); updateSendState(); }
+    return true;
+  }
+
+  function setMobileQuoteComment(entry, comment, options) {
+    return changeMobileQuote(entry, options?.inline ? String(comment) : String(comment).trim(), options);
+  }
+  function removeMobileQuote(entry) { return changeMobileQuote(entry, null); }
+
   function storeDraft(id, draft) {
+    const previous = S.drafts.get(id)?.quotes || [];
+    if (previous.length !== draft.quotes.length || previous.some((q, i) => q !== draft.quotes[i])) {
+      indexMobileQuotes(id, draft.quotes);
+    }
     if (!draft.text.trim() && !draft.images.length && !draft.refs.length && !draft.files.length && !draft.quotes.length) {
       S.drafts.delete(id);
     } else S.drafts.set(id, draft);
@@ -1110,7 +1178,7 @@
     else persistDraftNow(id);
   }
 
-  function restoreDraft(id) {
+  function readMobileDraft(id) {
     let d = S.drafts.get(id);
     if (!d) {
       let p = draftRawRead(id);
@@ -1135,16 +1203,22 @@
           images,
           refs: p.refs || [],
           files: p.files || [],
-          quotes: p.quotes || []
+          quotes: numberMobileQuotes(Array.isArray(p.quotes) ? p.quotes.filter(q => q?.id != null) : [])
         };
         S.drafts.set(id, d);
       }
     }
+    return d;
+  }
+
+  function restoreDraft(id) {
+    const d = readMobileDraft(id);
     $('#input').value = d ? d.text : '';
     S.pendingImages = d ? d.images.slice() : [];
     S.pendingRefs = d ? d.refs.slice() : [];
     S.pendingFiles = d && d.files ? d.files.slice() : [];
     S.pendingQuotes = d && d.quotes ? d.quotes.slice() : [];
+    indexMobileQuotes(id, S.pendingQuotes);
     S.refSel = new Map(S.pendingRefs.map(r => [r.id, r]));
     renderPendingImages();
     renderPendingRefs();
@@ -1167,6 +1241,7 @@
     }
     const seq = ++S.loadSeq;
     currentFolderEvent = null;
+    currentEffortEvent = null;
     clearTimeout(olderPumpTimer);
     olderPumpTimer = 0;
     olderChainPending = false;
@@ -1201,9 +1276,11 @@
     updateComposer();
     try {
       const folderAtRequest = currentFolderEvent;
+      const effortAtRequest = currentEffortEvent;
       const data = await api('/api/conversation?id=' + encodeURIComponent(id) + '&limit=30&light=1' + MOBILE_COMPACT, { timeout: 30000 });
       if (seq !== S.loadSeq || S.convId !== id || S.conv) return;
       if (folderAtRequest !== currentFolderEvent && currentFolderEvent) data.cwd = currentFolderEvent.cwd;
+      if (effortAtRequest !== currentEffortEvent && currentEffortEvent) data.effort = currentEffortEvent.effort;
       renderConversation(data);
     } catch (e) {
       // 首屏和回前台快照可能交错，先等仍在读取这页的快照再判断打开是否失败。
@@ -1377,13 +1454,15 @@
     const sel = $('#setEffort');
     const btn = $('#setEffortBtn');
     if (!sel || !btn) return;
-    const levels = effortLevels();
+    const cur = currentEffortValue();
+    const levels = [...effortLevels()];
+    if (!S.boot?.settings?.envEffort) levels.unshift('');
+    if (!levels.includes(cur)) levels.unshift(cur);
     const values = [...sel.options].map(o => o.value);
     if (!sel.dataset.filled || values.join(',') !== levels.join(',')) {
       fillSelect(sel, levels.map(e => ({ value: e, label: EFFORT_LABELS[e] || e })));
       sel.dataset.filled = '1';
     }
-    const cur = currentEffortValue();
     sel.value = cur;
     btn.textContent = EFFORT_LABELS[cur] || cur;
     btn.title = '推理档位：' + (EFFORT_LABELS[cur] || cur) + '（选择后立即生效）';
@@ -1406,19 +1485,27 @@
   }
 
   let quickEffortSeq = 0;
+  let currentEffortEvent = null;
   async function changeQuickEffort(effort) {
-    if (!S.convId || !effort) return;
+    if (!S.convId || (effort && !effortLevels().includes(effort))) return;
     const id = S.convId;
     const view = S.loadSeq;
     const seq = ++quickEffortSeq;
+    const effortAtRequest = currentEffortEvent;
     const current = () => seq === quickEffortSeq && view === S.loadSeq && S.convId === id && S.conv;
     try {
       const data = await patchConversationSettings(id, { effort });
       if (!current()) return;
       const conv = (data && data.conversation) || {};
-      S.conv.effort = conv.effort != null ? conv.effort : effort;
+      const saved = conv.effort ?? effort;
+      if (effortAtRequest !== currentEffortEvent && currentEffortEvent?.effort !== saved) {
+        void refreshConversation();
+        return;
+      }
+      currentEffortEvent = { effort: saved };
+      S.conv.effort = saved;
       updateHeader();
-      toast('推理档位：' + (EFFORT_LABELS[effort] || effort));
+      toast('推理档位：' + (EFFORT_LABELS[saved] || saved));
     } catch (e) {
       if (!current()) return;
       toast(e.message, 'err');
@@ -1782,6 +1869,8 @@
             if (b && b.ts == null) b.ts = m.ts;
           }
         }
+        blocks.forEach((b, index) => mobileQuoteBlockIds.set(b, { row: m.id || '', block: index }));
+        (cur.quoteRows ||= []).push(m.id);
         const texts = blocks.filter(b => b.type === 'text');
         cur.blocks.push(...blocks);
         cur.segments.push({ texts, meta: m.meta || null });
@@ -1790,7 +1879,7 @@
       } else if (m.steer) {
         // 插话留在同一轮里：收起时露在过程条上方，展开时按原位置插回过程。
         if (cur) {
-          cur.steers.push({ text: m.text || '', images: m.images, at: cur.blocks.length });
+          cur.steers.push({ id: m.id, text: m.text || '', images: m.images, at: cur.blocks.length });
           if (m.ts) cur.ts = m.ts;
         } else {
           out.push(m);
@@ -2098,38 +2187,58 @@
 
   function parseQuoteBlocks(text) {
     const src = String(text || '');
-    const re = /<gui-quote>\s*\r?\n([^\n]*)\r?\n([\s\S]*?)<\/gui-quote>/g;
+    const re = /\s*<gui-quote>[ \t]*\r?\n([^\n]*)\r?\n([\s\S]*?)<\/gui-quote>/y;
     const quotes = [];
-    let out = '';
     let last = 0;
     let m;
     while ((m = re.exec(src))) {
-      out += src.slice(last, m.index);
-      let meta = {};
-      try { meta = JSON.parse(m[1]) || {}; } catch { meta = {}; }
-      const t = m[2].replace(/\r\n?/g, '\n').trim();
-      if (t) quotes.push({ text: t, source: String(meta.source || ''), role: String(meta.role || '') });
+      let meta;
+      try { meta = JSON.parse(m[1]); } catch { break; }
+      if (typeof meta?.source !== 'string') break;
+      let t = m[2].replace(/\r\n?/g, '\n').replace(/\n$/, '');
+      if (meta.escapedQuoteTags) t = t.replace(/&lt;(\/?gui-quote)/gi, '<$1').replace(/&amp;/g, '&');
+      if (t) quotes.push({ text: t, source: meta.source, sourceId: String(meta.conv || ''), role: String(meta.role || ''),
+        linkId: typeof meta.linkId === 'string' && /^[a-f0-9]{32}$/.test(meta.linkId) ? meta.linkId : '',
+        comment: typeof meta.comment === 'string' ? meta.comment : '',
+        number: Number.isSafeInteger(meta.number) && meta.number > 0 ? meta.number : null });
       last = re.lastIndex;
     }
-    out += src.slice(last);
-    return { text: out.trim(), quotes };
+    return { text: src.slice(last).trim(), quotes };
   }
 
   function quoteNode(q) {
-    const box = document.createElement('details');
-    box.className = 'quote-node';
-    const sum = document.createElement('summary');
-    sum.className = 'quote-head';
-    const pre = el('div', 'quote-preview', '“' + quotePreview(q.text) + '”');
-    const src = el('div', 'quote-source', quoteSourceText(q));
-    sum.append(pre, src);
-    const full = el('div', 'quote-full', q.text);
-    box.append(sum, full);
+    const box = el('div', 'sent-quote');
+    const prefix = q.number ? '#' + q.number + ' · ' : '';
+    const preview = el('span', 'quote-preview', prefix + q.text);
+    const src = el('span', 'quote-source', quoteSourceText(q));
+    if (q.sourceId) {
+      const jump = el('button', 'quote-node');
+      jump.type = 'button';
+      jump.dataset.quoteAction = 'jump';
+      jump.setAttribute('aria-label', (q.number ? '引用 #' + q.number : '引用') + '，跳到原文：' + quotePreview(q.text));
+      jump.appendChild(preview);
+      if (q.comment) jump.appendChild(el('span', 'quote-sent-comment', q.comment));
+      jump.appendChild(src);
+      jump.onclick = () => { void jumpToSentMobileQuote(q); };
+      box.appendChild(jump);
+    }
+    // 老消息可能没有可跳转的来源；长引用也可直接在当前会话中展开查看。
+    if (!q.sourceId || q.text.length > 70 || q.comment?.length > 60 || /\n/.test(q.text + (q.comment || ''))) {
+      box.classList.add('has-quote-detail');
+      const detail = el('details', q.sourceId ? 'quote-disclosure' : 'quote-node');
+      const summary = el('summary', 'quote-head');
+      if (q.sourceId) summary.textContent = '查看完整引用';
+      else summary.append(el('span', 'quote-preview', prefix + quotePreview(q.text)), src);
+      detail.append(summary, el('div', 'quote-full', q.text));
+      if (q.comment) detail.appendChild(el('div', 'quote-full', '我的注释 · ' + q.comment));
+      box.appendChild(detail);
+    }
     return box;
   }
 
   function userTextInfo(text) {
-    let t = String(text || '');
+    const parsed = parseQuoteBlocks(text);
+    let t = parsed.text;
     let ref = false;
     let sources = [];
     let files = [];
@@ -2158,8 +2267,7 @@
         t = t.slice(0, idx).trim();
       }
     }
-    const parsed = parseQuoteBlocks(t);
-    return { text: parsed.text, quotes: parsed.quotes, ref, sources, files, fileRef };
+    return { text: t, quotes: parsed.quotes, ref, sources, files, fileRef };
   }
 
   function pathBaseName(p) {
@@ -2239,6 +2347,7 @@
       return compactDividerNode();
     }
     const d = el('div', 'msg user');
+    if (m.id) d.dataset.quoteRow = m.id;
     if (m.steer) d.appendChild(el('span', 'steer-tag', '插话'));
 
     const info = userTextInfo(m.text || '');
@@ -2289,6 +2398,7 @@
     for (const q of info.quotes || []) d.appendChild(quoteNode(q));
     if (info.text) {
       const textEl = el('div', 'utext');
+      tagMobileQuoteScope(textEl, null, m.id);
       // 用户自己写的 Markdown 图片语法只当文字，不加载本地/远程图片
       textEl.innerHTML = formatText(info.text, { images: false });
       enhanceCodeBlocks(textEl);
@@ -2310,13 +2420,15 @@
 
   function steerInlineNode(s) {
     const wrap = el('div', 'steer-inline');
-    wrap.appendChild(userNode({ role: 'user', steer: true, text: s.text || '', images: s.images }));
+    wrap.appendChild(userNode({ role: 'user', id: s.id, steer: true, text: s.text || '', images: s.images }));
     return wrap;
   }
 
   function messageNode(m) {
     if (m.role === 'user') return userNode(m);
     const wrap = el('div', 'msg assistant');
+    if (m.id) wrap.dataset.quoteRow = m.id;
+    wrap.quoteRows = m.quoteRows || [m.id];
     const blocks = (m.blocks || []).filter(Boolean);
     const cut = Number.isInteger(m.cut) ? m.cut : groupCut(m);
     const processBlocks = cut >= 0 ? blocks.slice(0, cut + 1) : [];
@@ -2396,6 +2508,7 @@
   function blockNode(b) {
     if (!b || b.type !== 'text') return null;
     const d = el('div', 'txt');
+    tagMobileQuoteScope(d, b);
     d.innerHTML = formatText(b.text);
     enhanceConclusionImages(d);
     layoutMarkdownImages(d);
@@ -4796,6 +4909,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         if (b.type === 'text') {
           flushPending();
           const t = el('div', 'txt temp');
+          tagMobileQuoteScope(t, b);
           t.innerHTML = formatText(b.text);
           enhanceCodeBlocks(t);
           body.appendChild(t);
@@ -5836,6 +5950,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function thinkingRow(b) {
     const d = el('div', 'tool tool-thinking');
+    tagMobileQuoteScope(d, b);
     const ico = el('span', 'tool-ico');
     ico.innerHTML = toolIcon('think');
     const name = el('span', 'tool-name', '思考');
@@ -5848,6 +5963,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   function toolNode(b) {
     const kind = toolKindOf(b.name);
     const d = el('div', 'tool tool-' + kind);
+    tagMobileQuoteScope(d, b);
     const ico = el('span', 'tool-ico');
     ico.innerHTML = toolIcon(kind);
     const label = kind === 'other' ? (b.name || '工具') : (TOOL_VERBS[kind] || b.name || '工具');
@@ -6218,6 +6334,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const d = el('div', 'msg assistant');
       const t = el('div', 'txt');
       t.textContent = '';
+      tagMobileQuoteScope(t, b);
       renderMarkdown(t, b.text || '', { streaming: true });
       d.appendChild(t);
       return { node: d, ref: { textEl: t, text: b.text || '', block: b } };
@@ -6369,6 +6486,13 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         applyFolderChange(ev.id, ev.cwd);
         scheduleBootRefresh();
       } else if (t === 'conv_meta') {
+        if (ev.id === S.convId && typeof ev.effort === 'string') {
+          currentEffortEvent = { effort: ev.effort };
+          if (S.conv) {
+            S.conv.effort = ev.effort;
+            updateQuickEffort();
+          }
+        }
         if (typeof ev.pinned === 'boolean') {
           const request = pinRequests.get(ev.id);
           if (request) request.sawEvent = true;
@@ -6666,7 +6790,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (snapshotRequest?.view === view && (!resuming || snapshotRequest.resuming))
       return snapshotRequest.promise;
     const id = S.convId;
-    const request = { view, resuming, folderAtRequest: currentFolderEvent };
+    const request = { view, resuming, folderAtRequest: currentFolderEvent, effortAtRequest: currentEffortEvent };
     snapshotRequest = request;
     const wasRunning = S.running;
     const loaded = S.conv?.messages?.length ?? 30;
@@ -6675,6 +6799,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       '&limit=' + limit + '&light=1' + MOBILE_COMPACT, { timeout: resuming ? 15000 : 30000 }).then(data => {
       if (snapshotRequest !== request || S.loadSeq !== view || id !== S.convId || S.loadingOlder) return;
       if (request.folderAtRequest !== currentFolderEvent && currentFolderEvent) data.cwd = currentFolderEvent.cwd;
+      if (request.effortAtRequest !== currentEffortEvent && currentEffortEvent) data.effort = currentEffortEvent.effort;
       if (resuming && !data.running) {
         closeStopConfirm();
         if (wasRunning) notifyPageTask(false);
@@ -6875,7 +7000,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   /** 上滑接近顶部时，按 before 游标补更早的一页；提前一屏开始取，快速滑动时不至于停在顶部等。 */
-  async function loadOlderMessages(manual = false) {
+  async function loadOlderMessages(manual = false, limit = OLDER_PAGE_LIMIT) {
     if (!S.convId || !S.conv || !S.conv.hasMore || S.loadingOlder
         || (!manual && Date.now() < olderRetryAt)) return;
     if (manual) olderBoundaryHit = false;
@@ -6891,7 +7016,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (grown > 0) box.scrollTop += grown;
     try {
       const data = await api('/api/conversation?id=' + encodeURIComponent(convId) +
-        '&limit=' + OLDER_PAGE_LIMIT + '&before=' + encodeURIComponent(startAt) +
+        '&limit=' + limit + '&before=' + encodeURIComponent(startAt) +
         '&light=1' + MOBILE_COMPACT, { timeout: 30000 });
       // 重新进入同一对话也会更换页面代次，旧历史页不能拼到新页面上。
       if (view !== S.loadSeq || !S.conv
@@ -7290,16 +7415,44 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     });
   }
 
+  // APP 草稿桥在切换 LAN / Tailscale 后仍能找到同一位置。按链接首位分组，
+  // 写入时只读写这一组，删除对话时可一并清理。网页端沿用同源存储。
+  const mobilePositionFallback = new Map();
+  function mobilePositionKey(owner, linkId) { return 'quote-links.' + owner + '.' + linkId[0]; }
+
+  function rememberMobileQuotePositions(owner, quotes) {
+    for (const q of quotes) {
+      if (!q.anchor || !q.linkId) continue;
+      const key = mobilePositionKey(owner, q.linkId);
+      const links = mobilePositionFallback.get(key) || draftRawRead(key) || {};
+      links[q.linkId] = { sourceId: q.sourceId, anchor: q.anchor };
+      if (draftRawWrite(key, links)) mobilePositionFallback.delete(key);
+      else mobilePositionFallback.set(key, links);
+    }
+  }
+
+  function jumpToSentMobileQuote(q) {
+    let anchor;
+    if (q.linkId && S.convId) {
+      const key = mobilePositionKey(S.convId, q.linkId);
+      const links = mobilePositionFallback.get(key) || draftRawRead(key);
+      const record = links?.[q.linkId];
+      if (record?.sourceId === q.sourceId) anchor = record.anchor;
+    }
+    return jumpToMobileQuote({ ...q, anchor });
+  }
+
   function quoteBlockText(q) {
+    let excerpt = String(q.text || '').replace(/\r\n?/g, '\n');
+    const escaped = /<\/?gui-quote/i.test(excerpt);
+    if (escaped) excerpt = excerpt.replace(/&/g, '&amp;').replace(/<(\/?gui-quote)/gi, '&lt;$1');
+    const comment = (q.comment || '').trim();
     const meta = JSON.stringify({
-      source: String((q && q.source) || ''),
-      conv: String((q && q.sourceId) || ''),
-      role: String((q && q.role) || '')
-    });
-    const excerpt = String((q && q.text) || '')
-      .replace(/\r\n?/g, '\n')
-      .replace(/<\/?gui-quote/gi, m => '&lt;' + m.slice(1))
-      .trim();
+      source: q.source || '', conv: q.sourceId || '', role: q.role || '', number: q.number,
+      ...(q.anchor && q.linkId ? { linkId: q.linkId } : {}),
+      ...(comment ? { commentBy: 'user', comment } : {}),
+      ...(escaped ? { escapedQuoteTags: true } : {})
+    }).replace(/</g, '\\u003c');
     return '<gui-quote>\n' + meta + '\n' + excerpt + '\n</gui-quote>';
   }
 
@@ -7309,34 +7462,252 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return blocks ? (blocks + (t ? '\n\n' + t : '')) : t;
   }
 
+  let mobileQuoteNote = null;
+  const quoteActionPaths = {
+    cross: 'M7 7l10 10M17 7L7 17',
+    trash: 'M4.5 7h15M9 7V4.5h6V7M6.5 7l.8 12a1.5 1.5 0 001.5 1.4h6.4a1.5 1.5 0 001.5-1.4l.8-12M10 10.5v6M14 10.5v6',
+    check: 'm5 12 4.5 4.5L19 7',
+    jump: 'M7 17 17 7M8 7h9v9'
+  };
+
+  function mobileQuoteAction(action, label, icon) {
+    const button = el('button', 'quote-note-action');
+    button.type = 'button';
+    button.dataset.quoteAction = action;
+    button.setAttribute('aria-label', label);
+    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + quoteActionPaths[icon] + '"/></svg>';
+    return button;
+  }
+
+  function activeMobileQuoteEditor(entry) {
+    const note = mobileQuoteNote;
+    return note?.mode === 'edit' && note.entry.owner === entry.owner && note.entry.q.id === entry.q.id;
+  }
+
+  function setupMobileQuoteNote() {
+    const layer = el('div', 'sheet mobile-quote-layer');
+    layer.id = 'mobileQuoteNote';
+    layer.hidden = true;
+    layer.setAttribute('role', 'dialog');
+    layer.setAttribute('aria-modal', 'true');
+    layer.setAttribute('aria-labelledby', 'mobileQuoteTitle');
+    layer.onclick = e => { if (e.target === layer) closeMobileQuoteNote(); };
+    document.body.appendChild(layer);
+  }
+
+  function closeMobileQuoteNote() {
+    const note = mobileQuoteNote;
+    if (!note) return;
+    if (note.mode === 'preview' && note.composing && currentMobileQuoteEntry(note.entry)) {
+      setMobileQuoteComment(note.entry, note.area.value, { inline: true });
+    }
+    mobileQuoteNote = null;
+    note.events.abort();
+    note.layer.hidden = true;
+    note.layer.replaceChildren();
+    if (note.mode === 'edit') scheduleMobileQuoteMarkers();
+  }
+
+  function fitMobileQuoteArea(area) {
+    const top = area.scrollTop;
+    area.style.height = '0px';
+    area.style.height = Math.max(24, area.scrollHeight) + 'px';
+    if (area.scrollHeight > area.clientHeight) area.scrollTop = top;
+  }
+
+  function positionMobileQuoteEditor(note, top, bottom) {
+    const box = $('#messages'), view = box.getBoundingClientRect();
+    const mark = mobileQuoteMarks.get(note.entry.owner + '/' + note.entry.q.id);
+    const range = mark?.range;
+    const text = range?.getBoundingClientRect();
+    const gap = (note.trigger.offsetHeight || 22) + 6;
+    // Keep both the source and the editor in view by moving only the conversation scroller.
+    // Each interval gives the reachable positions for the top of the highlighted text.
+    function place(rect) {
+      if (!rect?.height || !rect.width) return null;
+      const h = note.card.offsetHeight;
+      const low = Math.max(top + 4, view.top + 4, rect.top + box.scrollTop - (box.scrollHeight - box.clientHeight));
+      const high = Math.min(bottom - 4 - rect.height, view.bottom - 4 - rect.height, rect.top + box.scrollTop);
+      let best = null;
+      for (const above of [true, false]) {
+        const min = above ? Math.max(low, top + h + gap) : low;
+        const max = above ? high : Math.min(high, bottom - h - gap - rect.height);
+        if (min > max) continue;
+        const target = Math.max(min, Math.min(max, rect.top));
+        if (!best || Math.abs(target - rect.top) < Math.abs(best.target - rect.top)) best = { above, target };
+      }
+      if (!best) return null;
+      const delta = rect.top - best.target;
+      if (Math.abs(delta) >= 1) box.scrollTop += delta;
+      return best.above ? best.target - gap - h : best.target + rect.height + gap;
+    }
+    note.excerpt.hidden = true;
+    const y = place(text);
+    if (y !== null) return y;
+    // Oversized quotes can exceed the entire space above the IME. Keep their full
+    // wording scrollable inside the editor and show the original first line when it fits.
+    note.excerpt.hidden = false;
+    const first = range && mobileRangeRects(range)[0];
+    return place(first) ?? bottom - note.card.offsetHeight;
+  }
+
+  function positionMobileQuoteNote() {
+    const note = mobileQuoteNote;
+    if (!note) return;
+    const { layer, card, trigger } = note;
+    const bounds = layer.getBoundingClientRect(), pad = getComputedStyle(layer);
+    const left = bounds.left + parseFloat(pad.paddingLeft), right = bounds.right - parseFloat(pad.paddingRight);
+    const top = bounds.top + parseFloat(pad.paddingTop), bottom = bounds.bottom - parseFloat(pad.paddingBottom);
+    card.style.maxHeight = Math.max(36, bottom - top) + 'px';
+    const rect = trigger?.isConnected && trigger.getClientRects().length ? trigger.getBoundingClientRect() : null;
+    const editY = note.mode === 'edit' ? positionMobileQuoteEditor(note, top, bottom) : null;
+    const h = card.offsetHeight, w = card.offsetWidth;
+    const x = rect ? (rect.left + rect.right - w) / 2 : (left + right - w) / 2;
+    const above = rect ? rect.top - h - 6 : bottom - h;
+    const y = editY ?? (above >= top || !rect || rect.bottom + 6 + h > bottom ? above : rect.bottom + 6);
+    card.style.left = Math.max(left, Math.min(right - w, x)) - bounds.left + 'px';
+    card.style.top = Math.max(top, Math.min(bottom - h, y)) - bounds.top + 'px';
+  }
+
+  function syncMobileQuoteNote() {
+    const note = mobileQuoteNote;
+    if (!note) return;
+    const latest = currentMobileQuoteEntry(note.entry);
+    if (!latest || S.convId !== note.view) { closeMobileQuoteNote(); return; }
+    const { q } = latest;
+    note.title.textContent = '引用 #' + q.number;
+    if (!note.composing && (note.mode === 'preview' || note.area.value === note.saved)) {
+      const value = q.comment || '';
+      if (note.area.value !== value) note.area.value = value;
+    }
+    note.saved = q.comment || '';
+    if (note.clear) note.clear.disabled = !note.area.value;
+    if (note.mode === 'preview' && !note.trigger.isConnected) {
+      const chip = $('#pendingQuotes').querySelector('[data-quote-id="' + CSS.escape(String(q.id)) + '"]');
+      note.trigger = chip?.querySelector('[data-quote-action="preview"]') || note.trigger;
+    }
+    fitMobileQuoteArea(note.area);
+    positionMobileQuoteNote();
+  }
+
+  function openMobileQuoteEditor(trigger, entry) {
+    openMobileQuoteNote(trigger, entry, 'edit');
+  }
+
+  function openMobileQuoteNote(trigger, entry, mode) {
+    entry = currentMobileQuoteEntry(entry);
+    if (!entry) return;
+    hideToast();
+    closeMobileQuoteNote();
+    const layer = $('#mobileQuoteNote');
+    const card = el('div', 'mobile-quote-card');
+    const title = el('strong', 'mobile-quote-title');
+    title.id = 'mobileQuoteTitle';
+    const area = el('textarea', 'mobile-quote-area');
+    area.rows = 1;
+    area.placeholder = '输入注释或提问';
+    area.setAttribute('aria-label', mode === 'edit' ? '针对这段引用的问题或注释' : '我的注释');
+    area.value = entry.q.comment || '';
+    const events = new AbortController();
+    const note = { layer, card, title, area, trigger, entry, mode, events, saved: area.value, view: S.convId };
+    mobileQuoteNote = note;
+    if (mode === 'edit') {
+      const save = mobileQuoteAction('save', '保存注释', 'check');
+      const remove = mobileQuoteAction('remove', '移除这条引用', 'trash');
+      save.onclick = () => { if (setMobileQuoteComment(entry, area.value.trim())) closeMobileQuoteNote(); };
+      remove.onclick = () => { if (removeMobileQuote(entry)) closeMobileQuoteNote(); };
+      note.excerpt = el('blockquote', 'mobile-quote-excerpt', entry.q.text);
+      note.excerpt.setAttribute('aria-label', '所选原文');
+      note.excerpt.hidden = true;
+      card.append(title, area, save, remove, note.excerpt);
+      if (entry.ownerTitle && entry.owner !== S.convId) title.setAttribute('aria-label', '引用到「' + entry.ownerTitle + '」');
+      scheduleMobileQuoteMarkers();
+    } else {
+      const text = el('div', 'mobile-quote-text', entry.q.text);
+      const clear = mobileQuoteAction('clear', '清空注释，保留引用', 'trash');
+      note.clear = clear;
+      const label = el('div', 'mobile-quote-label mobile-quote-comment-label');
+      label.append(el('span', '', '我的注释'), clear);
+      clear.onclick = () => {
+        area.value = '';
+        note.composing = false;
+        setMobileQuoteComment(entry, '', { inline: true });
+        syncMobileQuoteNote();
+        area.focus({ preventScroll: true });
+      };
+      const jump = mobileQuoteAction('jump', '跳到原文', 'jump');
+      jump.appendChild(el('span', '', '跳到原文'));
+      jump.onclick = () => {
+        const q = currentMobileQuoteEntry(entry)?.q;
+        // 先弹出注释弹层的浏览历史，再给来源会话入栈，保留手机返回到目标草稿的路径。
+        const route = () => { if (q && S.convId === note.view) void jumpToMobileQuote(q); };
+        const pop = !!history.state && history.state.sheet === layer.id;
+        if (pop) window.addEventListener('popstate', route, { once: true });
+        closeMobileQuoteNote();
+        if (!pop) route();
+      };
+      const footer = el('div', 'mobile-quote-footer');
+      footer.append(el('span', 'quote-source', quoteSourceText(entry.q)), jump);
+      card.append(title, el('div', 'mobile-quote-label', '所选原文'), text, label, area, footer);
+    }
+    function input() {
+      if (note.clear) note.clear.disabled = !area.value;
+      if (mode === 'preview' && !note.composing) setMobileQuoteComment(entry, area.value, { inline: true });
+      fitMobileQuoteArea(area);
+      positionMobileQuoteNote();
+    }
+    area.addEventListener('compositionstart', () => { note.composing = true; });
+    area.addEventListener('compositionend', () => { note.composing = false; if (mobileQuoteNote === note) input(); });
+    area.addEventListener('input', input);
+    card.addEventListener('keydown', e => {
+      if (e.isComposing || note.composing || e.keyCode === 229) return;
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && mode === 'edit') {
+        e.preventDefault();
+        card.querySelector('[data-quote-action="save"]').click();
+      }
+    });
+    window.addEventListener('resize', positionMobileQuoteNote, { signal: events.signal });
+    window.visualViewport?.addEventListener('resize', positionMobileQuoteNote, { signal: events.signal });
+    window.visualViewport?.addEventListener('scroll', positionMobileQuoteNote, { signal: events.signal });
+    layer.dataset.mode = mode;
+    layer.replaceChildren(card);
+    layer.hidden = false;
+    syncMobileQuoteNote();
+    if (mode === 'edit') {
+      area.focus({ preventScroll: true });
+      area.setSelectionRange(area.value.length, area.value.length);
+    }
+  }
+
   function renderPendingQuotes() {
     const box = $('#pendingQuotes');
     if (!box) return;
-    box.innerHTML = '';
+    box.replaceChildren();
     box.hidden = S.pendingQuotes.length === 0;
     S.pendingQuotes.forEach(q => {
       const chip = el('span', 'ref-chip quote-chip');
-      chip.title = q.text || '';
-      chip.appendChild(el('span', 'quote-ic', '❝'));
-      chip.appendChild(el('span', 'lbl', quotePreview(q.text)));
-      const x = el('button', null, '×');
-      x.type = 'button';
-      x.title = '移除引用';
-      x.onclick = () => {
-        S.pendingQuotes = S.pendingQuotes.filter(xq => xq.id !== q.id);
-        renderPendingQuotes();
-        updateSendState();
-      };
-      chip.appendChild(x);
+      chip.dataset.quoteId = q.id;
+      const entry = mobileEntryForPending(q);
+      const open = el('button', 'quote-chip-open');
+      open.type = 'button';
+      open.dataset.quoteAction = 'preview';
+      open.setAttribute('aria-haspopup', 'dialog');
+      open.setAttribute('aria-label', '查看引用 #' + q.number + ' 和注释');
+      open.append(el('span', 'quote-ic', '#' + q.number), el('span', 'lbl', quotePreview(q.text)));
+      open.onclick = () => openMobileQuoteNote(open, entry, 'preview');
+      const remove = mobileQuoteAction('remove', '移除引用 #' + q.number, 'cross');
+      remove.onclick = () => removeMobileQuote(entry);
+      chip.append(open, remove);
       box.appendChild(chip);
     });
+    if (mobileQuoteNote) syncMobileQuoteNote();
   }
 
   function addPendingQuote(q) {
-    const text = String((q && q.text) || '').trim();
-    if (!text) return false;
-    const key = String(q.sourceId || '') + '\u0000' + text;
-    if (S.pendingQuotes.some(x => String(x.sourceId || '') + '\u0000' + x.text === key)) {
+    const text = String(q?.text || '');
+    if (!text.trim()) return false;
+    if (S.pendingQuotes.some(x => x.sourceId === q.sourceId && x.text === text &&
+        (!x.anchor || !q.anchor || sameMobileQuoteAnchor(x.anchor, q.anchor)))) {
       toast('这段已经引用过了');
       return false;
     }
@@ -7344,37 +7715,463 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       toast('最多同时引用 5 段文字', 'err');
       return false;
     }
+    const linkId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
     S.pendingQuotes.push({
-      id: 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
-      text,
+      id: 'q-' + linkId, linkId, number: S.pendingQuotes.length + 1, comment: '',
+      text, anchor: q.anchor || null,
       source: String(q.source || '当前对话'),
       sourceId: String(q.sourceId || ''),
       role: String(q.role || '')
     });
+    saveDraft(S.convId);
+    persistDraftNow(S.convId);
     renderPendingQuotes();
     updateSendState();
-    const input = $('#input');
-    if (input) input.focus();
     return true;
   }
 
   // ---------------------------------------------------------------- 选中文字
 
   let selBarInfo = null;
-  let selChangeTimer = 0;
   let selWatchTimer = 0;
+
+  // DOM rows may be grouped differently before and after a history page is prepended.
+  // Bind the text block to its transcript message before grouping changes its position.
+  const mobileQuoteBlockIds = new WeakMap();
+  const mobileQuoteMarks = new Map();
+  const mobileQuoteSpaced = new Set();
+  let mobileQuoteLayer, mobileQuoteFrame = 0, mobileQuoteRevision = 0, mobileQuoteEntriesDirty = true;
+  let mobileMarkedSource = null, mobileQuoteJumpSeq = 0, mobileQuoteFlashTimer = 0, mobileFlashRange = null;
+
+  function tagMobileQuoteScope(scope, block, row) {
+    const saved = block && mobileQuoteBlockIds.get(block);
+    scope.dataset.quoteScope = scope.classList[0];
+    if (saved?.row || row) scope.dataset.quoteRow = saved?.row || row;
+    if (saved) scope.dataset.quoteBlock = saved.block;
+    if (block?.key) scope.dataset.quoteLive = block.key;
+    else if (saved?.row) scope.dataset.quoteLive = saved.row + ':' + saved.block;
+  }
+
+  function mobileQuoteHash(text) {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+    return text.length + '.' + (h >>> 0).toString(36);
+  }
+
+  function mobileQuoteTurn(scope) {
+    const users = $('#messages').querySelectorAll(':scope > .msg.user, #liveTurn > .msg.user');
+    for (let i = users.length - 1; i >= 0; i--) {
+      const row = users[i];
+      if (row.querySelector(':scope > .steer-tag')) continue;
+      if (row.contains(scope) || (row.compareDocumentPosition(scope) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+        const text = row.querySelector('.utext')?.textContent || '';
+        return { id: row.dataset.quoteRow || '', hash: mobileQuoteHash(text) };
+      }
+    }
+    return null;
+  }
+
+  function mobileQuotePoint(node, offset) {
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    const scope = el.closest('[data-quote-scope], .msg');
+    if (!scope) return null;
+    const start = new Range();
+    start.selectNodeContents(scope);
+    start.setEnd(node, offset);
+    const at = start.toString().length;
+    const text = scope.textContent;
+    return {
+      kind: scope.dataset.quoteScope || 'msg', row: scope.dataset.quoteRow || '',
+      block: scope.dataset.quoteBlock || '', live: scope.dataset.quoteLive || '',
+      process: !!scope.closest('.process-body'), at,
+      before: text.slice(Math.max(0, at - 32), at), after: text.slice(at, at + 32),
+      ...(!scope.dataset.quoteRow && { turn: mobileQuoteTurn(scope) })
+    };
+  }
+
+  function mobileSelectionQuote(info) {
+    const r = info.range;
+    const start = mobileQuotePoint(r.startContainer, r.startOffset), end = mobileQuotePoint(r.endContainer, r.endOffset);
+    return {
+      text: info.text, source: S.conv?.title || '当前对话', sourceId: S.convId, role: info.role,
+      anchor: start && end ? { format: 'mobile-1', start, end, hash: mobileQuoteHash(r.toString()), pageStart: S.conv?.start || 0 } : null
+    };
+  }
+
+  function sameMobileQuoteAnchor(a, b) {
+    if (!a || !b || a.format !== b.format || a.hash !== b.hash) return false;
+    const same = (p, q) => {
+      if (!p || !q || p.kind !== q.kind || p.at !== q.at) return false;
+      if (p.row && q.row) return p.row === q.row && p.block === q.block;
+      if (p.live && q.live) return p.live === q.live;
+      const x = resolveMobileQuotePoint(p, false), y = resolveMobileQuotePoint(q, false);
+      return !!x && !!y && x[0] === y[0] && x[1] === y[1];
+    };
+    return same(a.start, b.start) && same(a.end, b.end);
+  }
+
+  function mobileTextPoint(scope, at, end) {
+    const it = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    let node, last;
+    while ((node = it.nextNode())) {
+      if (at < node.length || (end && at === node.length)) return [node, at];
+      at -= node.length;
+      last = node;
+    }
+    return last && at === 0 ? [last, last.length] : null;
+  }
+
+  function resolveMobileQuotePoint(point, end) {
+    if (!point || !Number.isSafeInteger(point.at) || typeof point.before !== 'string' || typeof point.after !== 'string') return null;
+    const box = $('#messages');
+    const kind = point.kind === 'msg' ? '.msg' : '[data-quote-scope="' + CSS.escape(point.kind) + '"]';
+    let candidates;
+    if (point.row) {
+      candidates = [...box.querySelectorAll(kind + '[data-quote-row="' + CSS.escape(point.row) + '"]')];
+      candidates = candidates.filter(el => (el.dataset.quoteBlock || '') === point.block);
+      if (candidates.length > 1) {
+        // A steer is shown either above the collapsed process or inside its expanded body.
+        const summary = candidates.find(el => el.closest('.steer-summary'));
+        const inProcess = summary?.closest('.msg.assistant')?.querySelector('details.process')?.open ?? point.process;
+        candidates = candidates.filter(el => !!el.closest('.process-body') === inProcess);
+      }
+    } else {
+      candidates = point.live ? [...box.querySelectorAll(kind + '[data-quote-live="' + CSS.escape(point.live) + '"]')] : [];
+      if (!candidates.length) candidates = [...box.querySelectorAll(kind)].filter(el => {
+        const turn = mobileQuoteTurn(el);
+        return point.turn?.id ? point.turn.id === turn?.id : !!point.turn && point.turn.hash === turn?.hash;
+      });
+    }
+    let found;
+    for (const scope of candidates) {
+      const v = scope.textContent;
+      let at = point.at;
+      if (v.slice(Math.max(0, at - point.before.length), at) !== point.before ||
+          v.slice(at, at + point.after.length) !== point.after) {
+        const context = point.before + point.after;
+        const pos = context ? v.indexOf(context) : -1;
+        if (pos < 0) continue;
+        if (v.indexOf(context, pos + 1) !== -1) return null;
+        at = pos + point.before.length;
+      }
+      const p = mobileTextPoint(scope, at, end);
+      if (p && found) return null;
+      if (p) found = p;
+    }
+    return found;
+  }
+
+  function resolveMobileQuote(q) {
+    const a = q.anchor;
+    if (a?.format === 'mobile-1') {
+      const start = resolveMobileQuotePoint(a.start, false), end = resolveMobileQuotePoint(a.end, true);
+      if (!start || !end) return null;
+      const range = new Range();
+      range.setStart(...start);
+      range.setEnd(...end);
+      return !range.collapsed && mobileQuoteHash(range.toString()) === a.hash ? range : null;
+    }
+    const box = $('#messages');
+    const id = a?.start?.row;
+    const root = id && a.end?.row === id ? [...box.children].find(r => r.dataset.quoteRow === id || r.quoteRows?.includes(id)) : null;
+    if (root && !a.format) {
+      const pcPoint = (point, end) => {
+        const selector = { md: '.txt', 'bubble-text': '.utext' }[point.kind];
+        if (!selector) return null;
+        const scopes = [...root.querySelectorAll(selector)].filter(el => !!el.closest('.process-body') === point.process);
+        const scope = scopes[point.block], at = point.at;
+        if (!scope || !Number.isSafeInteger(at) || typeof point.before !== 'string' || typeof point.after !== 'string') return null;
+        const v = scope.textContent;
+        return v.slice(Math.max(0, at - point.before.length), at) === point.before &&
+          v.slice(at, at + point.after.length) === point.after ? mobileTextPoint(scope, at, end) : null;
+      };
+      const start = pcPoint(a.start, false), end = pcPoint(a.end, true);
+      if (start && end) {
+        const r = new Range(); r.setStart(...start); r.setEnd(...end);
+        if (!r.collapsed && mobileQuoteHash(r.toString()) === a.hash) return r;
+      }
+    }
+    if (!root && S.conv?.hasMore) return null;
+    let found;
+    for (const scope of (root || box).querySelectorAll('[data-quote-scope]')) {
+      const value = scope.textContent, text = q.text;
+      if (!text) continue;
+      const pos = value.indexOf(text);
+      if (pos < 0) continue;
+      if (found || value.indexOf(text, pos + 1) >= 0) return null;
+      const start = mobileTextPoint(scope, pos, false), end = mobileTextPoint(scope, pos + text.length, true);
+      if (!start || !end) continue;
+      found = new Range();
+      found.setStart(...start); found.setEnd(...end);
+    }
+    return found;
+  }
+
+  function scheduleMobileQuoteLayout() {
+    if (mobileQuoteLayer && !mobileQuoteFrame) mobileQuoteFrame = requestAnimationFrame(layoutMobileQuoteMarks);
+  }
+
+  function scheduleMobileQuoteMarkers() {
+    mobileQuoteEntriesDirty = true;
+    scheduleMobileQuoteLayout();
+  }
+
+  function mobileRangeRects(range) {
+    return [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0);
+  }
+
+  function mobileQuoteHighlight(key, range) {
+    if (globalThis.CSS?.highlights && globalThis.Highlight) {
+      if (range) CSS.highlights.set(key, new Highlight(range));
+      else CSS.highlights.delete(key);
+      return;
+    }
+    // Old WebViews: render text-rects without replacing the native selection or touching Markdown.
+    let layer = mobileQuoteLayer.querySelector('.' + key);
+    if (!range) { layer?.remove(); return; }
+    if (!layer) { layer = el('div', key); mobileQuoteLayer.prepend(layer); }
+    layer.replaceChildren();
+    const view = $('#messages').getBoundingClientRect();
+    for (const r of mobileRangeRects(range)) {
+      const top = Math.max(r.top, view.top), bottom = Math.min(r.bottom, view.bottom);
+      if (bottom <= top) continue;
+      const rect = el('i', 'quote-highlight-rect');
+      Object.assign(rect.style, { left: r.left + 'px', top: top + 'px', width: r.width + 'px', height: bottom - top + 'px' });
+      layer.appendChild(rect);
+    }
+  }
+
+  // Cache nearby text geometry relative to the selected line so scrolling does not remeasure its paragraph.
+  function mobileQuotePosition(mark, line, right, view, size, placed) {
+    const top = line.top;
+    const ideal = Math.min(view.right - size - 2, Math.max(view.left + 2, Math.round(right - size / 2)));
+    if (mark.obstacles?.revision !== mobileQuoteRevision || mark.obstacles.right !== right ||
+        mark.obstacles.width !== view.width) {
+      const rects = [], reach = 2 * size + 6;
+      const range = new Range();
+      const add = r => {
+        if (r.width && r.height && r.bottom > top - reach && r.top < line.bottom + reach) {
+          rects.push({ x: r.left, right: r.right, y: r.top - top, bottom: r.bottom - top });
+        }
+      };
+      function visit(el) {
+        const r = el.getBoundingClientRect();
+        if (!r.height || r.bottom < top - reach || r.top > line.bottom + reach) return;
+        if (el.matches('button, img, svg, canvas, input, summary')) { add(r); return; }
+        for (const node of el.childNodes) {
+          if (node.nodeType === 1) visit(node);
+          else if (node.nodeType === 3 && node.length) {
+            range.selectNodeContents(node);
+            for (const rect of range.getClientRects()) add(rect);
+          }
+        }
+      }
+      const row = mark.start.parentElement.closest('#messages > *');
+      visit(row);
+      for (let s = row.previousElementSibling; s && s.getBoundingClientRect().bottom > top - reach; s = s.previousElementSibling) visit(s);
+      for (let s = row.nextElementSibling; s && s.getBoundingClientRect().top < line.bottom + reach; s = s.nextElementSibling) visit(s);
+      mark.obstacles = { revision: mobileQuoteRevision, right, width: view.width, rects };
+    }
+    const rows = mark.obstacles.rects.concat(placed.map(p => ({ x: p.x, right: p.x + size, y: p.y - top, bottom: p.y - top + size })));
+    let best, distance = Infinity;
+    for (const level of [-size - 2, (line.height - size) / 2, line.height + 2]) {
+      const y = Math.round(Math.min(view.bottom - size - 1, Math.max(view.top + 1, top + level)));
+      const overlap = rows.filter(r => r.bottom + top + 1 > y && r.y + top < y + size + 1);
+      const positions = [ideal, ...overlap.flatMap(r => [Math.floor(r.x - size - 2), Math.ceil(r.right + 2)])];
+      for (const x of positions) {
+        const d = (x - ideal) ** 2 + (y - top + size + 2) ** 2;
+        if (d >= distance || x < view.left + 1 || x + size > view.right - 1 ||
+            overlap.some(r => r.right + 1 > x && r.x < x + size + 1)) continue;
+        best = { x, y };
+        distance = d;
+      }
+    }
+    return best;
+  }
+
+  function layoutMobileQuoteMarks() {
+    mobileQuoteFrame = 0;
+    const box = $('#messages'), id = S.conv?.id;
+    if (mobileMarkedSource !== id || mobileQuoteEntriesDirty) {
+      mobileMarkedSource = id;
+      mobileQuoteEntriesDirty = false;
+      const seen = new Set();
+      for (const entry of id ? mobileQuotesForSource(id) : []) {
+        const key = entry.owner + '/' + entry.q.id;
+        seen.add(key);
+        let mark = mobileQuoteMarks.get(key);
+        if (!mark) {
+          const button = el('button', 'quote-source-marker');
+          button.type = 'button';
+          button.dataset.quoteId = entry.q.id;
+          mark = { button };
+          button.onclick = () => openMobileQuoteEditor(button, mark.entry);
+          mobileQuoteMarks.set(key, mark);
+          mobileQuoteLayer.appendChild(button);
+        }
+        mark.entry = entry;
+        mark.button.textContent = String(entry.q.number);
+        mark.button.setAttribute('aria-label', '编辑引用 #' + entry.q.number + (entry.ownerTitle ? ' · ' + entry.ownerTitle : ''));
+      }
+      for (const [key, mark] of mobileQuoteMarks) if (!seen.has(key)) {
+        mark.button.remove();
+        mobileQuoteMarks.delete(key);
+      }
+    }
+    const view = box.getBoundingClientRect(), placed = [], clearance = new Set();
+    let editRange = null, spaceChanged = false, viewportAnchor;
+    for (const mark of mobileQuoteMarks.values()) {
+      if (mark.revision !== mobileQuoteRevision && (!mark.range || !mark.start?.isConnected || !mark.end?.isConnected)) {
+        mark.range = resolveMobileQuote(mark.entry.q);
+        mark.start = mark.range?.startContainer;
+        mark.end = mark.range?.endContainer;
+      }
+      mark.revision = mobileQuoteRevision;
+      const range = mark.range, btn = mark.button;
+      if (range && activeMobileQuoteEditor(mark.entry)) editRange = range;
+      const block = range && mark.start.parentElement?.closest('.md-p, .md-h, .md-li, blockquote, td, th, pre.code, .tool');
+      if (block) clearance.add(block);
+      const rects = range ? mobileRangeRects(range) : [];
+      const line = rects[0];
+      const clip = mark.start?.parentElement?.closest('.utext.collapsed')?.getBoundingClientRect();
+      const onScreen = line && line.top >= view.top && line.top < view.bottom && (!clip || line.bottom <= clip.bottom);
+      btn.hidden = !onScreen;
+      if (!onScreen) continue;
+      let right = line.right;
+      for (const r of rects) {
+        if (Math.abs(r.top - line.top) > 2) break;
+        right = Math.max(right, r.right);
+      }
+      const size = btn.offsetHeight;
+      const pos = mobileQuotePosition(mark, line, right, view, size, placed);
+      if (block && !mobileQuoteSpaced.has(block) && (!pos || Math.abs(pos.x + size / 2 - right) > 40 ||
+          Math.abs(pos.y + size - line.top) > 30)) {
+        viewportAnchor ||= { range, top: line.top };
+        block.classList.add('mobile-quote-line');
+        mobileQuoteSpaced.add(block);
+        spaceChanged = true;
+      }
+      if (!pos) { btn.hidden = true; continue; }
+      btn.style.transform = 'translate(' + pos.x + 'px,' + pos.y + 'px)';
+      placed.push(pos);
+    }
+    for (const old of mobileQuoteSpaced) if (!clearance.has(old)) {
+      old.classList.remove('mobile-quote-line');
+      mobileQuoteSpaced.delete(old);
+      spaceChanged = true;
+    }
+    if (spaceChanged) {
+      if (viewportAnchor) {
+        const moved = mobileRangeRects(viewportAnchor.range)[0];
+        if (moved) box.scrollTop += moved.top - viewportAnchor.top;
+      }
+      mobileQuoteRevision++;
+      scheduleMobileQuoteLayout();
+    }
+    mobileQuoteHighlight('quote-source-edit', editRange);
+    if (mobileFlashRange && !globalThis.CSS?.highlights) mobileQuoteHighlight('quote-source-flash', mobileFlashRange);
+    if (mobileQuoteNote?.mode === 'edit') positionMobileQuoteNote();
+  }
+
+  async function jumpToMobileQuote(q) {
+    const seq = ++mobileQuoteJumpSeq, id = q.sourceId;
+    clearTimeout(mobileQuoteFlashTimer);
+    mobileFlashRange = null;
+    mobileQuoteHighlight('quote-source-flash', null);
+    if (!id) { toast('这条引用缺少来源对话'); return; }
+    const switching = S.convId !== id ? openConv(id) : null;
+    const view = S.loadSeq;
+    if (switching) await switching;
+    const active = () => seq === mobileQuoteJumpSeq && S.conv?.id === id && S.loadSeq === view;
+    if (!active()) return;
+    let range = resolveMobileQuote(q);
+    const a = q.anchor;
+    const from = Number.isSafeInteger(a?.pageStart) ? a.pageStart : 0;
+    while (!range && S.conv.hasMore && S.conv.start > from) {
+      const before = S.conv.start;
+      if (S.loadingOlder) {
+        while (active() && S.loadingOlder) await new Promise(resolve => setTimeout(resolve, 32));
+      } else await loadOlderMessages(true, Math.min(100, Math.max(OLDER_PAGE_LIMIT, before - from)));
+      if (!active()) return;
+      range = resolveMobileQuote(q);
+      if (S.conv.start >= before) break;
+    }
+    if (!range && a) {
+      const ids = [a.start, a.end].flatMap(p => [p?.row, typeof p?.live === 'string' && p.live.replace(/:\d+$/, '')]).filter(Boolean);
+      const rows = [...$('#messages').children].filter(row => row.quoteRows?.some(id => ids.includes(id)));
+      // The process body is rendered lazily; for a completed live turn, its earlier text may have moved inside.
+      for (const row of rows) {
+        const details = row.querySelector('details.process');
+        if (details) details.open = true;
+      }
+      if (rows.length) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (!active()) return;
+      range = resolveMobileQuote(q);
+    }
+    if (!range) { toast('无法确定这段引用的原文位置'); return; }
+    for (const node of [range.startContainer, range.endContainer]) {
+      const el = node.parentElement;
+      for (let d = el?.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+      const collapsed = el?.closest('.utext.collapsed');
+      if (collapsed) collapsed.parentElement.querySelector('.utext-expand')?.click();
+    }
+    // Opening a chat or opening <details> can queue a forced bottom scroll. Let that frame settle first.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (!active()) return;
+    const box = $('#messages'), r = mobileRangeRects(range)[0];
+    if (!r) { toast('这段引用的原文当前不可见'); return; }
+    const bounds = box.getBoundingClientRect();
+    readingHistory = true;
+    holdAutoScroll();
+    box.scrollTop += r.top - bounds.top - bounds.height * .32;
+    lastScrollTop = box.scrollTop;
+    mobileFlashRange = range;
+    mobileQuoteHighlight('quote-source-flash', range);
+    mobileQuoteFlashTimer = setTimeout(() => { mobileFlashRange = null; mobileQuoteHighlight('quote-source-flash', null); }, 1150);
+    scheduleMobileQuoteLayout();
+  }
+
+  function initMobileQuoteAnchors() {
+    const box = $('#messages');
+    mobileQuoteLayer = el('div', 'mobile-quote-markers');
+    $('#chatScreen').appendChild(mobileQuoteLayer);
+    new MutationObserver(changes => {
+      mobileQuoteRevision++;
+      for (const mark of mobileQuoteMarks.values()) {
+        if (mark.range && changes.some(c => c.type === 'characterData' && mark.range.intersectsNode(c.target))) mark.range = null;
+      }
+      scheduleMobileQuoteLayout();
+    }).observe(box, { subtree: true, characterData: true, childList: true });
+    const changed = () => { mobileQuoteRevision++; scheduleMobileQuoteLayout(); };
+    if (globalThis.ResizeObserver) new ResizeObserver(changed).observe(box);
+    box.addEventListener('scroll', scheduleMobileQuoteLayout, { passive: true, capture: true });
+    box.addEventListener('toggle', e => {
+      if (e.target.matches('details.process')) {
+        for (const mark of mobileQuoteMarks.values()) {
+          if ([mark.start, mark.end].some(node => node?.parentElement?.closest('.steer-inline'))) mark.range = null;
+        }
+      }
+      changed();
+    }, true);
+    box.addEventListener('load', changed, true);
+    window.addEventListener('resize', changed);
+    scheduleMobileQuoteMarkers();
+  }
 
   function selectionMessageInfo() {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-    const text = sel.toString().replace(/\s+/g, ' ').trim();
-    if (!text) return null;
+    const text = sel.toString();
+    if (!text.trim()) return null;
     const range = sel.getRangeAt(0);
-    let node = range.commonAncestorContainer;
-    if (node && node.nodeType === 3) node = node.parentNode;
-    const msg = node && node.closest ? node.closest('.msg') : null;
-    if (!msg) return null;
-    return { text, range, msg };
+    const role = node => {
+      const el = node.nodeType === 1 ? node : node.parentElement;
+      const msg = el?.closest('#messages .msg, #messages .process-body');
+      return msg && (msg.classList.contains('user') ? 'user' : 'assistant');
+    };
+    const a = role(range.startContainer), b = role(range.endContainer);
+    if (!a || !b) return null;
+    return { text, range, role: a === b ? a : '', sourceId: S.convId };
   }
 
   function hideSelToolbar() {
@@ -7409,56 +8206,53 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       hideSelToolbar();
       return;
     }
-    selBarInfo = {
-      text: info.text,
-      role: info.msg.classList.contains('user') ? 'user' : 'assistant',
-      source: (S.conv && (S.conv.title || '新对话')) || '当前对话',
-      sourceId: (S.conv && S.conv.id) || ''
-    };
-    bar.hidden = false;
+    selBarInfo = info;
     const rect = info.range.getBoundingClientRect();
+    const messages = $('#messages').getBoundingClientRect();
+    const viewport = window.visualViewport;
+    const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+    const right = left + (viewport?.width || window.innerWidth);
+    const bottom = top + (viewport?.height || window.innerHeight);
+    const firstY = Math.max(rect.top, messages.top, top);
+    if (firstY >= Math.min(rect.bottom, messages.bottom, bottom) || rect.right <= left || rect.left >= right) {
+      bar.hidden = true;
+      return;
+    }
+    bar.hidden = false;
     const bw = bar.offsetWidth || 200;
     const bh = bar.offsetHeight || 38;
-    const cx = Math.min(
-      Math.max(rect.left + rect.width / 2, bw / 2 + 8),
-      window.innerWidth - bw / 2 - 8
-    );
-    // 手机 App 里系统菜单通常在选区上方，页面工具条优先放下方，避免互相遮挡
-    const appSpaceBelow = window.innerHeight - rect.bottom;
-    let below = !!window.AndroidDownloads
-      ? appSpaceBelow > bh + 24
-      : (rect.top - 8 - bh < 8);
-    let top = rect.top - 8;
-    if (below) top = Math.min(rect.bottom + 8, window.innerHeight - 8);
+    const cx = Math.min(right - bw / 2 - 8, Math.max(left + bw / 2 + 8, rect.left + rect.width / 2));
+    // 优先借用标题栏的空间贴在选区上方；只有上方确实放不下才绕过原生拖柄。
+    const above = firstY - 8, belowTop = rect.bottom + 36;
+    const below = above - bh < top + 4 && belowTop + bh <= bottom - 4;
     bar.classList.toggle('below', below);
     bar.style.left = cx + 'px';
-    bar.style.top = top + 'px';
+    bar.style.top = (below ? belowTop : Math.max(top + 4 + bh, above)) + 'px';
     watchSelToolbar();
   }
 
-  async function handleSelAction(act) {
-    const info = selBarInfo;
-    if (!info) return;
-    const q = {
-      text: info.text,
-      role: info.role,
-      source: info.source,
-      sourceId: info.sourceId
-    };
-    const sel = window.getSelection();
-    if (sel) sel.removeAllRanges();
+  function consumeMessageSelection(act, info) {
+    if (!info || info.sourceId !== S.convId || !$('#messages').contains(info.range.startContainer)) return false;
+    const q = act === 'quote' || act === 'quoteOther' ? mobileSelectionQuote(info) : null;
+    window.getSelection()?.removeAllRanges();
     hideSelToolbar();
-    if (act === 'copy') {
-      const ok = await copyText(info.text);
-      toast(ok ? '已复制选中文字' : '复制失败', ok ? '' : 'err');
-    } else if (act === 'quote') {
+    if (act === 'quote') {
       if (addPendingQuote(q)) toast('已加入引用');
     } else if (act === 'quoteOther') {
       openQuoteTarget(q);
     }
+    return true;
+  }
+
+  async function handleSelAction(act) {
+    const info = selBarInfo;
+    if (!consumeMessageSelection(act, info) || act !== 'copy') return;
+    const ok = await copyText(info.text);
+    toast(ok ? '已复制选中文字' : '复制失败', ok ? '' : 'err');
   }
 
   function setupSelectionToolbar() {
+    initMobileQuoteAnchors();
     const bar = $('#selToolbar');
     if (!bar) return;
     // 点工具条时不要清掉选区，否则 click 还没触发系统就收起了选择
@@ -7481,9 +8275,11 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       e.preventDefault();
       handleSelAction(btn.dataset.sel);
     });
-    document.addEventListener('selectionchange', () => {
-      clearTimeout(selChangeTimer);
-      selChangeTimer = setTimeout(() => {
+    let placementFrame = 0;
+    function schedulePlacement() {
+      if (placementFrame) return;
+      placementFrame = requestAnimationFrame(() => {
+        placementFrame = 0;
         const info = selectionMessageInfo();
         if (info) {
           placeSelToolbar(info);
@@ -7491,32 +8287,16 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           window.__nativeSelectionMenu = false;
           hideSelToolbar();
         }
-      }, 80);
-    });
-    $('#messages').addEventListener('scroll', () => {
-      if (selBarInfo) hideSelToolbar();
-    }, { passive: true });
+      });
+    }
+    document.addEventListener('selectionchange', schedulePlacement);
+    const followSelection = () => { if (selBarInfo) schedulePlacement(); };
+    $('#messages').addEventListener('scroll', followSelection, { passive: true, capture: true });
+    window.visualViewport?.addEventListener('resize', followSelection);
+    window.visualViewport?.addEventListener('scroll', followSelection);
 
     // App 的系统选择菜单点「引用 / 引用到其他对话」后由网页接管
-    window.__nativeSelectionAction = act => {
-      const info = selectionMessageInfo();
-      if (!info) return false;
-      const q = {
-        text: info.text,
-        role: info.msg.classList.contains('user') ? 'user' : 'assistant',
-        source: (S.conv && (S.conv.title || '新对话')) || '当前对话',
-        sourceId: (S.conv && S.conv.id) || ''
-      };
-      const sel = window.getSelection();
-      if (sel) sel.removeAllRanges();
-      hideSelToolbar();
-      if (act === 'quote') {
-        if (addPendingQuote(q)) toast('已加入引用');
-      } else if (act === 'quoteOther') {
-        openQuoteTarget(q);
-      }
-      return true;
-    };
+    window.__nativeSelectionAction = act => consumeMessageSelection(act, selectionMessageInfo());
 
     // App 输入框菜单里的「粘贴」：把剪贴板文字插到当前光标处
     window.__nativePasteText = text => {
@@ -7564,12 +8344,19 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (!box) return;
     box.innerHTML = '';
     const q = ($('#quoteTargetSearch').value || '').trim().toLowerCase();
+    if (S.conv?.cwd) {
+      const create = el('button', 'ref-item quote-target-row');
+      create.type = 'button';
+      create.append(el('span', 'quote-target-ic', '＋'), el('span', 'main', '引用至新对话'));
+      create.onclick = () => quoteToConversation(null);
+      box.appendChild(create);
+    }
     const convs = allConversations()
       .filter(c => c.id !== S.convId)
       .filter(c => !q || `${c.title || ''} ${c.preview || ''} ${c.folder || ''}`.toLowerCase().includes(q))
       .sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
     if (!convs.length) {
-      box.innerHTML = '<div class="empty">没有可引用的对话</div>';
+      if (!box.firstChild) box.appendChild(el('div', 'empty', '没有可引用的对话'));
       return;
     }
     for (const c of convs) {
@@ -7590,9 +8377,20 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const q = S.quoteTarget;
     closeQuoteTarget();
     if (!q) return;
+    const view = S.loadSeq;
+    if (!id) {
+      const cwd = S.conv?.cwd;
+      if (!cwd) { toast('当前对话缺少工作文件夹', 'err'); return; }
+      try {
+        const data = await api('/api/conversation', { method: 'POST', body: JSON.stringify({ cwd }) });
+        id = data.id;
+        await loadBoot();
+        if (!id || S.loadSeq !== view) return;
+      } catch (error) { toast(error.message || '新建对话失败', 'err'); return; }
+    }
     if (S.convId !== id) {
       await openConv(id, true);
-      if (S.convId !== id) return;
+      if (S.convId !== id || !S.conv) return;
     }
     if (addPendingQuote(q)) toast('已加入引用');
   }
@@ -7908,14 +8706,18 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function consumeSentDraft(id, sent, send) {
     const visible = S.convId === id;
-    const draft = visible ? composerDraft() : S.drafts.get(id);
-    if (!draft) return;
+    const original = visible ? composerDraft() : S.drafts.get(id);
+    if (!original) return;
+    const draft = { ...original };
     if (send.prefixIntact && draft.text === send.observedText && draft.text.startsWith(sent.text)) {
       draft.text = draft.text.slice(sent.text.length);
     }
-    for (const key of ['images', 'refs', 'files', 'quotes']) {
+    for (const key of ['images', 'refs', 'files']) {
       draft[key] = draft[key].filter(item => !sent[key].includes(item));
     }
+    // 请求在途时用户可以编辑或添加引用，下一条草稿保留这些新内容。
+    draft.quotes = numberMobileQuotes(draft.quotes.filter(q =>
+      !sent.quotes.some(posted => posted.id === q.id && posted.comment === q.comment)));
     storeDraft(id, draft);
     persistDraftNow(id, true);
     if (!visible) return;
@@ -7974,7 +8776,6 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         finalText = await composeWithRefs(text, refs);
         if (!sameView()) return;
       }
-      if (quotes.length) finalText = withQuoteBlocks(finalText, quotes);
 
       const filePaths = [];
       const needsUpload = files.some(f => !f.path);
@@ -8004,6 +8805,16 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         finalText = finalText ? finalText + '\n\n' + block : block;
       }
 
+      const settingsSave = settingsWrites.get(sendConvId);
+      if (settingsSave) {
+        await settingsSave;
+        if (!sameView()) return;
+      }
+      const selected = new Set(quotes.map(q => q.id));
+      sent.quotes = numberMobileQuotes(S.pendingQuotes.filter(q => selected.has(q.id)));
+      if (!finalText && !images.length && !sent.quotes.length) return;
+      rememberMobileQuotePositions(sendConvId, sent.quotes);
+      if (sent.quotes.length) finalText = withQuoteBlocks(finalText, sent.quotes);
       const payload = { id: sendConvId, text: finalText };
       if (images.length) payload.images = images;
       const body = JSON.stringify(payload);
@@ -8215,6 +9026,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     scrollPending = true;
     requestAnimationFrame(() => {
       scrollPending = false;
+      if (mobileQuoteNote?.mode === 'edit') return;
       // 排队这一帧里用户可能刚开始看历史；不重新检查会把人拽回底部。
       if (!force && (readingHistory || Date.now() < scrollHoldUntil)) return;
       const m = $('#messages');
@@ -8726,7 +9538,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     plan: '只读规划'
   };
   const EFFORT_LABELS = {
-    low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高'
+    '': '自动', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高'
   };
   const FONT_SIZE_LABELS = { small: '小', normal: '标准', large: '大', xlarge: '特大' };
   let optionOnPick = null;
@@ -8737,11 +9549,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   function currentEffortValue() {
-    const levels = effortLevels();
-    const cur = (S.conv && S.conv.effort) ||
-      (S.boot && S.boot.settings && S.boot.settings.defaultEffort) || 'max';
-    if (levels.includes(cur)) return cur;
-    return levels.includes('max') ? 'max' : (levels[levels.length - 1] || 'max');
+    const settings = S.boot?.settings || {};
+    return (S.conv ? S.conv.effort : settings.defaultEffort) || settings.envEffort || '';
   }
 
   function optionPickerOptions(sel) {
@@ -8920,6 +9729,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (wasCurrent) {
         closeChatSettings();
         closeChat(false);
+      }
+      S.drafts.delete(id);
+      indexMobileQuotes(id, []);
+      persistDraftNow(id);
+      for (const prefix of '0123456789abcdef') {
+        const key = mobilePositionKey(id, prefix);
+        mobilePositionFallback.delete(key);
+        draftRawClear(key);
       }
       toast('对话已删除');
       loadBoot().catch(() => {});
@@ -9373,6 +10190,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       window.visualViewport.addEventListener('scroll', syncViewportHeight);
     }
     syncViewportHeight();
+    setupMobileQuoteNote();
     setupSheetBackHandling();
     setupSelectionToolbar();
 
@@ -9397,6 +10215,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
+        if (mobileQuoteNote) {
+          if (!e.isComposing && !mobileQuoteNote.composing && e.keyCode !== 229) closeMobileQuoteNote();
+          return;
+        }
         if (!$('#imgViewer').hidden) {
           if (e.isComposing || e.keyCode === 229 || composerComposition) return;
           if (!closeTopSheetFromHistory()) closeImageViewer();
@@ -9627,6 +10449,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (el.id === 'imgViewer') closeImageViewer();
       else if (el.id === 'agentSheet') closeAgentSheet();
       else if (el.id === 'statusSheet') closeStatusSheet();
+      else if (el.id === 'mobileQuoteNote') closeMobileQuoteNote();
       else el.hidden = true;
       return 'handled';
     }
