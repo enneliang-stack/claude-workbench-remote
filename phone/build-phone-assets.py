@@ -348,7 +348,7 @@ def build_server():
 
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "server.js").write_bytes(text.encode("utf-8"))
-    for module in ("edit-preview.js", "conversation-move.js", "pinned-history.js"):
+    for module in ("edit-preview.js", "conversation-move.js", "pinned-history.js", "quote-positions.js"):
         shutil.copyfile(SRC_SERVER.with_name(module), OUT / module)
     print(f"[patch] {OUT / 'server.js'} ({len(text)} bytes)")
 
@@ -408,7 +408,7 @@ def build_public():
         # 资源版本参数：升级后 WebView 不会继续用缓存里的旧 m.js/m.css。
         html = re.sub(r'(href="/m\.css)(?:\?[^"]*)?(")',
                       rf'\1?v={ASSET_TAG}\2', html)
-        html = re.sub(r'(src="/(?:m|ref-digest)\.js)(?:\?[^"]*)?(")',
+        html = re.sub(r'(src="/(?:m|ref-digest|quote-locator)\.js)(?:\?[^"]*)?(")',
                       rf'\1?v={ASSET_TAG}\2', html)
         # 必须用 LF，避免 Windows 上 write_text 把整个 m.js/m.html 变成 CRLF。
         f.write_bytes(html.encode("utf-8"))

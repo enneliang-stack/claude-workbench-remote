@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="/icon-180.png?v=20261127j">
 <link rel="icon" href="/icon-192.png?v=20261127j" type="image/png">
 <title>Claude Code 工作台</title>
-<link rel="stylesheet" href="/m.css?v=20261204e">
+<link rel="stylesheet" href="/m.css?v=20261204s">
 </head>
 <body>
 <div id="app">
@@ -287,13 +287,11 @@
   </div>
 
   <div id="statusSheet" class="sheet" hidden>
-    <div class="sheet-card" role="dialog" aria-modal="true" aria-label="工作台状态">
+    <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="statusHeadingMobile">
       <header class="sheet-hd">
-        <b>工作台状态</b>
-        <div class="sheet-hd-actions">
-          <button id="statusRefresh" class="icon-btn" type="button" title="刷新">↻</button>
-          <button id="statusClose" class="icon-btn" type="button" title="关闭">×</button>
-        </div>
+        <button data-status-back class="icon-btn" type="button" aria-label="返回工作台状态" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
+        <b id="statusHeadingMobile">工作台状态</b>
+        <button id="statusClose" class="icon-btn" type="button" title="关闭" aria-label="关闭">×</button>
       </header>
       <div class="sheet-note" id="statusNote"></div>
       <div id="statusBody" class="status-body"></div>
@@ -375,6 +373,7 @@
 </div>
 <script>window.__GUI_TOKEN__ = "__TOKEN__";</script>
 <script src="/ref-digest.js?v=20261201p"></script>
-<script src="/m.js?v=20261204e"></script>
+<script src="/quote-locator.js?v=20261204-quote-sync"></script>
+<script src="/m.js?v=20261204t"></script>
 </body>
 </html>

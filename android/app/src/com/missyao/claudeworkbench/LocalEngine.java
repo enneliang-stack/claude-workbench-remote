@@ -66,7 +66,7 @@ public final class LocalEngine {
                     + ALPINE_VERSION + "-aarch64.tar.gz"
     };
     private static final int SERVER_PORT = 4712;
-    private static final int ASSET_VERSION = 191;
+    private static final int ASSET_VERSION = 199;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
     private static final String FALLBACK_CLAUDE_VERSION = "2.1.319";
@@ -521,6 +521,7 @@ public final class LocalEngine {
                         && assetEquals(c, "phone/server.js", new File(dest, "server.js"))
                         && assetEquals(c, "phone/conversation-move.js", new File(dest, "conversation-move.js"))
                         && assetEquals(c, "phone/pinned-history.js", new File(dest, "pinned-history.js"))
+                        && assetEquals(c, "phone/quote-positions.js", new File(dest, "quote-positions.js"))
                         && assetEquals(c, "phone/public/m.html", new File(dest, "public/m.html"))
                         && assetEquals(c, "phone/phone-mcp.js", new File(dest, "phone-mcp.js"))) {
                     return false;

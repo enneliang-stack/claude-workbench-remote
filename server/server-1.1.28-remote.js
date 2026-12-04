@@ -14,16 +14,19 @@ const fsp = fs.promises;
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { once } = require('node:events');
 const { fileURLToPath } = require('url');
 const { spawn, execFile } = require('child_process');
 const refDigest = require('./public/ref-digest.js');
 const { compactEdit, validToolIds, readEditDiff } = require('./edit-preview.js');
 const { planMove, applyMove, settleMove, conflict } = require('./conversation-move.js');
 const { createPinnedHistory } = require('./pinned-history.js');
+const { createQuotePositions } = require('./quote-positions.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const DATA_DIR = path.join(ROOT, 'data');
+const quotePositions = createQuotePositions(DATA_DIR, id => !deletingConversations.has(id) && !!lookupConv(id));
 const TOOL_IMAGE_DIR = path.join(DATA_DIR, 'tool-images');
 const TOOL_IMAGE_MAX_PER_RESULT = 4;
 const TOOL_IMAGE_MERGE_GAP_MS = 60000;        // 连续读图间隔在此时间内视为同一批，追加到上一张卡
@@ -1189,6 +1192,7 @@ async function deleteConversationsUnder(target) {
     if (state.lastConversation === id) state.lastConversation = null;
     sessionFileCache.delete(id);
     pollSessionSearches.delete(id);
+    quotePositions.remove(id);
     dropTurnMeta(id);
     titleAttempts.delete(id);
     titleSkipped.delete(id);
@@ -2829,13 +2833,190 @@ function scheduledTasksIn(cwd) {
   return data && Array.isArray(data.tasks) ? data.tasks : [];
 }
 
-function isActiveScheduledTask(t, sessionId, now = Date.now()) {
-  if (!t || !t.id) return false;
-  if (t.createdBySessionId && t.createdBySessionId !== sessionId) return false;
-  if (t.recurring === false && t.lastFiredAt) return false;
+function registeredScheduledTask(t, sessionId) {
+  return !!(t && t.id && (!t.createdBySessionId || t.createdBySessionId === sessionId) && (t.recurring || !t.lastFiredAt));
+}
+
+function scheduledTaskExpiresAt(t) {
   const created = Number(t.createdAt) || 0;
-  if (t.recurring !== false && created && now - created > 7 * 24 * 3600 * 1000) return false;
-  return true;
+  const maxAge = t.maxAgeMs ?? 7 * 24 * 3600 * 1000;
+  return t.recurring && !t.permanent && created > 0 && Number(maxAge) > 0 ? created + Number(maxAge) : null;
+}
+
+function isActiveScheduledTask(t, sessionId, now = Date.now()) {
+  if (!registeredScheduledTask(t, sessionId)) return false;
+  const expires = scheduledTaskExpiresAt(t);
+  return expires === null || now <= expires;
+}
+
+// CLI 的持久任务按项目存储。变更只接受服务器登记的会话目录和任务版本。
+function scheduleIssue(message, status = 409) {
+  return Object.assign(new Error(message), { status });
+}
+
+function scheduledTaskRevision(cwd, task) {
+  return crypto.createHash('sha256').update(JSON.stringify([path.resolve(cwd), task.id,
+    task.createdBySessionId, task.createdUnderSignIn, task.createdAt, task.cron, task.prompt,
+    !!task.recurring, !!task.permanent, task.plugin, task.maxAgeMs])).digest('hex');
+}
+
+function regularScheduleFile(cwd, allowMissing = false) {
+  const root = fs.realpathSync(cwd);
+  const dir = path.join(root, '.claude');
+  const file = path.join(dir, 'scheduled_tasks.json');
+  const dirStat = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (dirStat && !dirStat.isDirectory()) throw scheduleIssue('任务目录使用了链接或不是文件夹');
+  const fileStat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (fileStat && !fileStat.isFile()) {
+    throw scheduleIssue('任务文件使用了链接，无法在工作台直接修改');
+  }
+  if (!allowMissing && !fileStat) throw scheduleIssue('项目中已没有此任务，请重新打开详情', 404);
+  return file;
+}
+
+function parseScheduleCron(value) {
+  const fields = typeof value === 'string' && value.length <= 1024 ? value.trim().split(/\s+/) : [];
+  const bounds = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]];
+  if (fields.length !== 5) return null;
+  const values = fields.map(() => new Set());
+  for (const [i, field] of fields.entries()) {
+    const [min, max] = bounds[i];
+    for (const part of field.split(',')) {
+      const match = /^(\*|\d+)(?:-(\d+))?(?:\/(\d+))?$/.exec(part);
+      if (!match) return null;
+      const [, start, end, step] = match;
+      if (step !== undefined && (Number(step) < 1 || (start !== '*' && end === undefined))) return null;
+      if (start === '*') {
+        if (end !== undefined) return null;
+      } else if (+start < min || +start > max || (end !== undefined && (+end < +start || +end > max))) return null;
+      const low = start === '*' ? min : Number(start);
+      const high = start === '*' ? (i === 4 ? 6 : max) : Number(end ?? start);
+      for (let n = low; n <= high; n += Number(step || 1)) values[i].add(i === 4 && n === 7 ? 0 : n);
+    }
+  }
+  // 和 CLI 一样，日期和星期都有限制时取并集。排除没有任何真实日期的组合（例如 2 月 30 日）。
+  const maxDays = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (values[4].size === 7 && ![...values[3]].some(month => [...values[2]].some(day => day <= maxDays[month - 1]))) return null;
+  return fields.join(' ');
+}
+
+function scheduledInput(body) {
+  const cron = parseScheduleCron(body?.cron);
+  if (!cron) throw scheduleIssue('运行时间格式无效，请检查分钟、小时、日期、月份和星期', 400);
+  if (typeof body.prompt !== 'string' || !body.prompt.trim() || typeof body.recurring !== 'boolean' ||
+      (body.permanent !== undefined && typeof body.permanent !== 'boolean')) {
+    throw scheduleIssue('请填写任务内容并选择执行次数', 400);
+  }
+  return cron;
+}
+
+function writeScheduleFile(cwd, file, original, doc) {
+  const content = JSON.stringify(doc, null, 2) + '\n';
+  if (Buffer.byteLength(content) > 1024 * 1024) throw scheduleIssue('任务内容超过 CLI 任务文件的 1 MiB 限制', 400);
+  if (original === null) fs.mkdirSync(path.dirname(file), { recursive: true });
+  regularScheduleFile(cwd, original === null);
+  const tmp = path.join(path.dirname(file), '.scheduled-' + crypto.randomUUID() + '.tmp');
+  const fd = fs.openSync(tmp, 'wx', original === null ? 0o600 : fs.statSync(file).mode & 0o777);
+  try {
+    try { fs.writeFileSync(fd, content); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    if (regularScheduleFile(cwd, original === null) !== file) throw scheduleIssue('任务目录已改变，请重试');
+    if (original === null) {
+      // 首次创建也不能替换同时由 CLI 创建的文件。部分 Android 共享存储不支持硬链接。
+      try { fs.linkSync(tmp, file); }
+      catch (e) {
+        if (!['EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'].includes(e.code)) throw e;
+        fs.copyFileSync(tmp, file, fs.constants.COPYFILE_EXCL);
+      }
+    } else {
+      if (!fs.readFileSync(file).equals(original)) throw scheduleIssue('任务文件已更新，请重新打开详情再试');
+      fs.renameSync(tmp, file);
+    }
+  } catch (e) {
+    if (e.code === 'EEXIST') throw scheduleIssue('任务文件刚刚更新，请重试');
+    throw e;
+  } finally { fs.rmSync(tmp, { force: true }); }
+  workbenchStatusRevision++;
+  workbenchStatusCache.clear();
+}
+
+function changeScheduledTask(conv, method, body) {
+  if (movingConversations.has(conv.id) || deletingConversations.has(conv.id) ||
+      state.conversations[conv.id]?.pendingMove || folderBeingDeleted(conv.cwd)) throw scheduleIssue('会话目录正在变更，请稍后重试');
+  const create = method === 'POST';
+  if (!create && (!body || typeof body.id !== 'string' || typeof body.revision !== 'string' || !body.revision)) {
+    throw scheduleIssue('缺少任务版本，请返回详情后重试', 400);
+  }
+  const file = regularScheduleFile(conv.cwd, create);
+  let original = null;
+  try { original = fs.readFileSync(file); } catch (e) { if (!create || e.code !== 'ENOENT') throw e; }
+  let doc = original === null ? { tasks: [] } : null;
+  if (original !== null) try { doc = JSON.parse(original.toString('utf8').replace(/^\uFEFF/, '')); } catch {}
+  if (!Array.isArray(doc?.tasks)) throw scheduleIssue('任务文件无法解析，已保留原文件');
+  if (create) {
+    const cron = scheduledInput(body);
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(body.requestId || '')) {
+      throw scheduleIssue('新增请求编号无效，请重新打开新增窗口', 400);
+    }
+    const permanent = body.recurring && body.permanent !== false;
+    const hash = crypto.createHash('sha256').update(JSON.stringify([cron, body.prompt, body.recurring, permanent])).digest('hex');
+    const record = ensureConvState(conv.id);
+    if (!record) throw scheduleIssue('会话不存在', 404);
+    const receipts = record.scheduleCreateRequests ||= {};
+    const prior = receipts[body.requestId];
+    if (prior) {
+      if (prior.hash !== hash) throw scheduleIssue('同一个新增请求的内容已改变，请重新打开新增窗口');
+      if (!doc.tasks.some(t => t?.id === prior.id && t.createdBySessionId === conv.id)) {
+        throw scheduleIssue('此前已提交过此请求，任务现已不存在或已重新排期，请核对当前列表');
+      }
+      return prior.id;
+    }
+    const runner = runners.get(conv.id);
+    const sessionCount = runner?.child && !runner.child.killed ? [...runner.sessionCronIds.values()].filter(t => t.expiresAt > Date.now()).length : 0;
+    if (doc.tasks.length + sessionCount >= 50) throw scheduleIssue('计划任务已达到 50 个，请先删除不再需要的任务');
+    let id;
+    do { id = crypto.randomUUID().slice(0, 8); } while (doc.tasks.some(t => t?.id === id));
+    doc.tasks.push({ id, cron, prompt: body.prompt, createdAt: Date.now(), createdBySessionId: conv.id,
+      createdByPid: runners.get(conv.id)?.child?.pid || process.pid, createdInProject: conv.cwd,
+      ...(body.recurring && { recurring: true }), ...(permanent && { permanent: true }) });
+    // 先持久记录请求。重启后迟到的重试也不能重新创建已触发或被用户删除的任务。
+    receipts[body.requestId] = { id, hash };
+    try {
+      persistConversationState();
+      writeScheduleFile(conv.cwd, file, original, doc);
+    } catch (err) {
+      delete receipts[body.requestId];
+      persistConversationState();
+      throw err;
+    }
+    return id;
+  }
+  const matches = doc.tasks.filter(t => t?.id === body.id);
+  if (!matches.length) throw scheduleIssue('计划任务已删除或不在当前项目，请重新打开详情', 404);
+  const task = matches[0];
+  if (!registeredScheduledTask(task, conv.id)) throw scheduleIssue('该任务不在此会话的计划中', 404);
+  if (matches.length !== 1 || scheduledTaskRevision(conv.cwd, task) !== body.revision) {
+    throw scheduleIssue('任务已发生变化，请重新打开详情再试');
+  }
+  if (method === 'DELETE') doc.tasks.splice(doc.tasks.indexOf(task), 1);
+  else {
+    const cron = scheduledInput(body);
+    if (cron !== String(task.cron || '').trim().replace(/\s+/g, ' ') || body.recurring !== !!task.recurring) {
+      // CLI 缓存每个 ID 的下次触发时间。修改规则相当于从此时重新安排。
+      do { task.id = crypto.randomUUID().slice(0, 8); } while (doc.tasks.some(t => t !== task && t?.id === task.id));
+      task.createdAt = Date.now();
+      delete task.lastFiredAt;
+    }
+    task.cron = cron;
+    task.prompt = body.prompt;
+    if (body.recurring) task.recurring = true; else delete task.recurring;
+    if (!body.recurring || body.permanent === false) delete task.permanent;
+    else if (body.permanent) task.permanent = true;
+  }
+  writeScheduleFile(conv.cwd, file, original, doc);
+}
+
+function cronToolTaskId(result) {
+  return String(result || '').match(/\b(?:job|one-shot task)\s+([A-Za-z0-9_-]{4,})/i)?.[1] || '';
 }
 
 class Runner {
@@ -2864,6 +3045,7 @@ class Runner {
     this.pendingWake = new Map();
     // 非持久 Cron 任务只存在 CLI 内存里，进程被杀就没了；记下它们的有效期
     this.pendingCron = new Map();
+    this.activeCliTasks = new Set();
     this.sessionCronIds = new Map();
     this.seq = 0;
     // 当前这轮的实时快照：切走再切回来时用它恢复正在流式输出的内容
@@ -3080,6 +3262,10 @@ class Runner {
 
     const child = spawnClaude(args, this.cwd);
     this.child = child;
+    this.activeCliTasks.clear();
+    this.scheduleWatcher = scheduledTasksIn(this.cwd).length > 0;
+    this.sessionCronIds.clear();
+    this.pendingCron.clear();
     this.lastCostUsd = 0;   // 新进程的累计费用从头算
 
     child.stdout.setEncoding('utf8');
@@ -3142,6 +3328,9 @@ class Runner {
       this.clearAsks();
       this.stopping = false;
     });
+    try { await once(child, 'spawn'); }
+    catch (err) { throw new Error('无法启动 Claude：' + err.message); }
+    if (this.child !== child || child.killed) throw new Error('此次 CLI 启动已取消');
   }
 
   handle(ev) {
@@ -3163,6 +3352,10 @@ class Runner {
           compactResult: ev.compact_result || ev.compactResult || null,
           compactError: ev.compact_error || ev.compactError || null
         });
+      } else if (ev.subtype === 'task_started' || ev.subtype === 'task_progress' || ev.subtype === 'task_notification') {
+        const id = ev.task_id || ev.taskId;
+        if (id && ev.subtype === 'task_notification') this.activeCliTasks.delete(id);
+        else if (id) this.activeCliTasks.add(id);
       } else if (ev.subtype === 'thinking_tokens') {
         this.emit({ t: 'thinking_tokens', n: ev.estimated_tokens || 0 });
       } else if (ev.subtype === 'compact_boundary') {
@@ -3256,11 +3449,8 @@ class Runner {
         }
         if (b && b.type === 'tool_use') {
           const key = 'tool:' + b.id;
-          if (b.name === 'CronCreate') {
-            this.pendingCron.set(b.id, b.input || {});
-          } else if (b.name === 'CronDelete') {
-            const id = String((b.input && b.input.id) || '').trim();
-            if (id) this.sessionCronIds.delete(id);
+          if (b.name === 'CronCreate' || b.name === 'CronDelete') {
+            this.pendingCron.set(b.id, { name: b.name, input: b.input || {} });
           }
           if (b.name === 'ScheduleWakeup') {
             const input = b.input || {};
@@ -3307,21 +3497,28 @@ class Runner {
             if (this.pendingWake.has(b.tool_use_id)) {
               const at = this.pendingWake.get(b.tool_use_id);
               this.pendingWake.delete(b.tool_use_id);
-              if (!b.is_error) this.wakeAt = Math.max(this.wakeAt, at);
+              if (!b.is_error) {
+                this.wakeAt = Math.max(this.wakeAt, at);
+                this.scheduleWatcher = true;
+              }
             }
             const content = truncate(toolResultText(b.content), 24000);
             if (this.pendingCron.has(b.tool_use_id)) {
-              const input = this.pendingCron.get(b.tool_use_id) || {};
+              const { name, input } = this.pendingCron.get(b.tool_use_id);
               this.pendingCron.delete(b.tool_use_id);
               if (!b.is_error) {
-                const m = String(content || '').match(/job\s+([A-Za-z0-9_-]{4,})/i);
-                if (m) {
+                const id = cronToolTaskId(content);
+                if (name === 'CronCreate' && id) this.scheduleWatcher = true;
+                if (name === 'CronDelete') this.sessionCronIds.delete(input.id);
+                else if (id && !input.durable && !/persisted to .*scheduled_tasks\.json/i.test(content)) {
                   const recurring = input.recurring !== false;
-                  this.sessionCronIds.set(m[1], {
+                  this.sessionCronIds.set(id, {
                     createdAt: Date.now(),
                     expiresAt: Date.now() + (recurring ? 7 * 24 * 3600 * 1000 : 24 * 3600 * 1000)
                   });
                 }
+                workbenchStatusRevision++;
+                workbenchStatusCache.delete(this.id);
               }
             }
             const toolBlock = this.live && this.live.blocks.find(x =>
@@ -4159,6 +4356,7 @@ function localModels() {
 // ---------------------------------------------------------------- 工作台状态
 
 const workbenchStatusCache = new Map();
+let workbenchStatusRevision = 0;
 const WORKBENCH_STATUS_TTL = 3000;
 
 function clipStr(s, n) {
@@ -4264,6 +4462,52 @@ async function resumeScheduledRunners() {
   }
 }
 
+// 首次外部写入的任务不会唤醒一个以空目录启动的 CLI。等待现有工作结束后，
+// 以原会话重新打开 stdin，CLI 会从磁盘装入任务，无需发送模型消息。
+const scheduleStarts = new Map();
+const scheduleRetries = new Map();
+function retryScheduleStart(id, delay = 2000) {
+  if (scheduleRetries.has(id)) return;
+  const timer = setTimeout(() => {
+    scheduleRetries.delete(id);
+    const conv = lookupConv(id);
+    if (!conv || !scheduledTasksIn(conv.cwd).some(t => registeredScheduledTask(t, id))) return;
+    activateSchedule(conv).catch(() => retryScheduleStart(id, 30000));
+  }, delay);
+  timer.unref?.();
+  scheduleRetries.set(id, timer);
+}
+
+async function activateSchedule(conv) {
+  if (scheduleStarts.has(conv.id)) return scheduleStarts.get(conv.id);
+  const start = (async () => {
+    const r = runnerFor(conv);
+    if (r.launching) await r.launching;
+    if (r.child && !r.child.killed) {
+      if (r.scheduleWatcher || r.wakeAt > Date.now() || [...r.sessionCronIds.values()].some(t => t.expiresAt > Date.now())) return 'active';
+      if (r.busy || r.starting || r.pendingSteers.length || r.pendingPerms.size ||
+          r.pendingWake.size || r.pendingCron.size || r.activeCliTasks.size) {
+        retryScheduleStart(conv.id);
+        return 'pending';
+      }
+      const previous = r.child;
+      const exited = waitChildExit(previous);
+      r.kill();
+      await exited;
+      if (previous.exitCode === null && previous.signalCode == null) throw new Error('旧调度进程尚未退出');
+    }
+    if (lookupConv(conv.id)?.cwd !== conv.cwd || !scheduledTasksIn(conv.cwd).some(t => registeredScheduledTask(t, conv.id))) {
+      throw new Error('会话或任务已改变');
+    }
+    if (!r.child || r.child.killed) await r.ensure(conv);
+    if (!r.busy) r.scheduleIdleKill();
+    return 'active';
+  })();
+  scheduleStarts.set(conv.id, start);
+  try { return await start; }
+  finally { if (scheduleStarts.get(conv.id) === start) scheduleStarts.delete(conv.id); }
+}
+
 async function buildWorkbenchStatus(conv) {
   const errors = [];
   const file = await findSessionFile(conv.id);
@@ -4293,41 +4537,67 @@ async function buildWorkbenchStatus(conv) {
   }
 
   // 计划任务：项目 .claude/scheduled_tasks.json + 会话里的 Cron/ScheduleWakeup 记录
-  const durableFiles = [...new Set([statusCwd, conv.cwd].filter(Boolean))]
-    .map(cwd => path.join(cwd, '.claude', 'scheduled_tasks.json'));
+  const durableCwds = [...new Set([statusCwd, conv.cwd].filter(Boolean))];
+  let canCreate = false;
+  try {
+    const dir = path.dirname(regularScheduleFile(conv.cwd, true));
+    fs.accessSync(fs.existsSync(dir) ? dir : conv.cwd, fs.constants.W_OK);
+    canCreate = stateWritable;
+  } catch { /* 只读或已移除的项目不能创建文件 */ }
+  const durableFiles = durableCwds.map(cwd => path.join(cwd, '.claude', 'scheduled_tasks.json'));
   const durableById = new Map();
-  for (const f of durableFiles) {
-    const data = readJsonFile(f);
-    const list = data && Array.isArray(data.tasks) ? data.tasks : [];
+  for (const cwd of durableCwds) {
+    const list = scheduledTasksIn(cwd);
+    const idCounts = new Map();
+    for (const t of list) if (t?.id) idCounts.set(t.id, (idCounts.get(t.id) || 0) + 1);
+    let folderIssue = '';
+    if (list.length) {
+      if (path.relative(conv.cwd, cwd) !== '') folderIssue = '任务来自会话之前的目录，请在所属项目中管理';
+      else try { regularScheduleFile(cwd); } catch { folderIssue = '任务文件不可直接写入，请在所属项目中管理'; }
+    }
     for (const t of list) {
-      if (!isActiveScheduledTask(t, conv.id)) continue;
+      if (!registeredScheduledTask(t, conv.id)) continue;
+      const readOnlyReason = folderIssue || (idCounts.get(t.id) > 1 ? '项目里有多个同名任务 ID，请先核对任务文件' : '');
       durableById.set(t.id, {
         id: t.id,
-        cron: clipStr(t.cron, 80),
-        prompt: clipStr(t.prompt, 240),
-        recurring: t.recurring !== false,
+        cron: String(t.cron || ''),
+        prompt: String(t.prompt || ''),
+        recurring: !!t.recurring,
         permanent: !!t.permanent,
         createdAt: Number(t.createdAt) || null,
+        expiresAt: scheduledTaskExpiresAt(t),
         lastFiredAt: Number(t.lastFiredAt) || null,
         createdInProject: t.createdInProject || '',
-        source: 'durable'
+        source: 'durable',
+        editable: !readOnlyReason,
+        readOnlyReason,
+        revision: readOnlyReason ? undefined : scheduledTaskRevision(cwd, t)
       });
     }
   }
   const transcriptCron = new Map();
   for (const c of toolCalls) {
+    if (c.isError) continue;
     if (c.name === 'CronCreate') {
-      const m = String(c.result || '').match(/job\s+([A-Za-z0-9_-]{4,})/i);
-      const id = m ? m[1] : (c.id || '');
+      const id = cronToolTaskId(c.result);
+      if (!id || c.input.durable || /persisted to .*scheduled_tasks\.json/i.test(c.result)) continue;
+      const info = runner?.sessionCronIds.get(id);
+      const manageInSession = !!(runner?.child && !runner.child.killed && info?.expiresAt > Date.now());
+      const createdAt = Date.parse(c.ts) || null;
+      const days = Number(String(c.result || '').match(/auto-expires after (\d+(?:\.\d+)?) days?\b/i)?.[1]);
       transcriptCron.set(id, {
         id,
-        cron: clipStr(c.input.cron, 80),
-        prompt: clipStr(c.input.prompt, 240),
+        cron: String(c.input.cron || ''),
+        prompt: String(c.input.prompt || ''),
         recurring: c.input.recurring !== false,
-        durable: !!c.input.durable,
-        createdAt: Date.parse(c.ts) || null,
-        result: clipStr(c.result, 200),
-        source: 'session'
+        durable: false,
+        createdAt,
+        expiresAt: createdAt && days > 0 && c.input.recurring !== false ? createdAt + days * 86400000 : null,
+        result: truncate(c.result, 200),
+        source: 'session',
+        editable: false,
+        manageInSession,
+        readOnlyReason: manageInSession ? '临时任务在当前 CLI 进程内运行，可通过此会话修改或取消' : '会话创建记录，当前未确认任务仍在运行'
       });
     } else if (c.name === 'CronDelete') {
       const id = String(c.input.id || '').trim();
@@ -4337,16 +4607,15 @@ async function buildWorkbenchStatus(conv) {
   const scheduledTasks = [...durableById.values()];
   for (const t of transcriptCron.values()) {
     if (durableById.has(t.id)) continue;
-    if (durableById.size && [...durableById.values()].some(d => d.cron === t.cron && d.prompt === t.prompt)) continue;
     scheduledTasks.push(t);
   }
   const wakeups = toolCalls
-    .filter(c => c.name === 'ScheduleWakeup')
+    .filter(c => c.name === 'ScheduleWakeup' && !c.isError)
     .slice(-8)
     .map(c => ({
       delaySeconds: Number(c.input.delaySeconds) || null,
-      reason: clipStr(c.input.reason, 100),
-      prompt: clipStr(c.input.prompt, 160),
+      reason: String(c.input.reason || ''),
+      prompt: String(c.input.prompt || ''),
       stop: !!c.input.stop,
       noop: !!c.input.noop,
       ts: c.ts || null
@@ -4438,7 +4707,11 @@ async function buildWorkbenchStatus(conv) {
       version: parsed.version || ''
     },
     scheduled: {
-      tasks: scheduledTasks.slice(0, 30),
+      canCreate,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      tasks: scheduledTasks,
+      taskCount: scheduledTasks.length,
+      historyCount: scheduledTasks.filter(t => t.source === 'session' && !t.manageInSession).length,
       wakeups,
       durableFiles: durableFiles.filter(f => fs.existsSync(f)),
       errors: []
@@ -4461,20 +4734,53 @@ async function handleApi(req, res, url) {
   const token = requestToken(req, url);
   if (token !== TOKEN) return json(res, { error: '未授权' }, 401);
 
+  if (p === '/api/scheduled-task' && ['POST', 'PATCH', 'DELETE'].includes(req.method)) {
+    const conv = lookupConv(String(url.searchParams.get('conv') || ''));
+    if (!conv) return json(res, { error: '会话不存在' }, 404);
+    let body;
+    try { body = await readJson(req, 1280 * 1024); } catch (e) { return json(res, { error: e.message }, 400); }
+    try {
+      if (lookupConv(conv.id)?.cwd !== conv.cwd) throw scheduleIssue('会话目录已改变，请重新打开详情');
+      const id = changeScheduledTask(conv, req.method, body);
+      if (req.method === 'POST') {
+        try {
+          const activation = await activateSchedule(conv);
+          return json(res, { ok: true, id, activation, ...(activation === 'pending' && { message: '任务已保存，当前会话空闲后启用调度' }) });
+        } catch (e) {
+          retryScheduleStart(conv.id, 30000);
+          return json(res, { ok: false, saved: true, id, error: '任务已保存，暂未启动调度：' + e.message + '。可重试启动。' }, 503);
+        }
+      }
+      return json(res, { ok: true });
+    } catch (e) {
+      if (e.code === 'ENOENT') return json(res, { error: '项目中已没有此任务，请重新打开详情' }, 404);
+      return json(res, { error: e.status ? e.message : '无法写入计划任务文件：' + e.message }, e.status || 500);
+    }
+  }
+
   if (p === '/api/workbench-status' && req.method === 'GET') {
     const id = String(url.searchParams.get('conv') || '');
     const conv = lookupConv(id);
     if (!conv) return json(res, { error: '会话不存在' }, 404);
-    const cached = workbenchStatusCache.get(id);
-    if (cached && Date.now() - cached.at < WORKBENCH_STATUS_TTL) return json(res, cached.data);
+    const details = url.searchParams.get('scheduleDetails') === '1';
     try {
-      const data = await buildWorkbenchStatus(conv);
-      workbenchStatusCache.set(id, { at: Date.now(), data });
-      if (workbenchStatusCache.size > 30) {
-        const first = workbenchStatusCache.keys().next().value;
-        if (first) workbenchStatusCache.delete(first);
+      let cached = workbenchStatusCache.get(id);
+      if (!cached || Date.now() - cached.at >= WORKBENCH_STATUS_TTL) {
+        let data, revision;
+        do {
+          revision = workbenchStatusRevision;
+          data = await buildWorkbenchStatus(conv);
+        } while (revision !== workbenchStatusRevision);
+        const schedule = data.scheduled;
+        const overview = { ...data, scheduled: { ...schedule,
+          tasks: schedule.tasks.slice(0, 30).map(t => ({ ...t, prompt: truncate(t.prompt, 240) })),
+          wakeups: schedule.wakeups.map(w => ({ ...w, reason: truncate(w.reason, 100), prompt: truncate(w.prompt, 160) }))
+        } };
+        cached = { at: Date.now(), data, overview };
+        workbenchStatusCache.set(id, cached);
+        if (workbenchStatusCache.size > 30) workbenchStatusCache.delete(workbenchStatusCache.keys().next().value);
       }
-      return json(res, data);
+      return json(res, details ? cached.data : cached.overview);
     } catch (e) {
       return json(res, { error: '读取工作台状态失败：' + e.message }, 500);
     }
@@ -4817,6 +5123,21 @@ async function handleApi(req, res, url) {
     return;
   }
 
+  if (p === '/api/quote-positions' && (req.method === 'GET' || req.method === 'POST')) {
+    try {
+      if (req.method === 'GET') {
+        const position = quotePositions.get(Object.fromEntries(url.searchParams));
+        return position ? json(res, position) : json(res, { error: '引用位置不存在' }, 404);
+      }
+      let body;
+      try { body = await readJson(req, 192 * 1024); }
+      catch (err) { return json(res, { error: err.message }, err.message === '请求体过大' ? 413 : 400); }
+      return json(res, quotePositions.save(body?.records));
+    } catch (err) {
+      return json(res, { error: err.status ? err.message : '读写引用位置失败' }, err.status || 500);
+    }
+  }
+
   if (p === '/api/edit-diff' && req.method === 'POST') {
     let body;
     try { body = await readJson(req, 40 * 1024); }
@@ -5008,6 +5329,7 @@ async function handleApi(req, res, url) {
       if (state.lastConversation === id) state.lastConversation = null;
       sessionFileCache.delete(id);
       pollSessionSearches.delete(id);
+      quotePositions.remove(id);
       dropTurnMeta(id);
       saveState();
       broadcast({ t: 'conv_removed', id });
