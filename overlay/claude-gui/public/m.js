@@ -7739,7 +7739,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   // Bind the text block to its transcript message before grouping changes its position.
   const mobileQuoteBlockIds = new WeakMap();
   const mobileQuoteMarks = new Map();
-  const mobileQuoteSpaced = new Set();
+  const mobileGraphemes = globalThis.Intl?.Segmenter && new Intl.Segmenter();
   let mobileQuoteLayer, mobileQuoteFrame = 0, mobileQuoteRevision = 0, mobileQuoteEntriesDirty = true;
   let mobileMarkedSource = null, mobileQuoteJumpSeq = 0, mobileQuoteFlashTimer = 0, mobileFlashRange = null;
 
@@ -7931,12 +7931,13 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (!range) { layer?.remove(); return; }
     if (!layer) { layer = el('div', key); mobileQuoteLayer.prepend(layer); }
     layer.replaceChildren();
-    const view = $('#messages').getBoundingClientRect();
+    const view = $('#messages').getBoundingClientRect(), bounds = mobileQuoteLayer.getBoundingClientRect();
     for (const r of mobileRangeRects(range)) {
       const top = Math.max(r.top, view.top), bottom = Math.min(r.bottom, view.bottom);
       if (bottom <= top) continue;
       const rect = el('i', 'quote-highlight-rect');
-      Object.assign(rect.style, { left: r.left + 'px', top: top + 'px', width: r.width + 'px', height: bottom - top + 'px' });
+      Object.assign(rect.style, { left: (r.left - bounds.left) + 'px', top: (top - bounds.top) + 'px',
+        width: r.width + 'px', height: (bottom - top) + 'px' });
       layer.appendChild(rect);
     }
   }
@@ -7972,21 +7973,65 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       for (let s = row.nextElementSibling; s && s.getBoundingClientRect().top < line.bottom + reach; s = s.nextElementSibling) visit(s);
       mark.obstacles = { revision: mobileQuoteRevision, right, width: view.width, rects };
     }
-    const rows = mark.obstacles.rects.concat(placed.map(p => ({ x: p.x, right: p.x + size, y: p.y - top, bottom: p.y - top + size })));
+    // The badge keeps its height above the line even as the transcript scrolls past the header.
+    const relativeY = -size - 2, y = top + relativeY;
+    const overlap = mark.obstacles.rects.filter(r => r.bottom + 1 > relativeY && r.y < relativeY + size + 1)
+      .concat(placed.filter(p => p.y + size + 1 > y && p.y < y + size + 1)
+        .map(p => ({ x: p.x, right: p.x + size })));
+    const positions = [ideal, ...overlap.flatMap(r => [Math.floor(r.x - size - 2), Math.ceil(r.right + 2)])];
     let best, distance = Infinity;
-    for (const level of [-size - 2, (line.height - size) / 2, line.height + 2]) {
-      const y = Math.round(Math.min(view.bottom - size - 1, Math.max(view.top + 1, top + level)));
-      const overlap = rows.filter(r => r.bottom + top + 1 > y && r.y + top < y + size + 1);
-      const positions = [ideal, ...overlap.flatMap(r => [Math.floor(r.x - size - 2), Math.ceil(r.right + 2)])];
-      for (const x of positions) {
-        const d = (x - ideal) ** 2 + (y - top + size + 2) ** 2;
-        if (d >= distance || x < view.left + 1 || x + size > view.right - 1 ||
-            overlap.some(r => r.right + 1 > x && r.x < x + size + 1)) continue;
-        best = { x, y };
-        distance = d;
-      }
+    for (const x of positions) {
+      const d = Math.abs(x - ideal);
+      if (d >= distance || x < view.left + 1 || x + size > view.right - 1 ||
+          overlap.some(r => r.right + 1 > x && r.x < x + size + 1)) continue;
+      best = { x, y, nearCorner: d <= size / 2 };
+      distance = d;
     }
     return best;
+  }
+
+  // An empty inline box after the first glyph raises just its line's ascent.
+  // Splitting a Text node preserves live selection ranges and their character offsets.
+  function addMobileQuoteSpace(mark, rise) {
+    const range = mark.range, probe = new Range();
+    const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+    walker.currentNode = range.startContainer;
+    for (let node = walker.currentNode; node; node = walker.nextNode()) {
+      if (node.nodeType !== Node.TEXT_NODE || !range.intersectsNode(node)) continue;
+      const start = node === range.startContainer ? range.startOffset : 0;
+      const end = node === range.endContainer ? range.endOffset : node.length;
+      const segments = mobileGraphemes?.segment(node.data);
+      for (let at = start; at < end;) {
+        const glyph = segments?.containing(at);
+        // Older WebViews may lack Intl.Segmenter. Keep combining marks and joined emoji together.
+        const next = glyph ? glyph.index + glyph.segment.length : at +
+          node.data.slice(at).match(/^(?:\p{Regional_Indicator}{2}|[\s\S])(?:\p{Mark}|\p{Emoji_Modifier}|\u200d[\s\S])*/u)[0].length;
+        probe.setStart(node, at);
+        probe.setEnd(node, Math.min(end, next));
+        at = next;
+        const rect = probe.getBoundingClientRect();
+        if (!rect.width || !rect.height) continue;
+        const after = at < node.length ? node.splitText(at) : node.nextSibling;
+        const space = el('span', 'mobile-quote-line-space');
+        space.setAttribute('aria-hidden', 'true');
+        space.style.verticalAlign = rise + 'px';
+        node.parentNode.insertBefore(space, after);
+        mark.space = space;
+        return true;
+      }
+      if (node === range.endContainer) break;
+    }
+    return false;
+  }
+
+  function clearMobileQuoteSpace(mark) {
+    const parent = mark.space?.parentNode;
+    if (!parent) return;
+    const splitText = mark.space.previousSibling?.nodeType === Node.TEXT_NODE && mark.space.nextSibling?.nodeType === Node.TEXT_NODE;
+    mark.space.remove();
+    mark.space = null;
+    if (splitText) parent.normalize();
+    mobileQuoteRevision++;
   }
 
   function layoutMobileQuoteMarks() {
@@ -8014,27 +8059,31 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         mark.button.setAttribute('aria-label', '编辑引用 #' + entry.q.number + (entry.ownerTitle ? ' · ' + entry.ownerTitle : ''));
       }
       for (const [key, mark] of mobileQuoteMarks) if (!seen.has(key)) {
+        clearMobileQuoteSpace(mark);
         mark.button.remove();
         mobileQuoteMarks.delete(key);
       }
     }
-    const view = box.getBoundingClientRect(), placed = [], clearance = new Set();
-    let editRange = null, spaceChanged = false, viewportAnchor;
+    const view = box.getBoundingClientRect(), placed = [], needsSpace = new Map();
+    const layer = mobileQuoteLayer.getBoundingClientRect();
+    mobileQuoteLayer.style.clipPath = `inset(${view.top - layer.top}px ${layer.right - view.right}px ${layer.bottom - view.bottom}px ${view.left - layer.left}px)`;
+    let editRange = null, viewportAnchor;
     for (const mark of mobileQuoteMarks.values()) {
       if (mark.revision !== mobileQuoteRevision && (!mark.range || !mark.start?.isConnected || !mark.end?.isConnected)) {
         mark.range = resolveMobileQuote(mark.entry.q);
-        mark.start = mark.range?.startContainer;
-        mark.end = mark.range?.endContainer;
+        if (!mark.range) clearMobileQuoteSpace(mark);
       }
+      mark.start = mark.range?.startContainer;
+      mark.end = mark.range?.endContainer;
       mark.revision = mobileQuoteRevision;
       const range = mark.range, btn = mark.button;
       if (range && activeMobileQuoteEditor(mark.entry)) editRange = range;
-      const block = range && mark.start.parentElement?.closest('.md-p, .md-h, .md-li, blockquote, td, th, pre.code, .tool');
-      if (block) clearance.add(block);
+      const block = range && mark.start.parentElement?.closest('.md-p, .md-h, .md-li, blockquote, td, th, pre.code, .tool, .utext');
       const rects = range ? mobileRangeRects(range) : [];
       const line = rects[0];
       const clip = mark.start?.parentElement?.closest('.utext.collapsed')?.getBoundingClientRect();
-      const onScreen = line && line.top >= view.top && line.top < view.bottom && (!clip || line.bottom <= clip.bottom);
+      const onScreen = line && line.top > view.top && line.top < view.bottom + (mark.size || 0) + 2 &&
+        (!clip || line.bottom <= clip.bottom);
       btn.hidden = !onScreen;
       if (!onScreen) continue;
       let right = line.right;
@@ -8042,29 +8091,24 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         if (Math.abs(r.top - line.top) > 2) break;
         right = Math.max(right, r.right);
       }
-      const size = btn.offsetHeight;
+      const size = mark.size = btn.offsetHeight;
       const pos = mobileQuotePosition(mark, line, right, view, size, placed);
-      if (block && !mobileQuoteSpaced.has(block) && (!pos || Math.abs(pos.x + size / 2 - right) > 40 ||
-          Math.abs(pos.y + size - line.top) > 30)) {
+      if (block && !pos?.nearCorner && !mark.space?.isConnected) {
+        needsSpace.set(mark, Math.ceil(line.height + size + 2));
         viewportAnchor ||= { range, top: line.top };
-        block.classList.add('mobile-quote-line');
-        mobileQuoteSpaced.add(block);
-        spaceChanged = true;
       }
       if (!pos) { btn.hidden = true; continue; }
-      btn.style.transform = 'translate(' + pos.x + 'px,' + pos.y + 'px)';
+      btn.hidden = pos.y + size <= view.top || pos.y >= view.bottom;
+      btn.style.transform = 'translate(' + (pos.x - layer.left) + 'px,' + (pos.y - layer.top) + 'px)';
       placed.push(pos);
     }
-    for (const old of mobileQuoteSpaced) if (!clearance.has(old)) {
-      old.classList.remove('mobile-quote-line');
-      mobileQuoteSpaced.delete(old);
-      spaceChanged = true;
+    let addedSpace = false;
+    for (const [mark, rise] of needsSpace) {
+      if (addMobileQuoteSpace(mark, rise)) addedSpace = true;
     }
-    if (spaceChanged) {
-      if (viewportAnchor) {
-        const moved = mobileRangeRects(viewportAnchor.range)[0];
-        if (moved) box.scrollTop += moved.top - viewportAnchor.top;
-      }
+    if (addedSpace) {
+      const moved = mobileRangeRects(viewportAnchor.range)[0];
+      if (moved) box.scrollTop += moved.top - viewportAnchor.top;
       mobileQuoteRevision++;
       scheduleMobileQuoteLayout();
     }

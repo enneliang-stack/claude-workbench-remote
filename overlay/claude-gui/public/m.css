@@ -1528,8 +1528,12 @@ html[data-theme="light"] .mobile-quote-markers {
 }
 .mobile-quote-markers .quote-source-marker[hidden] { display: none; }
 .mobile-quote-markers .quote-source-marker:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.mobile-quote-markers .quote-highlight-rect { position: fixed; background: var(--quote-blue); pointer-events: none; }
-#messages .mobile-quote-line { line-height: calc(1.3em + 26px); padding-top: 11px; }
+.mobile-quote-markers .quote-highlight-rect { position: absolute; background: var(--quote-blue); pointer-events: none; }
+/* A transparent edge keeps this empty inline in the line box without using any text width. */
+#messages .mobile-quote-line-space {
+  display: inline; font-size: 0; line-height: 0; border-left: 1px solid transparent; margin-left: -1px;
+  pointer-events: none; user-select: none;
+}
 ::highlight(quote-source-edit), ::highlight(quote-source-flash) { background: rgba(159,194,232,.35); color: #fff; }
 html[data-theme="light"] ::highlight(quote-source-edit), html[data-theme="light"] ::highlight(quote-source-flash) {
   background: rgba(95,135,175,.28); color: #1d2733;
