@@ -1,12 +1,12 @@
 {
-  "versionCode": 240,
-  "versionName": "2.4.199",
+  "versionCode": 241,
+  "versionName": "2.4.200",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
   "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
   "fullVersionCode": 237,
   "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.199/ClaudeWorkbench-slim.apk",
-  "slimSha256": "acae6bb8899ba77aae3cd555a3695f57a5146388adef9e07803e279df4a7a509",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.200/ClaudeWorkbench-slim.apk",
+  "slimSha256": "39fea2c615cc9b8693252fc0db118d584459527b2064a3070a28455dbd69c3c1",
   "important": false,
-  "notes": "Android 2.4.199 精简更新\n\n- 修复插话把一轮拆成多段、或上下文压缩后，逐轮模型和档位回退成会话当前设置的问题；合并统计沿用最近一段实际使用的模型/档位。\n- 包含 2.4.198 的每轮统计、缓存命中率显示，以及看图双击缩放和过渡动画。\n\n手机本机资源版本 204，配套电脑客户端 1.2.130。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。首次安装或尚未安装环境仍使用 2.4.196 完整包。"
+  "notes": "Android 2.4.200 精简更新\n\n- 手机本机模式读取旧轮次时，从转录里的助手消息自动回填该轮实际使用的模型和档位，历史统计不再统一显示会话当前模型。\n- 包含 2.4.199 的逐轮合并修复，以及 2.4.198 的每轮统计、缓存命中率和看图双击缩放动画。\n\n手机本机资源版本 205，配套电脑客户端 1.2.131。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。首次安装或尚未安装环境仍使用 2.4.196 完整包。"
 }

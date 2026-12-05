@@ -1832,6 +1832,8 @@ function parseTranscript(text) {
         lastAssistant = entry;
       }
       if (msg.usage) entry.usage = msg.usage;
+      if (msg.model) entry.model = msg.model;
+      if (typeof o.effort === 'string' && o.effort) entry.effort = o.effort;
       const content = Array.isArray(msg.content) ? msg.content : [];
       for (const b of content) {
         if (!b) continue;
@@ -1998,8 +2000,8 @@ async function readTranscript(file, includeTurnMeta = true) {
     const rec = key && all[key];
     if (rec) {
       m.meta = { duration: rec.duration, costUsd: rec.costUsd, usage: rec.usage, ts: rec.ts };
-      if (rec.model) m.meta.model = rec.model;
-      if (rec.effort) m.meta.effort = rec.effort;
+      if (rec.model || m.model) m.meta.model = rec.model || m.model;
+      if (rec.effort || m.effort) m.meta.effort = rec.effort || m.effort;
       if (rec.stopped === true) m.meta.stopped = true;
     } else {
       delete m.meta;
