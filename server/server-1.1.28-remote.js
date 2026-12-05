@@ -1994,10 +1994,11 @@ async function readTranscript(file, includeTurnMeta = true) {
   if (!includeTurnMeta) return parsed;
   const all = loadTurnMeta();
   for (const m of parsed.messages) {
-    if (m.role !== 'assistant') continue;
-    const rec = all[m.id];
+    const key = m.role === 'assistant' ? m.id : m.role === 'user' && !m.steer && m.id ? 'user:' + m.id : null;
+    const rec = key && all[key];
     if (rec) {
       m.meta = { duration: rec.duration, costUsd: rec.costUsd, usage: rec.usage, ts: rec.ts };
+      if (rec.stopped === true) m.meta.stopped = true;
     } else {
       delete m.meta;
     }
@@ -3273,11 +3274,17 @@ class Runner {
         const msg = this.stopping
           ? '已停止'
           : (this.stderr.trim() || `进程退出（代码 ${code}）`);
+        // 进程被停止/异常退出时不会再收到 result，这里补上本轮用时和用量，
+        // 让历史和 PC 一样保留统计和「已停止」标记。
+        const stopped = this.stopping;
+        const startedAt = this.live && this.live.startedAt;
+        this.recordEndMeta(startedAt ? Math.max(0, Date.now() - startedAt) : null,
+          null, this.runUsage || null, stopped);
         this.live = null;
         this.emit({
           t: 'run_end',
-          stopped: this.stopping,
-          error: this.stopping ? null : msg,
+          stopped,
+          error: stopped ? null : msg,
           cost: null
         });
       }
@@ -3286,6 +3293,8 @@ class Runner {
       this.permMeta.clear();
       this.clearAsks();
       this.stopping = false;
+      this.lastAssistantId = null;
+      this.runUsage = null;
     });
     try { await once(child, 'spawn'); }
     catch (err) { throw new Error('无法启动 Claude：' + err.message); }
@@ -3513,16 +3522,9 @@ class Runner {
         this.lastCostUsd = totalCost;
       }
 
-      if (this.lastAssistantId) {
-        recordTurnMeta(this.id, {
-          assistantId: this.lastAssistantId,
-          duration: typeof ev.duration_ms === 'number' ? ev.duration_ms : null,
-          costUsd: turnCost,
-          usage: turnUsage,
-          ts: new Date().toISOString()
-        });
-      }
-      this.lastAssistantId = null;
+      this.recordEndMeta(
+        typeof ev.duration_ms === 'number' ? ev.duration_ms : null,
+        turnCost, turnUsage, this.stopping);
       this.runUsage = null;
 
       const setupFailed = ev.terminal_reason === 'turn_setup_failed';
@@ -3910,6 +3912,20 @@ class Runner {
     }
     this.pendingSteers.push(rec);
     this.emit({ t: 'user_echo', message: msg });
+  }
+
+  /** 记录本轮用时/用量；停止时没有助手输出就记到用户消息上。 */
+  recordEndMeta(duration, costUsd, usage, stopped) {
+    const assistantId = this.lastAssistantId;
+    this.lastAssistantId = null;
+    const user = this.live && this.live.users && this.live.users[0];
+    const userId = stopped && !assistantId && !user?.steer ? user?.id : null;
+    if (!assistantId && !userId) return;
+    recordTurnMeta(this.id, {
+      ...(assistantId ? { assistantId } : { userId }),
+      ...(stopped && { stopped: true }),
+      duration, costUsd, usage, ts: new Date().toISOString()
+    });
   }
 
   stop() {

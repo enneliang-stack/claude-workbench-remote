@@ -757,6 +757,7 @@ details.process[open] > summary::before { content: "▾"; }
 .download-meta { font-size: 10.5px; color: var(--faint); margin-top: 2px; }
 .download-actions { flex: 0 0 auto; display: flex; gap: 6px; }
 .turn-meta { font-size: 11px; color: var(--faint); }
+.turn-meta .warn { color: var(--accent); }
 
 /* 上下文占用颜色 */
 .chat-meta .ctx-ok { color: var(--green); }

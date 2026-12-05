@@ -1583,6 +1583,8 @@
     if (subagentUsage) out.subagentUsage = subagentUsage;
     const subUsage = sumUsageMobile(a.subUsage, b.subUsage);
     if (subUsage) out.subUsage = subUsage;
+    // 停止标记只属于最近一跳；并轮时别被后面的空 meta 抹掉。
+    if (a.stopped || b.stopped) out.stopped = true;
     return out;
   }
 
@@ -1877,13 +1879,22 @@
   function groupedHistory(list) {
     const out = [];
     let cur = null;
+    let pendingUserStop = null;
+    // 停止标记记在用户消息上、后面又没有助手输出时，单独补一条空轮次。
+    const flushUserStop = () => {
+      if (!pendingUserStop) return;
+      out.push({ role: 'assistant', id: '', blocks: [], conclusions: [],
+        meta: pendingUserStop, ts: pendingUserStop.ts });
+      pendingUserStop = null;
+    };
     for (const m of (list || historyForRender())) {
       if (m.role === 'assistant') {
         // 主轮已有最终结论才另起一组；主轮停在工具上时，通知续跑并入同一组。
         if (m.breakBefore && cur && groupHasFinalText(cur)) cur = null;
         if (!cur) {
           cur = { id: m.id, role: 'assistant', blocks: [], conclusions: [], segments: [],
-            steers: [], ts: m.ts, meta: m.meta || null };
+            steers: [], ts: m.ts, meta: m.meta || null, userStopped: !!pendingUserStop };
+          pendingUserStop = null;
           out.push(cur);
         }
         const blocks = Array.isArray(m.blocks) ? m.blocks.filter(Boolean) : [];
@@ -1911,9 +1922,14 @@
         }
       } else {
         cur = null;
+        flushUserStop();
         out.push(m);
+        // 还没等助手输出就停止：服务端把 stopped 记在用户消息上，
+        // 和 PC 一样在这一轮下面补一条「已停止」。
+        if (m.meta && m.meta.stopped) pendingUserStop = m.meta;
       }
     }
+    flushUserStop();
 
     // 和 PC 一样：最后一次过程或最后一次插话之后的文字才是最终结论；
     // 中间插话产生的白字结论收进过程。
@@ -2490,11 +2506,15 @@
     } else if (steers.length) {
       for (const s of steers) wrap.appendChild(steerInlineNode(s));
     }
+    let stoppedShown = false;
     for (const c of conclusions) {
       const node = blockNode(c.block);
       if (!node) continue;
       wrap.appendChild(node);
-      if (c.meta) wrap.appendChild(turnMetaNode(c.meta, m.blocks));
+      if (c.meta) {
+        if (c.meta.stopped) stoppedShown = true;
+        wrap.appendChild(turnMetaNode(c.meta, m.blocks));
+      }
     }
     const cwd = S.conv?.cwd || '';
     const artifacts = extractArtifactPaths(finalText, cwd);
@@ -2530,7 +2550,13 @@
     const edits = aggregateEdits(editBlocks);
     if (edits.length) wrap.appendChild(editCardNode(edits));
     // 没有分条统计时（例如旧消息没有 meta）才显示整轮合并统计。
-    if (!conclusions.some(c => c.meta) && m.meta) wrap.appendChild(turnMetaNode(m.meta, m.blocks));
+    if (!conclusions.some(c => c.meta) && m.meta) {
+      if (m.meta.stopped) stoppedShown = true;
+      wrap.appendChild(turnMetaNode(m.meta, m.blocks));
+    }
+    // 停止提示和 PC 一样始终落在这一轮最下面；统计已分条显示时也要补上。
+    const stopped = !!(m.meta?.stopped || m.userStopped);
+    if (stopped && !stoppedShown) wrap.appendChild(turnMetaNode({ stopped: true }, null));
     return wrap;
   }
 
@@ -4049,7 +4075,19 @@
   function applyTurnMetaNode(node) {
     const ctx = node && node._turnCtx;
     if (!ctx) return;
-    node.textContent = turnMetaText(withSubagentUsageMobile(ctx.meta, ctx.blocks));
+    const meta = withSubagentUsageMobile(ctx.meta || {}, ctx.blocks);
+    node.textContent = '';
+    // 和 PC 的 run-meta 一致：先显示停止标记，再用分隔符接上用时/用量。
+    if (meta.stopped) {
+      const tag = el('span', 'warn');
+      tag.textContent = '■ 已停止';
+      node.appendChild(tag);
+    }
+    const text = turnMetaText(meta);
+    if (text) {
+      if (meta.stopped) node.appendChild(document.createTextNode(' · '));
+      node.appendChild(document.createTextNode(text));
+    }
   }
 
   function refreshMobileTurnMetaEls() {
@@ -6857,6 +6895,16 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
             const m = $('#messages');
             if (m) m.scrollTop = m.scrollHeight;
           });
+        }
+        // 历史刷新前先把「已停止」补在实时区底部，和 PC 立即出现的表现一致。
+        if (ev.stopped) {
+          const box = $('#liveTurn');
+          if (box && !box.querySelector(':scope > .turn-meta')) {
+            const meta = { stopped: true };
+            if (Number.isFinite(ev.duration)) meta.duration = ev.duration;
+            if (ev.usage) meta.usage = ev.usage;
+            box.appendChild(turnMetaNode(meta, null));
+          }
         }
         if (ev.stopped) toast('已停止');
         else if (ev.error) toast(ev.error, 'err');
