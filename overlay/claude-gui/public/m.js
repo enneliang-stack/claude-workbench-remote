@@ -4025,10 +4025,16 @@
     renderTodoBar();
   }
 
-  // 与 PC 一致：DeepSeek-V4.1-Flash 官方人民币价（元 / 百万 token），区分高峰/空闲
+  // 与 PC 一致：DeepSeek 官方人民币价（元 / 百万 token），Flash 与 V4-Pro 分开计价
   const DS_PRICES_M = {
-    offpeak: { hit: 0.02, miss: 1, out: 4 },
-    peak: { hit: 0.04, miss: 2, out: 8 }
+    flash: {
+      offpeak: { hit: 0.02, miss: 1, out: 4 },
+      peak: { hit: 0.04, miss: 2, out: 8 }
+    },
+    pro: {
+      offpeak: { hit: 0.15, miss: 4.5, out: 13.5 },
+      peak: { hit: 0.3, miss: 9, out: 27 }
+    }
   };
 
   function isPeakTimeMobile(ts) {
@@ -4040,26 +4046,43 @@
     return (mins >= 60 && mins < 240) || (mins >= 360 && mins < 600);
   }
 
-  function estimateCnyMobile(usage, ts) {
+  function priceTierMobile(model) {
+    return /v4-pro/i.test(String(model || '')) ? 'pro' : 'flash';
+  }
+
+  function pricesForMobile(model, peak) {
+    return DS_PRICES_M[priceTierMobile(model)][peak ? 'peak' : 'offpeak'];
+  }
+
+  /** 子代理用量按本轮主模型价近似，和 PC 一致 */
+  function estimateCnyMobile(usage, ts, model) {
     if (!usage) return null;
     const hit = usage.cache_read_input_tokens || 0;
     const miss = (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
     const out = usage.output_tokens || 0;
     if (!hit && !miss && !out) return null;
     const peak = isPeakTimeMobile(ts);
-    const p = peak ? DS_PRICES_M.peak : DS_PRICES_M.offpeak;
-    return { cny: (hit * p.hit + miss * p.miss + out * p.out) / 1e6, peak };
+    const p = pricesForMobile(model, peak);
+    return { cny: (hit * p.hit + miss * p.miss + out * p.out) / 1e6, peak, tier: priceTierMobile(model) };
   }
 
   /** 这一轮实际使用的模型和推理档位；旧记录没按轮保存时回退到会话设置 */
-  function turnModelLabelMobile(meta) {
+  function turnModelIdMobile(meta) {
     const settings = (S.boot && S.boot.settings) || {};
-    const model = meta.model || (S.conv && S.conv.model) || settings.defaultModel || '';
-    const effort = meta.effort || (S.conv && S.conv.effort) ||
+    return (meta && meta.model) || (S.conv && S.conv.model) || settings.defaultModel || '';
+  }
+
+  function turnEffortIdMobile(meta) {
+    const settings = (S.boot && S.boot.settings) || {};
+    return (meta && meta.effort) || (S.conv && S.conv.effort) ||
       settings.defaultEffort || settings.envEffort || '';
+  }
+
+  function turnModelLabelMobile(meta) {
+    const model = turnModelIdMobile(meta);
     return [
       model ? displayModelNameMobile(model, { compact: true }) : '默认模型',
-      effortNameMobile(effort)
+      effortNameMobile(turnEffortIdMobile(meta))
     ].join(' ');
   }
 
@@ -4071,6 +4094,7 @@
     const parts = [];
     const dur = fmtDuration(meta.duration);
     if (dur) parts.push(dur);
+    const model = turnModelIdMobile(meta);
     parts.push(turnModelLabelMobile(meta));
     const totalTok = (t.input_tokens || 0) + (t.cache_creation_input_tokens || 0) +
       (t.cache_read_input_tokens || 0) + (t.output_tokens || 0);
@@ -4088,7 +4112,7 @@
         parts.push(`${rate}%`);
       }
     }
-    const est = estimateCnyMobile(t, meta.ts);
+    const est = estimateCnyMobile(t, meta.ts, model);
     if (est && est.cny > 0.0005) {
       parts.push(`≈¥${est.cny < 0.01 ? est.cny.toFixed(3) : est.cny.toFixed(2)}`);
     }
@@ -4151,7 +4175,7 @@
     } else {
       clearTimeout(imgZoomTimer);
       imgZoomTimer = 0;
-      img.style.transition = '';
+      if (img.style.transition) img.style.transition = '';
     }
     img.style.transform = `translate3d(${imgView.tx}px, ${imgView.ty}px, 0) scale(${imgView.scale})`;
     $('#imgViewer').classList.toggle('zoomed', imgView.scale > 1.01);

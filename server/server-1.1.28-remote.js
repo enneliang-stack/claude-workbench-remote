@@ -1615,6 +1615,7 @@ function parseTranscript(text) {
   const toolBlocks = new Map();
   const steerSeen = new Set();
   let lastAssistant = null;
+  let lastUserEntry = null;
   let lastCwd = null;
   let gitBranch = null;
   let cliVersion = null;
@@ -1651,6 +1652,22 @@ function parseTranscript(text) {
     }
 
     if (o.isSidechain) continue;
+
+    // 停止前没有助手输出时，turn-meta 挂在用户消息上；从本轮第一次 API 请求补模型/档位。
+    if (o.type === 'api-request') {
+      if (!o.agentId && lastUserEntry && !lastUserEntry.model) {
+        const source = o.querySource;
+        if (!source || source === 'sdk' || source === 'repl_main_thread' ||
+            source.startsWith('repl_main_thread:')) {
+          const params = o.params || {};
+          const model = String(params.model || '').trim();
+          const effort = params.output_config && params.output_config.effort;
+          if (model) lastUserEntry.model = model;
+          if (typeof effort === 'string' && effort) lastUserEntry.effort = effort;
+        }
+      }
+      continue;
+    }
 
     // 运行中插话：Claude Code 会把它存成 queued_command 附件，而不是普通 user 消息
     if (o.type === 'attachment' && o.attachment && o.attachment.type === 'queued_command') {
@@ -1814,6 +1831,7 @@ function parseTranscript(text) {
         ts: o.timestamp,
         compactSummary: compactSummary || undefined
       });
+      lastUserEntry = messages[messages.length - 1];
       continue;
     }
 
