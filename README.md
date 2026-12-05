@@ -11,14 +11,15 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 最新 APK（2.4.198 精简 / 2.4.196 完整）
+## 最新 APK（2.4.199 精简 / 2.4.196 完整）
 
 - 完整包（新用户/未装环境）：`ClaudeWorkbench-full.apk`，2.4.196，227,491,602 字节（约 217 MB），内置 Claude Code 2.1.332。安装后即可使用手机本机环境。
   SHA-256：`d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f`
   下载：[2.4.196 完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk)
-- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.198，8,826,540 字节。
-  SHA-256：`e7f995a000699d08b256bdcb92e900a4a2ae2de61d667e6a3c86d074737fcd38`
-  下载：[2.4.198 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.198/ClaudeWorkbench-slim.apk)
+- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.199，8,826,540 字节。
+  SHA-256：`acae6bb8899ba77aae3cd555a3695f57a5146388adef9e07803e279df4a7a509`
+  下载：[2.4.199 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.199/ClaudeWorkbench-slim.apk)
+- 2.4.199 修复插话拆段或上下文压缩后逐轮模型和档位回退成会话当前设置的问题；合并统计沿用最近一段实际使用的模型/档位。手机本机资源版本 204，配套电脑客户端 1.2.130。
 - 2.4.198 手机页每轮统计按轮显示实际模型和推理档位、总 tokens、缓存命中率与费用；手机本机模式也会按轮记录。看图支持双击放大到手指位置，放大后双击平滑恢复原始大小，放大状态下单击不关闭。手机本机资源版本 203，配套电脑客户端 1.2.129。
 - 2.4.197（重要更新）手机页对话停止后与电脑端一致：回复下方显示「■ 已停止」和本轮用时/用量；回复前停止和输出到一半停止都会保留，实时停止时立即出现。手机本机服务端记录停止轮次，刷新、重启或重新打开对话后仍显示。手机本机资源版本 202，配套电脑客户端 1.2.127。
 - 2.4.196 修复手机本机较大配置文件的读写和资源升级中断后的恢复，改善分段响应下连接电脑的可靠性。手机本机支持并发保存同名附件，改进对话用时记录，减少文件夹页重复检查。手机本机资源版本 201。

@@ -1579,6 +1579,11 @@
       },
       ts: b.ts || a.ts
     };
+    // 合并多段时沿用最近一段实际使用的模型/档位，避免回退成会话当前设置
+    const model = b.model || a.model;
+    const effort = b.effort || a.effort;
+    if (model) out.model = model;
+    if (effort) out.effort = effort;
     const subagentUsage = sumUsageMobile(a.subagentUsage, b.subagentUsage);
     if (subagentUsage) out.subagentUsage = subagentUsage;
     const subUsage = sumUsageMobile(a.subUsage, b.subUsage);
