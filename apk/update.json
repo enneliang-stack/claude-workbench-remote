@@ -1,12 +1,12 @@
 {
-  "versionCode": 237,
-  "versionName": "2.4.196",
+  "versionCode": 238,
+  "versionName": "2.4.197",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
   "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
   "fullVersionCode": 237,
   "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-slim.apk",
-  "slimSha256": "125ed906fae443497949c06dab322b856a5dee7391483e9fa39c893d6cb7a604",
-  "important": false,
-  "notes": "Android 2.4.196 精简更新\n\n- 手机本机启动时保留较大的 Claude 配置和自定义字段。配置损坏时保留原文件，资源升级中断后可继续使用完整的旧资源。\n- 改善连接电脑时对分段网页响应的识别，减少网络可用却显示连接失败的情况。\n- 手机本机同时上传同名附件时分别保存，改善对话用时记录的保存与恢复，并减少文件夹页面的重复检查。\n\n手机本机资源版本 201。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。首次安装可使用 2.4.196 完整包（内置 Claude Code 2.1.332），安装手机环境后再更新。"
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.197/ClaudeWorkbench-slim.apk",
+  "slimSha256": "23cc5bfe1f231764c971e49779e877f5163e94859d6a004f568b6e5b7e7981fc",
+  "important": true,
+  "notes": "Android 2.4.197 精简更新（重要更新）\n\n- 手机页对话停止后与电脑端一致：回复下方显示「■ 已停止」和本轮用时/用量；回复前停止和输出到一半停止都会保留，实时停止时立即出现。\n- 手机本机服务端记录停止轮次，刷新、重启或重新打开对话后仍显示停止状态。\n\n手机本机资源版本 202。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。首次安装可使用 2.4.196 完整包（内置 Claude Code 2.1.332），安装手机环境后再更新精简包。"
 }
