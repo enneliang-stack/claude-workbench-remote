@@ -4,7 +4,7 @@ Claude 工作台 · 双模式 APK 更新发布
 App 的「设置与日志 → 检查更新」读取本仓库 apk/update.json，直连失败时会尝试镜像：
 https://raw.githubusercontent.com/enneliang-stack/claude-workbench-remote/main/apk/update.json
 
-日常发布只更新精简包。已安装手机端环境的用户在 App 内检查更新即可。首次安装或尚未安装环境时使用清单指向的完整包，安装环境后再更新精简包。当前完整包基线为 v2.4.150（versionCode 191）。完整包下载地址固定到该版本的 Release 标签。
+日常发布只更新精简包。已安装手机端环境的用户在 App 内检查更新即可。首次安装或尚未安装环境时使用清单指向的完整包，安装环境后再更新精简包。当前完整包基线为 v2.4.196（versionCode 237，内置 Claude Code 2.1.332）。完整包下载地址固定到该版本的 Release 标签。
 
 1. 增加 AndroidManifest.xml 的 versionCode 和 versionName。改动手机内置网页或本机资源时，同时递增 LocalEngine.java 的 ASSET_VERSION。
 2. 运行 SLIM=1 bash android/app/build.sh。核对 APK 的版本、SHA-256 和签名证书；签名必须与上次发布一致，才能让 Android 覆盖安装。
@@ -17,7 +17,7 @@ https://raw.githubusercontent.com/enneliang-stack/claude-workbench-remote/main/a
 
 本地构建完整 APK 前需要准备（这些大文件不进 git）：
 - phone/claude-musl.tgz：Claude Code linux-arm64-musl 的 npm 包
-  （@anthropic-ai/claude-code-linux-arm64-musl，约 144 MB）
+  （@anthropic-ai/claude-code-linux-arm64-musl，约 168 MB）
 - phone/offline-apk/*.apk：运行 python phone/fetch-offline-packages.py 生成
 - phone/alpine-minirootfs-3.24.2-aarch64.tar.gz：同脚本自动下载
 

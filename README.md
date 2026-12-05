@@ -11,11 +11,11 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 最新 APK（2.4.196 精简 / 2.4.150 完整）
+## 最新 APK（2.4.196 精简 / 2.4.196 完整）
 
-- 完整包（新用户/未装环境）：`ClaudeWorkbench-full.apk`，2.4.150，202,873,948 字节。安装手机端环境后可在 App 内更新至本版。
-  SHA-256：`86a6e52c2f2b571a1d1fedd3f20e1a553578c828964ea605c38a8eca84d6695a`
-  下载：[2.4.150 完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.150/ClaudeWorkbench-full.apk)
+- 完整包（新用户/未装环境）：`ClaudeWorkbench-full.apk`，2.4.196，227,491,602 字节（约 217 MB），内置 Claude Code 2.1.332。安装后即可使用手机本机环境。
+  SHA-256：`d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f`
+  下载：[2.4.196 完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk)
 - 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.196，8,822,444 字节。
   SHA-256：`125ed906fae443497949c06dab322b856a5dee7391483e9fa39c893d6cb7a604`
   下载：[2.4.196 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-slim.apk)

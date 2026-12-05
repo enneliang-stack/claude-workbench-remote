@@ -69,10 +69,10 @@ public final class LocalEngine {
     private static final int ASSET_VERSION = 201;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
-    private static final String FALLBACK_CLAUDE_VERSION = "2.1.319";
-    private static final long FALLBACK_CLAUDE_SIZE = 324104456L;
+    private static final String FALLBACK_CLAUDE_VERSION = "2.1.332";
+    private static final long FALLBACK_CLAUDE_SIZE = 373170864L;
     private static final String FALLBACK_CLAUDE_SHA256 =
-            "244e1aaedb73cb73571c2d5f2380f7ad251ba7e010d2747a203d631a1e7bd2e8";
+            "122dd3751257a9e769d8c08b19d16e45f3e86c43a09e18d7182fc01c81143246";
     private static final Object LOCK = new Object();
     private static final Object GUI_TOKEN_LOCK = new Object();
     private static String cachedGuiToken = "";
@@ -709,7 +709,7 @@ public final class LocalEngine {
     /**
      * APK 内置的 Claude Code 原生包。放在 assets/phone/claude-musl.tgz，
      * 安装时复制到 /opt/workbench，再用 proot 里的 tar 解出 package/claude。
-     * 这样首次安装不需要从 GCS 下 324 MB，国内也不用挂 VPN。
+     * 这样首次安装不需要从 GCS 下 356 MB，国内也不用挂 VPN。
      */
     private static boolean installBundledClaude(Context c, Listener listener, File bin) throws IOException {
         File tgz = new File(activeAssets(c), "claude-musl.tgz");

@@ -31,13 +31,13 @@
 
 ## 运行时与首次安装
 
-2.4.6 起的完整 APK 约 194 MB，已经内置：
+完整 APK 当前约 217 MB，已经内置：
 
 - Alpine minirootfs 3.24.2（约 3.8 MB 压缩）；
 - 47 个 Alpine aarch64 包（bash/curl/jq/ripgrep/git/nodejs/npm 及全部依赖，
   约 38 MB 压缩）；
-- Claude Code 2.1.319 `linux-arm64-musl` 原生包（约 144 MB 压缩，
-  解压后 324 MB）。
+- Claude Code 2.1.332 `linux-arm64-musl` 原生包（约 168 MB 压缩，
+  解压后 356 MB）。
 
 首次点「手机端」时只做本地操作，不下载环境：
 
@@ -62,7 +62,7 @@ Claude Code 优先 GCS，慢速时切换 `claude.ai` 或 npmmirror 的 npm 备�
 python phone/fetch-offline-packages.py
 # 下载 Alpine rootfs + 47 个 aarch64 包到 phone/offline-apk/
 # 然后把 Claude Code 原生 npm 包放到 phone/claude-musl.tgz：
-# https://registry.npmmirror.com/@anthropic-ai/claude-code-linux-arm64-musl/-/claude-code-linux-arm64-musl-2.1.319.tgz
+# https://registry.npmmirror.com/@anthropic-ai/claude-code-linux-arm64-musl/-/claude-code-linux-arm64-musl-2.1.332.tgz
 ```
 
 这些大文件都在 `.gitignore` 里，不进 git；构建时 `build-phone-assets.py`

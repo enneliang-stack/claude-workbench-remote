@@ -2329,7 +2329,7 @@ public class MainActivity extends Activity {
                 final String chosenSha = useSlim ? slimSha : sha;
                 final String channel = useSlim
                     ? "精简更新（仅 App，约 8 MB，不用重下环境）"
-                    : "完整包（含手机环境，约 194 MB）";
+                    : "完整包（含手机环境，约 217 MB）";
                 final JSONObject manifest = o;
                 runOnUiThread(() -> {
                     // 手动检查也要同步主页的重要更新标记；否则只有重启后的静默检查才会出现。
