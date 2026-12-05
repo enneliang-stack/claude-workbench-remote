@@ -1,12 +1,12 @@
 {
-  "versionCode": 242,
-  "versionName": "2.4.201",
+  "versionCode": 243,
+  "versionName": "2.4.202",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
   "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
   "fullVersionCode": 237,
   "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.201/ClaudeWorkbench-slim.apk",
-  "slimSha256": "810237d3ba4af5a9dacb27c7d95cfb6b5f6e68c0cfb4ed0d3ce1bf024d31bc85",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.202/ClaudeWorkbench-slim.apk",
+  "slimSha256": "c5a918422475599175c2681f61149fde89cccd3c1d828ebf0e2c1e66ebda3d43",
   "important": false,
-  "notes": "Android 2.4.201 精简更新\n\n- 手机页统计费用按本轮实际模型计价：V4-Pro 使用 Pro 官方价（空闲 0.15/4.5/13.5，高峰 0.30/9/27 元/百万 token），Flash 仍按原价。\n- 手机本机读取旧轮次时，停止前没有助手输出的轮次也会从本轮 API 请求回填模型和档位。\n- 包含 2.4.200/2.4.199 的逐轮回填与合并修复。\n\n手机本机资源版本 206，配套电脑客户端 1.2.133。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。首次安装或尚未安装环境仍使用 2.4.196 完整包。"
+  "notes": "Android 2.4.202 精简更新\n\n- 手机页子代理费用按每个子代理实际使用的模型和自身用量精确计价，嵌套子代理不重复计算。\n- 修复手机页拆段合并时首条统计可能重复累计的问题。\n- 包含 2.4.201 的停止轮次回填与 V4-Pro 官方计价。\n\n手机本机资源版本 207，配套电脑客户端 1.2.134。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。首次安装或尚未安装环境仍使用 2.4.196 完整包。"
 }

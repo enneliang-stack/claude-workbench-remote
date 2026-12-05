@@ -1586,6 +1586,9 @@
     if (effort) out.effort = effort;
     const subagentUsage = sumUsageMobile(a.subagentUsage, b.subagentUsage);
     if (subagentUsage) out.subagentUsage = subagentUsage;
+    const agentIds = [...new Set([...(a.subagentAgentIds || []), ...(b.subagentAgentIds || [])]
+      .map(String))];
+    if (agentIds.length) out.subagentAgentIds = agentIds;
     const subUsage = sumUsageMobile(a.subUsage, b.subUsage);
     if (subUsage) out.subUsage = subUsage;
     // 停止标记只属于最近一跳；并轮时别被后面的空 meta 抹掉。
@@ -1604,6 +1607,18 @@
     out.cache_creation_input_tokens = (out.cache_creation_input_tokens || 0) + (b.cache_creation_input_tokens || 0);
     out.cache_read_input_tokens = (out.cache_read_input_tokens || 0) + (b.cache_read_input_tokens || 0);
     return out;
+  }
+
+  function subtractUsageMobile(a, b) {
+    if (!a || !b) return a || null;
+    const out = {};
+    let any = false;
+    for (const key of ['input_tokens', 'output_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens']) {
+      const value = Math.max(0, (a[key] || 0) - (b[key] || 0));
+      out[key] = value;
+      if (value) any = true;
+    }
+    return any ? out : null;
   }
 
   function usageTokenTotalMobile(u) {
@@ -1837,23 +1852,87 @@
     return '';
   }
 
-  function subagentUsageForBlocksMobile(blocks) {
-    if (!S.subagentUsageByTool) return null;
+  function subagentUsageAndRootsForBlocksMobile(blocks) {
     let usage = null;
+    const roots = [];
     const seen = new Set();
+    const byTool = S.subagentUsageByTool || {};
     for (const b of blocks || []) {
       const id = toolIdOfMobileBlock(b);
       if (!id || seen.has(id)) continue;
-      const u = S.subagentUsageByTool[id];
-      if (u) { seen.add(id); usage = sumUsageMobile(usage, u); }
+      const u = byTool[id];
+      const a = S.subagentByToolId && S.subagentByToolId.get(id);
+      if (!u && !a) continue;
+      seen.add(id);
+      if (u) usage = sumUsageMobile(usage, u);
+      if (a) roots.push(a);
     }
-    return usage;
+    return { usage, roots };
+  }
+
+  function subagentUsageForBlocksMobile(blocks) {
+    return subagentUsageAndRootsForBlocksMobile(blocks).usage;
+  }
+
+  let subagentChildrenCacheMobile = null;
+  function subagentChildrenMapMobile() {
+    const agents = S.subagents || [];
+    if (subagentChildrenCacheMobile && subagentChildrenCacheMobile.agents === agents) {
+      return subagentChildrenCacheMobile.map;
+    }
+    const map = new Map();
+    for (const a of agents) {
+      if (!a || !a.parentAgentId) continue;
+      if (!map.has(a.parentAgentId)) map.set(a.parentAgentId, []);
+      map.get(a.parentAgentId).push(a);
+    }
+    subagentChildrenCacheMobile = { agents, map };
+    return map;
+  }
+
+  /** 按每个子代理自身的模型计价，父代理只算自己的 usage，避免嵌套子代理重复计价 */
+  function subagentCostCnyMobile(roots, totalSub, ts, mainModel) {
+    if (!roots.length || !totalSub) return null;
+    const children = subagentChildrenMapMobile();
+    const seen = new Set();
+    let cost = 0;
+    let counted = null;
+    const visit = a => {
+      if (!a || seen.has(a.agentId)) return;
+      seen.add(a.agentId);
+      if (a.usage) {
+        const est = estimateCnyMobile(a.usage, ts, a.model || mainModel);
+        if (est) {
+          cost += est.cny;
+          counted = sumUsageMobile(counted, a.usage);
+        }
+      }
+      for (const child of children.get(a.agentId) || []) visit(child);
+    };
+    for (const a of roots) visit(a);
+    if (usageTokenTotalMobile(totalSub) > usageTokenTotalMobile(counted) + 1) {
+      const est = estimateCnyMobile(subtractUsageMobile(totalSub, counted), ts, mainModel);
+      if (est) cost += est.cny;
+    }
+    return cost;
   }
 
   function withSubagentUsageMobile(meta, blocks) {
-    const sub = subagentUsageForBlocksMobile(blocks);
-    if (!sub) return meta;
-    return { ...(meta || {}), subUsage: sub };
+    const block = subagentUsageAndRootsForBlocksMobile(blocks);
+    const totalSub = sumUsageMobile(block.usage, meta && meta.subagentUsage);
+    if (!totalSub) return meta;
+    const roots = block.roots.slice();
+    if (meta && Array.isArray(meta.subagentAgentIds)) {
+      for (const id of meta.subagentAgentIds) {
+        const a = S.subagentById && S.subagentById.get(String(id));
+        if (a) roots.push(a);
+      }
+    }
+    const next = { ...(meta || {}) };
+    if (block.usage) next.subUsage = block.usage;
+    const cost = subagentCostCnyMobile(roots, totalSub, meta && meta.ts, turnModelIdMobile(meta));
+    if (cost != null) next.subCostCny = cost;
+    return next;
   }
 
   /** 过程/最终结论的分界：最后一个过程块或最后一次插话之前。 */
@@ -1897,8 +1976,9 @@
         // 主轮已有最终结论才另起一组；主轮停在工具上时，通知续跑并入同一组。
         if (m.breakBefore && cur && groupHasFinalText(cur)) cur = null;
         if (!cur) {
+          // meta 先留空，下面的 mergeMeta 会并入当前消息一次；先赋值会把这第一条重复累计。
           cur = { id: m.id, role: 'assistant', blocks: [], conclusions: [], segments: [],
-            steers: [], ts: m.ts, meta: m.meta || null, userStopped: !!pendingUserStop };
+            steers: [], ts: m.ts, meta: null, userStopped: !!pendingUserStop };
           pendingUserStop = null;
           out.push(cur);
         }
@@ -1951,13 +2031,19 @@
         });
       }
       item.conclusions = tail;
-      // 这一轮里 Agent/Task 调用的子代理用量，计入整轮 tokens 和费用
+      // 这一轮里 Agent/Task 调用的子代理用量和按轮归属的根代理，计入整轮 tokens 和费用。
+      // 最后一段的 meta 可能只带自己的 unlinked 归属，需要补上整轮合并后的值。
       const subUsage = subagentUsageForBlocksMobile(item.blocks);
-      if (subUsage) {
-        item.meta = { ...(item.meta || {}), subUsage };
+      const extraSub = {
+        ...(subUsage && { subUsage }),
+        ...(item.meta?.subagentUsage && { subagentUsage: item.meta.subagentUsage }),
+        ...(item.meta?.subagentAgentIds && { subagentAgentIds: item.meta.subagentAgentIds })
+      };
+      if (Object.keys(extraSub).length) {
+        item.meta = { ...(item.meta || {}), ...extraSub };
         if (tail.length) {
           const last = tail[tail.length - 1];
-          last.meta = { ...(last.meta || {}), subUsage };
+          last.meta = { ...(last.meta || {}), ...extraSub };
         }
       }
       delete item.segments;
@@ -4088,9 +4174,10 @@
 
   function turnMetaText(meta) {
     const u = meta.usage || {};
+    const baseT = meta.totals || u;
     // subUsage：按 Agent 卡片关联；subagentUsage：服务端按轮次归属的 Skill/Workflow 子代理
     const sub = sumUsageMobile(meta.subUsage, meta.subagentUsage);
-    const t = sumUsageMobile(meta.totals || u, sub) || {};
+    const t = sumUsageMobile(baseT, sub) || {};
     const parts = [];
     const dur = fmtDuration(meta.duration);
     if (dur) parts.push(dur);
@@ -4112,9 +4199,15 @@
         parts.push(`${rate}%`);
       }
     }
-    const est = estimateCnyMobile(t, meta.ts, model);
-    if (est && est.cny > 0.0005) {
-      parts.push(`≈¥${est.cny < 0.01 ? est.cny.toFixed(3) : est.cny.toFixed(2)}`);
+    const mainEst = estimateCnyMobile(baseT, meta.ts, model);
+    const subEst = sub
+      ? (typeof meta.subCostCny === 'number'
+        ? { cny: meta.subCostCny }
+        : estimateCnyMobile(sub, meta.ts, model))
+      : null;
+    const cny = (mainEst?.cny || 0) + (subEst?.cny || 0);
+    if (cny > 0.0005) {
+      parts.push(`≈¥${cny < 0.01 ? cny.toFixed(3) : cny.toFixed(2)}`);
     }
     return parts.join(' · ');
   }
