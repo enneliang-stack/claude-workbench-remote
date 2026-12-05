@@ -64,7 +64,6 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.InputStream;
@@ -75,7 +74,6 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -217,11 +215,15 @@ public class MainActivity extends Activity {
         }
     };
     private String currentBaseHost = "";
+    private volatile URL downloadOrigin;
+
+    URL currentDownloadOrigin() { return downloadOrigin; }
     private int phonePort = 0;
     private boolean phoneStarting = false;
     private String pendingPhoneConvId = "";
     private boolean setupShowing = false;
     private Dialog installDialog;
+    private ApkUpdateDownload activeApkDownload;
     private Dialog settingsDialog;
     private Runnable settingsRefresh;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -807,6 +809,7 @@ public class MainActivity extends Activity {
     public void showHome() {
         dismissSettingsDialog();
         mode = "home";
+        downloadOrigin = null;
         PhoneControlServer.setPhoneModeVisible(false);
         PhoneControlServer.onPhoneChatHidden();
         pcProbeGeneration++;
@@ -2216,7 +2219,7 @@ public class MainActivity extends Activity {
         head.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        TextView title = text("发现新版本", 18, FG);
+        TextView title = text(newCode == oldCode ? "同版本完整包" : "发现新版本", 18, FG);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titles.addView(title);
         TextView sub = text("Claude 工作台 · 手机端", 11, MUTED);
@@ -2240,7 +2243,8 @@ public class MainActivity extends Activity {
         LinearLayout info = settingsGroup();
         info.addView(updateInfoRow("当前版本", oldName + "（" + oldCode + "）", MUTED));
         info.addView(settingsDivider());
-        info.addView(updateInfoRow("新版本", newName + "（" + newCode + "）", ORANGE));
+        info.addView(updateInfoRow(newCode == oldCode ? "安装包版本" : "新版本",
+                newName + "（" + newCode + "）", ORANGE));
         info.addView(settingsDivider());
         info.addView(updateInfoRow("更新方式", channel, slim ? GREEN : ORANGE));
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
@@ -2314,8 +2318,11 @@ public class MainActivity extends Activity {
                 final String sha = o.optString("sha256", "");
                 final String slimUrl = o.optString("slimApk", "");
                 final String slimSha = o.optString("slimSha256", "");
-                final int fullCode = o.optInt("fullVersionCode", 0);
-                final String fullName = o.optString("fullVersionName", "");
+                final int declaredFullCode = o.optInt("fullVersionCode", 0);
+                final int fullCode = declaredFullCode > 0 ? declaredFullCode : newCode;
+                final String declaredFullName = o.optString("fullVersionName", "");
+                final String fullName = !declaredFullName.isEmpty() ? declaredFullName
+                        : fullCode == newCode ? newName : String.valueOf(fullCode);
                 final String notes = o.optString("notes", "");
                 final boolean important = o.optBoolean("important", false)
                     || o.optBoolean("importantUpdate", false);
@@ -2324,9 +2331,14 @@ public class MainActivity extends Activity {
                 final String oldName = getPackageManager()
                     .getPackageInfo(getPackageName(), 0).versionName;
                 final boolean installed = LocalEngine.isInstalled(MainActivity.this);
-                final boolean useSlim = installed && !slimUrl.isEmpty() && !slimSha.isEmpty();
+                final boolean bundled = !installed && LocalEngine.hasBundledEnvironment(this);
+                final ApkUpdateChoice choice = ApkUpdateChoice.choose(oldCode, newCode, fullCode,
+                        installed, bundled, !slimUrl.isEmpty() && !slimSha.isEmpty());
+                final boolean useSlim = choice == ApkUpdateChoice.SLIM;
                 final String chosenUrl = useSlim ? slimUrl : apkUrl;
                 final String chosenSha = useSlim ? slimSha : sha;
+                final int chosenCode = useSlim ? newCode : fullCode;
+                final String chosenName = useSlim ? newName : fullName;
                 final String channel = useSlim
                     ? "精简更新（仅 App，约 8 MB，不用重下环境）"
                     : "完整包（含手机环境，约 217 MB）";
@@ -2335,18 +2347,27 @@ public class MainActivity extends Activity {
                     // 手动检查也要同步主页的重要更新标记；否则只有重启后的静默检查才会出现。
                     importantUpdateInfo = newCode > oldCode && important ? manifest : null;
                     updateImportantBadge();
-                    if (newCode <= oldCode) {
-                        showInfoDialog("已是最新版本",
-                            "当前版本：" + oldName + "（" + oldCode + "）", "知道了");
+                    if (choice == ApkUpdateChoice.CURRENT) {
+                        String message = "当前版本：" + oldName + "（" + oldCode + "）";
+                        if (!installed) {
+                            message += bundled
+                                    ? "\n\n如需手机本机模式，可从主页「手机端」初始化内置环境。"
+                                    : "\n\n只连接电脑无需安装手机环境。如需手机本机模式，可从主页「手机端」按提示联网准备环境。";
+                        }
+                        showInfoDialog("已是最新版本", message, "知道了");
                         return;
                     }
-                    if (!useSlim && fullCode > 0 && fullCode <= oldCode) {
-                        showInfoDialog("需要完整安装包",
-                            "当前 App 没有安装手机端环境，清单里的完整包是 "
-                                + (fullName.isEmpty() ? String.valueOf(fullCode) : fullName)
-                                + "（" + fullCode + "），低于当前版本 " + oldCode
-                                + "，直接安装会被系统拒绝。\n\n"
-                                + "请到 GitHub Releases 下载最新完整包，或先备份数据后卸载重装。",
+                    if (choice == ApkUpdateChoice.USE_BUNDLED_ENVIRONMENT) {
+                        showInfoDialog("已安装完整包",
+                            "当前完整包已内置手机环境。如需在手机本机运行，请从主页进入「手机端」完成初始化，"
+                                + "再检查精简更新。只使用「电脑端」可继续照常连接。",
+                            "知道了");
+                        return;
+                    }
+                    if (choice == ApkUpdateChoice.WAIT_FOR_FULL) {
+                        showInfoDialog("当前没有可升级的完整包",
+                            "最新完整包为 " + fullName + "（" + fullCode + "），当前版本为 "
+                                + oldName + "（" + oldCode + "）。可继续使用当前版本，等待新版完整包。",
                             "知道了");
                         return;
                     }
@@ -2355,9 +2376,14 @@ public class MainActivity extends Activity {
                             "更新清单里没有安装包地址", Toast.LENGTH_LONG).show();
                         return;
                     }
-                    showUpdateDialog(oldName, oldCode, newName, newCode, channel, notes,
-                        useSlim, important,
-                        () -> downloadUpdate(chosenUrl, newName, chosenSha));
+                    String assetNotes = notes;
+                    if (!useSlim && (chosenCode != newCode || chosenCode == oldCode)) {
+                        assetNotes = "完整包 " + chosenName + " 内置手机运行环境。仅遥控电脑可继续使用当前 App。"
+                                + (chosenCode < newCode ? "如需手机本机模式，可在初始化后再更新到 " + newName + "。" : "");
+                    }
+                    showUpdateDialog(oldName, oldCode, chosenName, chosenCode, channel, assetNotes,
+                        useSlim, important && chosenCode == newCode && chosenCode > oldCode,
+                        () -> downloadUpdate(chosenUrl, chosenName, chosenSha));
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> showInfoDialog("检查更新失败",
@@ -2418,7 +2444,15 @@ public class MainActivity extends Activity {
         String safe = versionName == null ? "new"
             : versionName.replaceAll("[^0-9A-Za-z._-]", "_");
         final File target = new File(dir, "ClaudeWorkbench-" + safe + ".apk");
-        final Dialog pd = new Dialog(this);
+        if (activeApkDownload != null) activeApkDownload.cancel();
+        final ApkUpdateDownload task = new ApkUpdateDownload();
+        activeApkDownload = task;
+        final Dialog pd = new Dialog(this) {
+            @Override public void cancel() {
+                task.cancel();
+                super.cancel();
+            }
+        };
         pd.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -2447,35 +2481,41 @@ public class MainActivity extends Activity {
         pd.setContentView(root);
         configureDialogWindow(pd, dialogWidth(0.86f, 460),
             ViewGroup.LayoutParams.WRAP_CONTENT);
-        final boolean[] canceled = {false};
         pd.setCancelable(true);
-        pd.setOnCancelListener(d -> canceled[0] = true);
-        cancel.setOnClickListener(v -> {
-            canceled[0] = true;
-            pd.dismiss();
-        });
+        cancel.setOnClickListener(v -> pd.cancel());
         pd.show();
         new Thread(() -> {
             Exception last = null;
+            File ready = null;
             for (String u : mirroredUpdateUrls(url)) {
+                if (task.isCanceled()) break;
                 try {
-                    downloadUpdateFile(u, target, sha, pd, bar, msg, canceled);
+                    ready = task.fetch(u, dir, sha, pct -> runOnUiThread(() -> {
+                        if (!pd.isShowing() || task.isCanceled()) return;
+                        bar.setProgress(pct);
+                        msg.setText("已下载 " + pct + "%");
+                    }));
                     last = null;
                     break;
                 } catch (Exception e) {
                     last = e;
-                    if (canceled[0]) break;
                 }
             }
             final Exception err = last;
+            final File completed = ready;
             runOnUiThread(() -> {
-                if (pd.isShowing()) pd.dismiss();
-                if (err != null) {
-                    if (!canceled[0]) {
-                        Toast.makeText(MainActivity.this,
-                            "下载失败：" + err.getMessage(), Toast.LENGTH_LONG).show();
-                    }
+                if (activeApkDownload == task) activeApkDownload = null;
+                try {
+                    if (!isDestroyed() && pd.isShowing()) pd.dismiss();
+                    if (task.isCanceled() || isFinishing() || isDestroyed()) return;
+                    if (err != null) throw err;
+                    task.publish(completed, target);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this,
+                        "下载失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
                     return;
+                } finally {
+                    if (completed != null) completed.delete();
                 }
                 Toast.makeText(MainActivity.this, "下载完成，正在打开安装器…",
                     Toast.LENGTH_SHORT).show();
@@ -2486,75 +2526,6 @@ public class MainActivity extends Activity {
                 }
             });
         }, "download-update").start();
-    }
-
-    private void downloadUpdateFile(String url, File target, String sha, Dialog pd,
-                                    ProgressBar bar, TextView msg, boolean[] canceled)
-        throws Exception {
-        File part = new File(target.getAbsolutePath() + ".part");
-        part.delete();
-        HttpURLConnection con = null;
-        try {
-            con = (HttpURLConnection) new URL(url).openConnection();
-            con.setConnectTimeout(15000);
-            con.setReadTimeout(60000);
-            con.setInstanceFollowRedirects(true);
-            con.setRequestProperty("User-Agent", "ClaudeWorkbench/2.4 (Android)");
-            con.setRequestProperty("Accept", "application/octet-stream");
-            int code = con.getResponseCode();
-            if (code != 200) throw new java.io.IOException("HTTP " + code);
-            long total = con.getContentLengthLong();
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            long got = 0;
-            int lastPct = -1;
-            try (InputStream in = con.getInputStream();
-                 FileOutputStream out = new FileOutputStream(part)) {
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    if (canceled[0]) throw new java.io.IOException("已取消");
-                    out.write(buf, 0, n);
-                    md.update(buf, 0, n);
-                    got += n;
-                    if (total > 0) {
-                        int pct = (int) Math.min(99, got * 100 / total);
-                        if (pct != lastPct) {
-                            lastPct = pct;
-                            final int p = pct;
-                            runOnUiThread(() -> {
-                                if (!pd.isShowing()) return;
-                                bar.setProgress(p);
-                                msg.setText("已下载 " + p + "%");
-                            });
-                        }
-                    }
-                }
-            }
-            if (sha != null && !sha.isEmpty()) {
-                String gotSha = hex(md.digest());
-                if (!sha.equalsIgnoreCase(gotSha)) {
-                    part.delete();
-                    throw new java.io.IOException("SHA-256 校验失败");
-                }
-            }
-            if (!part.renameTo(target)) {
-                try (InputStream in = new FileInputStream(part);
-                     FileOutputStream out = new FileOutputStream(target)) {
-                    byte[] buf = new byte[65536];
-                    int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                }
-                part.delete();
-            }
-        } finally {
-            if (con != null) con.disconnect();
-        }
-    }
-
-    private static String hex(byte[] data) {
-        StringBuilder sb = new StringBuilder(data.length * 2);
-        for (byte b : data) sb.append(String.format("%02x", b));
-        return sb.toString();
     }
 
     private void confirmClearAllData() {
@@ -2971,8 +2942,10 @@ public class MainActivity extends Activity {
         }
         PhoneControlServer.setPhoneModeVisible("phone".equals(newMode));
         currentBaseHost = "";
+        downloadOrigin = null;
         try {
             currentBaseHost = Uri.parse(url).getHost();
+            downloadOrigin = WorkbenchDownloadConnection.origin(url);
         } catch (Exception ignored) {
         }
         homeView.setVisibility(View.GONE);
@@ -3342,6 +3315,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        downloadOrigin = null;
+        if (activeApkDownload != null) activeApkDownload.cancel();
         cancelLoadTimeout();
         pcProbeGeneration++;
         pcProbing = false;

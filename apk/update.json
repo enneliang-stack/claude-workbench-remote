@@ -1,12 +1,12 @@
 {
-  "versionCode": 244,
-  "versionName": "2.4.203",
+  "versionCode": 245,
+  "versionName": "2.4.204",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
   "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
   "fullVersionCode": 237,
   "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.203/ClaudeWorkbench-slim.apk",
-  "slimSha256": "28c68e76de1a40925f6f6a2f27f4d0d5c50acb56b8564bdbe9d5ee5c1079931e",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.204/ClaudeWorkbench-slim.apk",
+  "slimSha256": "26e9793232bd01f0a946063607b40ad3391589c06655b50c4a21907739b1576f",
   "important": false,
-  "notes": "Android 2.4.203 精简更新\n\n- 手机页主对话和子代理费用按每次调用到达时间分高峰/空闲计价，不再按轮次结束时间一刀切。\n- 手机本机服务端同步记录高峰/空闲用量桶；旧记录没有分桶时回退轮次结束时间。\n- 包含 2.4.202 的子代理按各自模型精确计价。\n\n手机本机资源版本 208，配套电脑客户端 1.2.135。已安装手机环境的用户可在「设置与日志 → 检查更新」中升级。首次安装或尚未安装环境仍使用 2.4.196 完整包。"
+  "notes": "Android 2.4.204 精简更新\n\n- 切换会话或退到后台时，已保存的图片草稿可以复用，减少重复写入。\n- 长会话恢复时减少过程栏刷新，手机本机能正确区分仅大小写不同的文件。\n- 改善生成文件卡片的路径识别、图片操作和更新下载。\n\n手机本机资源版本 211，配套电脑客户端 1.2.136。已安装手机环境的用户可在「设置与日志 → 检查更新」升级。首次安装或尚未安装环境请使用 2.4.196 完整包。"
 }

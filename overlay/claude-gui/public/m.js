@@ -139,17 +139,21 @@
   }
 
   let toastTimer = null;
+  let toastFadeTimer = null;
   function toast(msg, kind = '') {
     const t = $('#toast');
     t.textContent = msg;
     t.className = 'toast' + (kind === 'err' ? ' err' : '');
     t.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { t.hidden = true; }, 2800);
+    clearTimeout(toastFadeTimer);
+    toastFadeTimer = setTimeout(() => t.classList.add('fading'), 2640);
+    toastTimer = setTimeout(hideToast, 2800);
   }
 
   function hideToast() {
     clearTimeout(toastTimer);
+    clearTimeout(toastFadeTimer);
     const t = $('#toast');
     if (t) t.hidden = true;
   }
@@ -376,6 +380,7 @@
     if (!sheetStack.length) return false;
     const top = sheetStack.pop();
     if (top.id === 'imgViewer') closeImageViewer();
+    else if (top.id === 'diffSheet') closeDiffSheet();
     else if (top.id === 'folderSheet') closeFolderPicker();
     else if (top.id === 'agentSheet') closeAgentSheet();
     else if (top.id === 'statusSheet') closeStatusSheet();
@@ -1045,6 +1050,13 @@
     } catch { return null; }
   }
 
+  function rememberDraftImages(id, revision, images) {
+    draftImageSnapshots.set(id, {
+      revision, native: nativeDraftStore(), count: images.length,
+      indexes: new WeakMap(images.map((im, i) => [im, i]))
+    });
+  }
+
   function persistDraftNow(id, withImages = false) {
     if (!id) return;
     if (draftTimerId === id) {
@@ -1062,18 +1074,22 @@
     }
     const snapshot = draftImageSnapshots.get(id);
     const images = (d.images || []).filter(im => im && im.data);
-    // 完整快照保留在原来的键。打字只写文字和仍被选中的图片位置，避免反复读取/编码图片。
+    const indexes = snapshot ? images.map(im => snapshot.indexes.get(im)) : [];
+    // App 的单个 WebView 独占原生草稿；普通网页可能有其他标签重写同一快照。
+    const canReuse = snapshot && images.length === snapshot.count &&
+      indexes.every((index, i) => index === i) &&
+      (!withImages || (snapshot.native && snapshot.revision !== 'legacy' && nativeDraftStore()));
     const writeEdit = () => draftRawWrite(editId, {
       ...draftPack(d, false), revision: snapshot.revision,
-      imageIndexes: images.map(im => snapshot.indexes.get(im)).filter(Number.isInteger)
+      imageIndexes: indexes.filter(Number.isInteger)
     });
-    if (!withImages && snapshot && images.length && writeEdit()) return;
+    if (images.length && canReuse && writeEdit()) return;
     if (images.length) {
       const imgChars = images.reduce((n, im) => n + im.data.length, 0);
       if (imgChars < 4 * 1024 * 1024) {
         const revision = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
         if (draftRawWrite(id, { ...draftPack(d, true), revision })) {
-          draftImageSnapshots.set(id, { revision, indexes: new WeakMap(images.map((im, i) => [im, i])) });
+          rememberDraftImages(id, revision, images);
           draftRawClear(editId);
           return;
         }
@@ -1198,7 +1214,7 @@
         })).filter(im => im.preview);
         if (images.length) {
           const revision = p.revision || 'legacy';
-          draftImageSnapshots.set(id, { revision, indexes: new WeakMap(images.map((im, i) => [im, i])) });
+          rememberDraftImages(id, revision, images);
           const edit = draftRawRead(id + '.edit');
           if (edit && edit.revision === revision && Array.isArray(edit.imageIndexes)) {
             images = edit.imageIndexes.filter(Number.isInteger).map(i => images[i]).filter(Boolean);
@@ -2686,15 +2702,20 @@
     return { removed: a.length - p - s, added: b.length - p - s };
   }
 
+  function editToolPath(name, input) {
+    if (toolKindOf(name) !== 'edit' || !input || typeof input !== 'object') return '';
+    const path = name === 'NotebookEdit' ? input.notebook_path || input.file_path : input.file_path;
+    return typeof path === 'string' ? path : '';
+  }
+
   function editToolInfo(name, input) {
-    if (!input || typeof input !== 'object') return null;
+    const path = editToolPath(name, input);
+    if (!path) return null;
     if (name === 'Edit') {
-      if (typeof input.file_path !== 'string' || !input.file_path) return null;
       const d = lineDelta(input.old_string, input.new_string);
-      return { path: input.file_path, added: d.added, removed: d.removed };
+      return { path, added: d.added, removed: d.removed };
     }
     if (name === 'MultiEdit') {
-      if (typeof input.file_path !== 'string' || !input.file_path) return null;
       let added = 0;
       let removed = 0;
       for (const e of Array.isArray(input.edits) ? input.edits : []) {
@@ -2702,17 +2723,14 @@
         added += d.added;
         removed += d.removed;
       }
-      return { path: input.file_path, added, removed };
+      return { path, added, removed };
     }
     if (name === 'Write') {
-      if (typeof input.file_path !== 'string' || !input.file_path) return null;
-      return { path: input.file_path, added: splitLines(input.content).length, removed: 0 };
+      return { path, added: splitLines(input.content).length, removed: 0 };
     }
     if (name === 'NotebookEdit') {
-      const p = input.notebook_path || input.file_path;
-      if (typeof p !== 'string' || !p) return null;
-      if (input.edit_mode === 'delete') return { path: p, added: 0, removed: 0 };
-      return { path: p, added: splitLines(input.new_source).length, removed: 0 };
+      if (input.edit_mode === 'delete') return { path, added: 0, removed: 0 };
+      return { path, added: splitLines(input.new_source).length, removed: 0 };
     }
     return null;
   }
@@ -2736,6 +2754,10 @@
     return out;
   }
 
+  function toolPathKey(p) {
+    return /^(?:[a-z]:|\\\\|\/\/)/i.test(p) ? normPath(p) : p;
+  }
+
   /** 按路径聚合本轮/本条消息里的编辑记录 */
   function aggregateEdits(blocks) {
     const map = new Map();
@@ -2749,7 +2771,7 @@
       const id = b.id || b.toolUseId;
       if (id && seen.has(id)) continue;
       if (id) seen.add(id);
-      const key = /^(?:[a-z]:|\\\\)/i.test(info.path) ? info.path.replace(/\\/g, '/').toLowerCase() : info.path;
+      const key = toolPathKey(info.path);
       let cur = map.get(key);
       if (!cur) {
         cur = { path: info.path, added: 0, removed: 0, edits: 0, records: [] };
@@ -2982,23 +3004,21 @@
   }
 
   /** 从最终结论里提取“生成的文件”，电脑/手机路径都支持 */
+  function artifactNameEnds(name) {
+    return Array.from(name.matchAll(/\.[A-Za-z0-9]{1,10}(?=[\s\])）】》]|\p{Script=Han}|$)/gu),
+      match => match.index + match[0].length);
+  }
+
   function extractArtifactPaths(text, baseDir = '') {
     const src = String(text || '');
     if (!src) return [];
-    const entries = new Map();
-    const add = (raw, pos) => {
+    const entries = [];
+    const add = (raw, pos, plain = false) => {
       const p = artifactPath(raw);
-      if (!p) return '';
-      const key = p.replace(/\//g, '\\').toLowerCase();
-      const at = Number.isFinite(pos) ? pos : 0;
-      const old = entries.get(key);
-      if (old) {
-        if (at < old.pos) old.pos = at;
-        return p;
-      }
-      const parts = artifactSplit(p);
-      entries.set(key, { path: p, name: parts.name, dir: parts.dir, pos: at });
-      return p;
+      if (!p) return null;
+      const entry = { path: p, ...artifactSplit(p), pos, plain };
+      entries.push(entry);
+      return entry;
     };
 
     // 目录上下文：每行先找绝对路径（文件或目录），后面的裸文件名/相对路径
@@ -3009,8 +3029,9 @@
     const itemRe = /^\s*(?:[-*+]|\d{1,9}\.)\s+/;
     const headingRe = /^\s{0,3}#{1,6}\s+/;
     const hrRe = /^\s*([-*_])\s*\1\s*\1[\s-*_]*$/;
-    const sepFor = dir => /^[A-Za-z]:/.test(dir) || dir.includes('\\') ? '\\' : '/';
-    let currentDir = '';
+    const join = (dir, name) => /[\\/]$/.test(dir) ? dir + name :
+      dir + (/^[A-Za-z]:/.test(dir) || dir.includes('\\') ? '\\' : '/') + name;
+    let currentContext = null;
     let fence = '';
     let lineOffset = 0;
     for (const line of src.split('\n')) {
@@ -3024,9 +3045,9 @@
         continue;
       }
       const inFence = !!fence;
-      if (!inFence && (headingRe.test(line) || hrRe.test(line))) currentDir = '';
+      if (!inFence && (headingRe.test(line) || hrRe.test(line))) currentContext = null;
       // 裸文件名只继承上一行留下的目录，不看本行后面才出现的路径
-      const inheritedDir = currentDir;
+      const inherited = currentContext;
       // 模型自己用 Markdown 图片语法放进结论的图也要进卡片；
       // 先按行扫图片语法，后面的裸文件名循环跳过图片语法范围，避免重复。
       const mdRanges = [];
@@ -3038,7 +3059,7 @@
           if (p) {
             add(p, lineStart + at);
             const parts = artifactSplit(p);
-            if (parts.dir) currentDir = parts.dir;
+            if (parts.dir) currentContext = { dir: parts.dir };
           }
           mdRanges.push({ start: at, end: at + String(whole || '').length });
           return '';
@@ -3049,17 +3070,38 @@
         ? line.replace(itemRe, '').replace(/^\[[ xX]\]\s+/, '')
         : '';
       const absList = [];
-      for (const m of line.matchAll(absRe)) {
-        const raw = m[0];
+      const matches = [...line.matchAll(absRe)];
+      for (const [index, m] of matches.entries()) {
+        let raw = m[0];
+        const end = matches[index + 1]?.index ?? line.length;
+        const tail = line.slice(m.index, end);
+        const quote = { '\x60': '\x60', '"': '"', "'": "'", '“': '”', '‘': '’' }[line[m.index - 1]];
+        const close = quote ? tail.indexOf(quote) : -1;
+        let longer = null;
+        if (close >= 0) {
+          raw = tail.slice(0, close);
+        } else {
+          const span = /^[^\x00-\x1f\x60"'“”‘’<>|?*，。；：、！？,;!]*/.exec(tail)[0];
+          const leaf = artifactSplit(span).name;
+          const ends = artifactNameEnds(leaf);
+          if (ends.length) {
+            const offset = span.length - leaf.length;
+            if (!artifactPath(raw)) raw = span.slice(0, offset + ends[0]);
+            // 空格前的 Reports.v2 可能是文件，也可能是更长路径的前缀，交给目录核实。
+            const length = offset + ends[ends.length - 1];
+            if (length > raw.length) longer = add(span.slice(0, length), lineStart + m.index, true);
+          }
+        }
         const file = artifactPath(raw);
         const dir = file ? artifactSplit(file).dir : artifactDirPath(raw);
         if (dir) {
-          absList.push({ start: m.index, end: m.index + raw.length, dir });
-          if (!inFence) currentDir = dir;
+          const context = { dir, longer };
+          absList.push({ start: m.index, end: m.index + raw.length, context });
+          if (!inFence) currentContext = context;
         }
-        if (file) add(file, lineStart + m.index);
+        if (file) add(file, lineStart + m.index, close < 0);
       }
-      if (!currentDir || inFence) continue;
+      if (!currentContext || inFence) continue;
       for (const m of line.matchAll(bareRe)) {
         const name = m[1];
         const start = m.index + m[0].length - name.length;
@@ -3067,30 +3109,32 @@
         if (absList.some(a => start < a.end && end > a.start)) continue;
         if (mdRanges.some(r => start < r.end && end > r.start)) continue;
         const before = absList.filter(a => a.end <= start).pop();
-        const lineDir = before ? before.dir : '';
-        if (!lineDir && !item) continue;
+        if (!before && !item) continue;
         const backticked = line[start - 1] === '`' && line[end] === '`';
         const startsItem = item && itemBody.replace(/^`/, '').startsWith(name);
-        if (!lineDir && !backticked && !startsItem) continue;
-        const dir = lineDir || inheritedDir;
-        if (!dir) continue;
-        const sep = sepFor(dir);
-        add(/[\\/]$/.test(dir) ? dir + name : dir + sep + name, lineStart + start);
+        if (!before && !backticked && !startsItem) continue;
+        const context = before?.context || inherited;
+        if (!context) continue;
+        const entry = add(join(context.dir, name), lineStart + start);
+        if (entry && context.longer && context.longer.dir !== context.dir) {
+          entry.parentCandidate = context.longer;
+          entry.alternatePath = join(context.longer.dir, name);
+        }
       }
     }
-    return [...entries.values()]
-      .sort((a, b) => a.pos - b.pos)
-      .map(({ pos, ...rest }) => rest);
+    return entries;
   }
 
   const artifactDirCache = new Map();
   function artifactDirEntries(dir) {
-    const key = String(dir || '').toLowerCase();
+    const key = normPath(dir);
     const hit = artifactDirCache.get(key);
     if (hit && Date.now() - hit.at < 5000) return hit.promise;
-    const promise = api('/api/fs?path=' + encodeURIComponent(dir) + '&files=1')
-      .then(data => Array.isArray(data && data.entries) ? data.entries : [])
-      .catch(() => []);
+    const caseSensitive = dir.startsWith('/') && !dir.startsWith('//');
+    const promise = api('/api/fs?path=' + encodeURIComponent(dir) + '&files=1&namesOnly=1')
+      .then(data => new Set((data?.entries || []).filter(e => !e.isDir && typeof e.name === 'string')
+        .map(e => caseSensitive ? e.name : e.name.toLowerCase())))
+      .catch(() => new Set());
     artifactDirCache.set(key, { at: Date.now(), promise });
     if (artifactDirCache.size > 32) artifactDirCache.delete(artifactDirCache.keys().next().value);
     return promise;
@@ -3099,15 +3143,43 @@
   /** 只保留当前真正存在的路径，避免卡片出现打不开的条目 */
   async function verifyArtifactFiles(files) {
     if (!Array.isArray(files) || !files.length) return [];
-    const checked = await Promise.all(files.map(async f => {
-      const dir = f.dir || artifactSplit(f.path).dir;
+    const checks = new Map();
+    async function verify(f) {
+      // 裸文件名跟随前面实际存在的路径；长路径不存在时继续使用原目录。
+      if (f.parentCandidate) {
+        const parent = await checks.get(f.parentCandidate);
+        if (parent) {
+          if (f.pos < parent.pos + parent.path.length) return null;
+          f = { ...f, path: f.alternatePath, ...artifactSplit(f.alternatePath) };
+        }
+      }
+      const dir = f.dir;
       if (!dir) return null;
-      const entries = await artifactDirEntries(dir);
-      const hit = entries.find(e => !e.isDir &&
-        String(e.name || '').toLowerCase() === f.name.toLowerCase());
-      return hit ? { ...f, dir } : null;
-    }));
-    return checked.filter(Boolean);
+      const names = await artifactDirEntries(dir);
+      const hasName = name => names.has(dir.startsWith('/') && !dir.startsWith('//') ? name : name.toLowerCase());
+      if (hasName(f.name)) return f;
+      if (f.plain) {
+        // 同一段原文优先匹配磁盘上的最长文件名，例如 report.pdf说明.docx。
+        for (const end of artifactNameEnds(f.name).reverse()) {
+          const name = f.name.slice(0, end);
+          if (hasName(name)) return { ...f, name, path: f.path.slice(0, f.path.length - f.name.length) + name };
+        }
+      }
+      return null;
+    }
+    // 父候选在解析时先入列，同目录的多个条目共享现有校验和目录读取。
+    for (const f of files) checks.set(f, verify(f));
+    const checked = await Promise.all(checks.values());
+    const seen = new Set();
+    let coveredEnd = -1;
+    return checked.filter(Boolean).sort((a, b) => a.pos - b.pos || b.path.length - a.path.length).filter(f => {
+      if (f.pos < coveredEnd) return false;
+      if (f.plain) coveredEnd = f.pos + f.path.length;
+      const key = normPath(f.path);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
 
   /** 生成的文件：手机端提供「打开」，直接读取本机原文件 */
@@ -3171,7 +3243,8 @@
   }
 
   function normPath(p) {
-    return String(p || '').replace(/\//g, '\\').toLowerCase();
+    const value = String(p || '');
+    return value.startsWith('/') && !value.startsWith('//') ? value : value.replace(/\//g, '\\').toLowerCase();
   }
 
   function downloadFor(source) {
@@ -3518,14 +3591,16 @@
   }
 
   function setStatusDetails(details, createRequested = false) {
-    window.ScheduledTaskUI?.reset($('#statusBody'));
+    const body = $('#statusBody');
+    body.classList.toggle('status-overview-return', S.status.details && !details && !!S.status.data);
+    window.ScheduledTaskUI?.reset(body);
     S.status.details = details;
     S.status.createRequested = createRequested;
     S.status.detailsLoaded = false;
     const back = $('#statusSheet [data-status-back]');
     back.hidden = !details;
     $('#statusHeadingMobile').textContent = details ? '计划任务' : '工作台状态';
-    $('#statusBody').scrollTop = 0;
+    body.scrollTop = 0;
     renderStatus(details ? null : S.status.data);
     (details ? back : $('#statusBody [data-status-tasks], #statusBody [data-status-create]'))?.focus({ preventScroll: true });
     refreshStatus();
@@ -3680,6 +3755,7 @@
   function closeStatusSheet() {
     const sheet = $('#statusSheet');
     if (!sheet || sheet.hidden) return;
+    $('#statusBody').classList.remove('status-overview-return');
     window.ScheduledTaskUI?.reset($('#statusBody'));
     sheet.hidden = true;
     S.status.open = false;
@@ -4006,15 +4082,16 @@
       const failed = !!(b.isError || b.denied || b.cancelled || b.status === 'failed');
       if (failed) out.failed++;
       if (kind === 'edit') {
-        const info = editToolInfo(b.name, b.input);
-        if (!failed && info && info.path) out.edit.add(info.path.replace(/\\/g, '/').toLowerCase());
-        else if (!failed && !info) out.other++;
+        if (failed) continue;
+        const path = editToolPath(b.name, b.input);
+        if (path) out.edit.add(toolPathKey(path));
+        else out.other++;
         continue;
       }
       if (kind === 'read') {
         if (!failed) {
           const p = b.input && (b.input.file_path || b.input.path);
-          if (typeof p === 'string' && p) out.read.add(p.replace(/\\/g, '/').toLowerCase());
+          if (typeof p === 'string' && p) out.read.add(toolPathKey(p));
         }
         continue;
       }
@@ -4411,18 +4488,24 @@
     imgAnimating = false;
   }
 
-  /** 切换上/下一张；animate=true 时整条滑轨滑动到位 */
-  function stepImageViewer(delta, animate = false) {
-    if (imgAnimating || imgView.list.length < 2) return;
-    const next = imgView.index + delta;
-    if (next < 0 || next >= imgView.list.length) return;
-    if (!animate) {
-      commitImageViewerStep(delta);
+  /** delta 为 0 时回弹。减少动态效果时，画面、页码和触控同时到位。 */
+  function settleImageSlide(delta = 0) {
+    if (imgAnimating) return;
+    if (delta && (imgView.index + delta < 0 || imgView.index + delta >= imgView.list.length)) return;
+    const finish = () => {
+      if (delta) commitImageViewerStep(delta);
+      else {
+        resetImgTrack();
+        imgAnimating = false;
+      }
+    };
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      finish();
       return;
     }
     imgAnimating = true;
     setImgTrack(-delta * imgStageWidth(), true);
-    imgAnimationTimer = setTimeout(() => commitImageViewerStep(delta), 230);
+    imgAnimationTimer = setTimeout(finish, 230);
   }
 
   function viewTouchDistance(a, b) {
@@ -4488,6 +4571,15 @@
     const img = $('#imgViewerImg');
     if (img) img.addEventListener('load', () => { clampImgPan(); applyImgTransform(); });
 
+    function startPan(touch, fromPinch = false) {
+      imgGesture = {
+        mode: 'pan', fromPinch,
+        startX: touch.clientX, startY: touch.clientY,
+        startTx: imgView.tx, startTy: imgView.ty,
+        moved: fromPinch, dragging: false
+      };
+    }
+
     stage.addEventListener('touchstart', e => {
       if (imgAnimating) return;
       if (e.touches.length === 2) {
@@ -4509,15 +4601,7 @@
         };
         e.preventDefault();
       } else if (e.touches.length === 1) {
-        imgGesture = {
-          mode: 'pan',
-          startX: e.touches[0].clientX,
-          startY: e.touches[0].clientY,
-          startTx: imgView.tx,
-          startTy: imgView.ty,
-          moved: false,
-          dragging: false
-        };
+        startPan(e.touches[0]);
       }
     }, { passive: false });
 
@@ -4551,7 +4635,7 @@
           clampImgPan();
           applyImgTransform();
           e.preventDefault();
-        } else if (!imgAnimating) {
+        } else if (!imgAnimating && !g.fromPinch) {
           // 未放大：横向滑动时整条滑轨跟着手指走
           if (!g.dragging && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.2) {
             g.dragging = true;
@@ -4573,20 +4657,14 @@
       const g = imgGesture;
       imgGesture = null;
       if (!g) {
-        if (imgDragX) {
-          imgAnimating = true;
-          setImgTrack(0, true);
-          imgAnimationTimer = setTimeout(() => {
-            resetImgTrack();
-            imgAnimating = false;
-          }, 230);
-        }
+        if (imgDragX) settleImageSlide();
         return;
       }
       if (g.mode === 'pinch') {
         if (imgView.scale <= 1.01) { imgView.scale = 1; imgView.tx = 0; imgView.ty = 0; }
         clampImgPan();
         applyImgTransform();
+        if (e.touches.length === 1) startPan(e.touches[0], true);
         imgSuppressClickUntil = Date.now() + 350;
         return;
       }
@@ -4610,19 +4688,8 @@
         const can = imgDragX < 0
           ? imgView.index < imgView.list.length - 1
           : imgView.index > 0;
-        if (Math.abs(imgDragX) >= threshold && can) {
-          const delta = imgDragX < 0 ? 1 : -1;
-          imgAnimating = true;
-          setImgTrack(-delta * imgStageWidth(), true);
-          imgAnimationTimer = setTimeout(() => commitImageViewerStep(delta), 230);
-        } else {
-          imgAnimating = true;
-          setImgTrack(0, true);
-          imgAnimationTimer = setTimeout(() => {
-            resetImgTrack();
-            imgAnimating = false;
-          }, 230);
-        }
+        const delta = imgDragX < 0 ? 1 : -1;
+        settleImageSlide(can && Math.abs(imgDragX) >= threshold ? delta : 0);
         return;
       }
       if (g.moved) {
@@ -4637,14 +4704,7 @@
 
     stage.addEventListener('touchcancel', () => {
       imgGesture = null;
-      if (imgDragX) {
-        imgAnimating = true;
-        setImgTrack(0, true);
-        imgAnimationTimer = setTimeout(() => {
-          resetImgTrack();
-          imgAnimating = false;
-        }, 230);
-      }
+      if (imgDragX) settleImageSlide();
       applyImgTransform();
     });
 
@@ -6152,7 +6212,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (sameAll) return;
     const samePrefix = prev && prev.length === keys.length &&
       keys.slice(0, -1).every((k, i) => k === prev[i]);
-    if (samePrefix && node.lastElementChild && blocks.length) {
+    if (streaming && prev?.length && keys.length > prev.length && prev.every((k, i) => k === keys[i])) {
+      // 只新增完整块时保留前面的原节点，以及上面的文字选区和代码换行状态。
+      node.insertAdjacentHTML('beforeend', blocks.slice(prev.length).map(b => b.html).join(''));
+    } else if (samePrefix && node.lastElementChild && blocks.length) {
       const holder = document.createElement('div');
       holder.innerHTML = blocks[blocks.length - 1].html;
       const fresh = holder.firstElementChild;
@@ -6623,11 +6686,15 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     appendSubagentPanel(group._groupBody, b);
   }
 
-  function bumpLiveProcess(b) {
-    if (S.liveProcessBlocks) S.liveProcessBlocks.push(b);
+  function refreshLiveProcessMeta() {
     if (S.liveProcessMeta) {
       S.liveProcessMeta.textContent = processMetaText(S.liveProcessBlocks || []);
     }
+  }
+
+  function bumpLiveProcess(b, refreshMeta = true) {
+    if (S.liveProcessBlocks) S.liveProcessBlocks.push(b);
+    if (refreshMeta) refreshLiveProcessMeta();
     if (b.type === 'thinking') setLiveProcessState('思考中…');
     else if (b.type === 'tool_use') setLiveProcessState(toolRunningText(toolKindOf(b.name)));
   }
@@ -6657,7 +6724,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         ensureLiveProcess(box);
         const row = appendLiveThinkingToProcess(b);
         S.liveEls.set(b.key, { thinkingRow: row, textEl: row._textEl, text: b.text || '' });
-        bumpLiveProcess(b);
+        bumpLiveProcess(b, false);
         continue;
       }
       const built = liveBlockNode(b);
@@ -6665,7 +6732,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (b.type === 'tool_use') {
         ensureLiveProcess(box);
         appendLiveToolToProcess(b, built.node);
-        bumpLiveProcess(b);
+        bumpLiveProcess(b, false);
       } else {
         box.appendChild(built.node);
         markLiveProcessBreak();
@@ -6680,6 +6747,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
     }
 
+    refreshLiveProcessMeta();
     const last = blocks[blocks.length - 1];
     if (last && last.type === 'tool_use') {
       setLiveProcessState(last.result != null ? (last.isError ? '失败' : '完成') : '运行中…');
@@ -6790,7 +6858,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (next.name === 'TodoWrite') updateTodosFromTool(next.input);
     const liveBlock = (S.live.blocks || []).find(b => b.key === ev.key);
     if (liveBlock) Object.assign(liveBlock, next);
-    if (S.liveProcessMeta) S.liveProcessMeta.textContent = processMetaText(S.liveProcessBlocks || []);
+    refreshLiveProcessMeta();
     const kind = toolKindOf(ref.tool._block && ref.tool._block.name);
     setLiveProcessState(toolRunningText(kind));
   }
@@ -10810,9 +10878,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const imgViewerClose = $('#imgViewerClose');
     if (imgViewerClose) imgViewerClose.onclick = closeImageViewer;
     const imgViewerPrev = $('#imgViewerPrev');
-    if (imgViewerPrev) imgViewerPrev.onclick = () => stepImageViewer(-1, true);
+    if (imgViewerPrev) imgViewerPrev.onclick = () => settleImageSlide(-1);
     const imgViewerNext = $('#imgViewerNext');
-    if (imgViewerNext) imgViewerNext.onclick = () => stepImageViewer(1, true);
+    if (imgViewerNext) imgViewerNext.onclick = () => settleImageSlide(1);
     // 点图片外的空白关闭；图片本身用单指点按关闭、双击放大、左右滑切图。
     const imgViewerStage = $('#imgViewerStage');
     if (imgViewerStage) {
@@ -11071,6 +11139,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (open.length) {
       const el = open[open.length - 1];
       if (el.id === 'imgViewer') closeImageViewer();
+      else if (el.id === 'diffSheet') closeDiffSheet();
       else if (el.id === 'agentSheet') closeAgentSheet();
       else if (el.id === 'statusSheet') closeStatusSheet();
       else if (el.id === 'mobileQuoteNote') closeMobileQuoteNote();

@@ -4139,8 +4139,14 @@ function quickLinks() {
   ].filter(q => fs.existsSync(q.path));
 }
 
-async function browseDir(dir, includeFiles = false) {
+async function browseDir(dir, includeFiles = false, namesOnly = false) {
   const target = dir ? path.resolve(dir) : '';
+  if (target && includeFiles && namesOnly) {
+    // 文件卡片只核对普通文件名称；文件选择器仍获取大小、排序和快捷目录。
+    const entries = await fsp.readdir(target, { withFileTypes: true });
+    return { entries: entries.filter(d => d.isFile() && d.name !== '$RECYCLE.BIN' && d.name !== 'System Volume Information')
+      .map(d => ({ name: d.name, isDir: false })) };
+  }
   const quick = quickLinks();
   if (!target) {
     const drives = await listDrives();
@@ -5499,7 +5505,7 @@ async function handleApi(req, res, url) {
   if (p === '/api/fs' && req.method === 'GET') {
     try {
       const dir = url.searchParams.get('path') || '';
-      return json(res, await browseDir(dir, url.searchParams.get('files') === '1'));
+      return json(res, await browseDir(dir, url.searchParams.get('files') === '1', url.searchParams.get('namesOnly') === '1'));
     } catch (e) {
       return json(res, { error: e.message }, 400);
     }

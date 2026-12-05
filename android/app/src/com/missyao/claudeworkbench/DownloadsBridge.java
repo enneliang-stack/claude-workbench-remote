@@ -560,7 +560,14 @@ public class DownloadsBridge {
     }
 
     private String norm(String p) {
-        return p == null ? "" : p.replace('/', '\\').toLowerCase();
+        if (p == null) return "";
+        if (p.startsWith("/") && !p.startsWith("//")) return p;
+        return p.replace('/', '\\').toLowerCase(java.util.Locale.ROOT);
+    }
+
+    // 外部下载目录可能忽略大小写；保留名必须避免两个不同来源并发写同一目标。
+    private String reservationKey(File file) {
+        return file.getAbsolutePath().toLowerCase(java.util.Locale.ROOT);
     }
 
     @JavascriptInterface
@@ -606,6 +613,7 @@ public class DownloadsBridge {
 
     @JavascriptInterface
     public void download(String url, String source, String name) {
+        final URL origin = activity.currentDownloadOrigin();
         String key = norm(source);
         CompletableFuture<String> result = new CompletableFuture<>();
         CompletableFuture<String> existing = activeDownloads.putIfAbsent(key, result);
@@ -614,7 +622,7 @@ public class DownloadsBridge {
         new Thread(() -> {
             String error = "";
             try {
-                downloadInternal(url, source, name);
+                downloadInternal(origin, url, source, name);
             } catch (Exception e) {
                 error = e.getMessage() == null || e.getMessage().isEmpty() ? "下载失败" : e.getMessage();
             } finally {
@@ -624,33 +632,13 @@ public class DownloadsBridge {
         }, "workbench-download").start();
     }
 
-    private void downloadInternal(String url, String source, String name) throws Exception {
+    private void downloadInternal(URL origin, String url, String source, String name) throws Exception {
         HttpURLConnection conn = null;
         File part = null;
         File target = null;
         String publicUri = "";
         try {
-            URL u = new URL(url);
-            String host = u.getHost();
-            String scheme = u.getProtocol();
-            boolean web = "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
-            boolean loopback = "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host)
-                    || "::1".equals(host) || "[::1]".equals(host);
-            if (loopback) {
-                // 只放行本机页面/内置 Tailscale 代理使用的端口（4711 电脑端、4712 手机端、4720 代理）。
-                int p = u.getPort();
-                loopback = p >= 4711 && p <= 4740;
-            }
-            if (!web || host == null || !(host.endsWith(".ts.net") || host.startsWith("100.")
-                    || host.startsWith("192.168.") || host.startsWith("10.")
-                    || host.startsWith("172.") || loopback)) {
-                throw new IOException("不允许的下载地址");
-            }
-
-            conn = (HttpURLConnection) u.openConnection();
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(30000);
-            conn.setInstanceFollowRedirects(true);
+            conn = WorkbenchDownloadConnection.open(origin, url);
             int code = conn.getResponseCode();
             if (code != HttpURLConnection.HTTP_OK) {
                 String detail = "";
@@ -678,7 +666,7 @@ public class DownloadsBridge {
             if (expected >= 0 && part.length() != expected) throw new IOException("下载内容不完整");
             synchronized (INDEX_LOCK) {
                 target = uniqueFile(name, source);
-                reservedNames.add(norm(target.getAbsolutePath()));
+                reservedNames.add(reservationKey(target));
             }
             publicUri = exportToPublic(part, target.getName());
             synchronized (INDEX_LOCK) {
@@ -738,7 +726,7 @@ public class DownloadsBridge {
             if (part != null) part.delete();
             deletePublic(publicUri);
             if (target != null) synchronized (INDEX_LOCK) {
-                reservedNames.remove(norm(target.getAbsolutePath()));
+                reservedNames.remove(reservationKey(target));
             }
         }
     }
@@ -759,16 +747,16 @@ public class DownloadsBridge {
             JSONObject o = arr.optJSONObject(i);
             if (o == null || !norm(o.optString("source")).equals(norm(source))) continue;
             File old = checkedFile(o.optString("path"));
-            if (old != null && !reservedNames.contains(norm(old.getAbsolutePath()))) return old;
+            if (old != null && !reservedNames.contains(reservationKey(old))) return old;
         }
-        if (!f.exists() && !reservedNames.contains(norm(f.getAbsolutePath()))) return f;
+        if (!f.exists() && !reservedNames.contains(reservationKey(f))) return f;
 
         int dot = safe.lastIndexOf('.');
         String base = dot > 0 ? safe.substring(0, dot) : safe;
         String ext = dot > 0 ? safe.substring(dot) : "";
         for (int i = 2; ; i++) {
             File n = new File(d, base + " (" + i + ")" + ext);
-            if (!n.exists() && !reservedNames.contains(norm(n.getAbsolutePath()))) return n;
+            if (!n.exists() && !reservedNames.contains(reservationKey(n))) return n;
         }
     }
 

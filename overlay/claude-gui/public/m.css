@@ -1338,9 +1338,15 @@ button.status-ov-row:active { background: var(--panel-2); }
   max-width: 86vw; width: max-content; padding: 9px 14px; border-radius: 11px;
   background: #222932; color: var(--text); font-size: 12.5px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, .5);
-  text-align: center;
+  text-align: center; pointer-events: none;
 }
 .toast.err { background: #3a1f1c; color: #f0b1a8; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .toast.fading { opacity: 0; transition: opacity .16s ease-out; }
+  #statusBody.status-overview-return { animation: status-overview-return .12s ease-out; }
+}
+@keyframes status-overview-return { from { opacity: .85; } to { opacity: 1; } }
 
 /* ================================================================
    手机页细节打磨：保持深色 + 橙色强调，只收敛排版和补功能

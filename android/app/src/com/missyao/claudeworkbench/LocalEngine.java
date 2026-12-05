@@ -66,7 +66,7 @@ public final class LocalEngine {
                     + ALPINE_VERSION + "-aarch64.tar.gz"
     };
     private static final int SERVER_PORT = 4712;
-    private static final int ASSET_VERSION = 208;
+    private static final int ASSET_VERSION = 211;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
     private static final String FALLBACK_CLAUDE_VERSION = "2.1.332";
@@ -305,6 +305,18 @@ public final class LocalEngine {
         return new File(alpineDir(c), "etc/alpine-release").isFile()
                 && new File(alpineDir(c), "usr/bin/node").isFile()
                 && new File(alpineDir(c), "root/.local/bin/claude").isFile();
+    }
+
+    static boolean hasBundledEnvironment(Context c) throws IOException {
+        // 检查当前 APK。私有目录里的离线包副本在初始化成功后会被清理。
+        String[] files = c.getAssets().list("phone");
+        if (files == null) return false;
+        java.util.List<String> names = java.util.Arrays.asList(files);
+        if (!names.contains("claude-musl.tgz") ||
+                !names.contains("alpine-minirootfs-" + ALPINE_VERSION + "-aarch64.tar.gz")) return false;
+        String[] packages = c.getAssets().list("phone/apk");
+        if (packages != null) for (String name : packages) if (name.endsWith(".apk")) return true;
+        return false;
     }
 
     /**
