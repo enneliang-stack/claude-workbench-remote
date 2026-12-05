@@ -22,7 +22,7 @@ const { compactEdit, validToolIds, readEditDiff } = require('./edit-preview.js')
 const { planMove, applyMove, settleMove, conflict } = require('./conversation-move.js');
 const { createPinnedHistory } = require('./pinned-history.js');
 const { createQuotePositions } = require('./quote-positions.js');
-const { createTurnMeta } = require('./turn-meta.js');
+const { createTurnMeta, isPeakTime } = require('./turn-meta.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -2020,6 +2020,8 @@ async function readTranscript(file, includeTurnMeta = true) {
       m.meta = { duration: rec.duration, costUsd: rec.costUsd, usage: rec.usage, ts: rec.ts };
       if (rec.model || m.model) m.meta.model = rec.model || m.model;
       if (rec.effort || m.effort) m.meta.effort = rec.effort || m.effort;
+      if (rec.usagePeak) m.meta.usagePeak = rec.usagePeak;
+      if (rec.usageOffpeak) m.meta.usageOffpeak = rec.usageOffpeak;
       if (rec.stopped === true) m.meta.stopped = true;
     } else {
       delete m.meta;
@@ -3013,6 +3015,8 @@ class Runner {
     this.currentMsgId = null;
     this.lastAssistantId = null;
     this.runUsage = null;
+    this.runUsagePeak = null;
+    this.runUsageOffpeak = null;
     this.turnModel = '';
     this.initModel = '';
     this.lastCostUsd = 0;
@@ -3311,6 +3315,8 @@ class Runner {
           stopped,
           error: stopped ? null : msg,
           cost: null,
+          usagePeak: this.runUsagePeak,
+          usageOffpeak: this.runUsageOffpeak,
           model: this.currentTurnModel(),
           effort: this.effort || ''
         });
@@ -3322,6 +3328,8 @@ class Runner {
       this.stopping = false;
       this.lastAssistantId = null;
       this.runUsage = null;
+      this.runUsagePeak = null;
+      this.runUsageOffpeak = null;
     });
     try { await once(child, 'spawn'); }
     catch (err) { throw new Error('无法启动 Claude：' + err.message); }
@@ -3373,6 +3381,8 @@ class Runner {
         if (!this.busy && this.child) {
           this.busy = true;
           this.runUsage = null;
+          this.runUsagePeak = null;
+          this.runUsageOffpeak = null;
           this.turnModel = '';
           this.lastAssistantId = null;
           this.turnId = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -3416,8 +3426,13 @@ class Runner {
           this.emit({ t: 'block_start', key, block: { type: 'tool_use', id: b.id, name: b.name, input: null } });
         }
       } else if (e.type === 'message_delta') {
-        // 每次 API 调用的最终 usage（含真实的 output_tokens）
-        if (e.usage) this.runUsage = addUsage(this.runUsage, e.usage);
+        // 每次 API 调用的最终 usage（含真实的 output_tokens）。
+        // 同时按调用到达时间分到高峰/空闲桶，费用不再用轮次结束时间一刀切。
+        if (e.usage) {
+          this.runUsage = addUsage(this.runUsage, e.usage);
+          if (isPeakTime(Date.now())) this.runUsagePeak = addUsage(this.runUsagePeak, e.usage);
+          else this.runUsageOffpeak = addUsage(this.runUsageOffpeak, e.usage);
+        }
       } else if (e.type === 'content_block_delta') {
         const d = e.delta || {};
         if (d.type === 'text_delta') {
@@ -3553,10 +3568,14 @@ class Runner {
         this.lastCostUsd = totalCost;
       }
 
+      const turnUsagePeak = this.runUsagePeak;
+      const turnUsageOffpeak = this.runUsageOffpeak;
       this.recordEndMeta(
         typeof ev.duration_ms === 'number' ? ev.duration_ms : null,
         turnCost, turnUsage, this.stopping);
       this.runUsage = null;
+      this.runUsagePeak = null;
+      this.runUsageOffpeak = null;
 
       const setupFailed = ev.terminal_reason === 'turn_setup_failed';
       const isError = !this.stopping && (setupFailed || !!ev.is_error || (typeof ev.subtype === 'string' && ev.subtype !== 'success'));
@@ -3576,6 +3595,8 @@ class Runner {
         cost: turnCost,
         duration: ev.duration_ms,
         usage: turnUsage,
+        usagePeak: turnUsagePeak,
+        usageOffpeak: turnUsageOffpeak,
         model: this.currentTurnModel(),
         effort: this.effort || '',
         stopReason: ev.stop_reason
@@ -3874,6 +3895,8 @@ class Runner {
     this.busy = true;
     this.stopping = false;
     this.runUsage = null;
+    this.runUsagePeak = null;
+    this.runUsageOffpeak = null;
     this.turnModel = '';
     this.pendingSteers = [];
     this.turnId = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -3966,6 +3989,8 @@ class Runner {
       ...(stopped && { stopped: true }),
       ...(model && { model }),
       ...(this.effort && { effort: this.effort }),
+      ...(this.runUsagePeak && { usagePeak: this.runUsagePeak }),
+      ...(this.runUsageOffpeak && { usageOffpeak: this.runUsageOffpeak }),
       duration, costUsd, usage, ts: new Date().toISOString()
     });
   }

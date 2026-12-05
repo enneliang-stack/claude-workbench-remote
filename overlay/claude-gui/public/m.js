@@ -1584,6 +1584,10 @@
     const effort = b.effort || a.effort;
     if (model) out.model = model;
     if (effort) out.effort = effort;
+    const usagePeak = sumUsageMobile(a.usagePeak, b.usagePeak);
+    if (usagePeak) out.usagePeak = usagePeak;
+    const usageOffpeak = sumUsageMobile(a.usageOffpeak, b.usageOffpeak);
+    if (usageOffpeak) out.usageOffpeak = usageOffpeak;
     const subagentUsage = sumUsageMobile(a.subagentUsage, b.subagentUsage);
     if (subagentUsage) out.subagentUsage = subagentUsage;
     const agentIds = [...new Set([...(a.subagentAgentIds || []), ...(b.subagentAgentIds || [])]
@@ -1901,7 +1905,8 @@
       if (!a || seen.has(a.agentId)) return;
       seen.add(a.agentId);
       if (a.usage) {
-        const est = estimateCnyMobile(a.usage, ts, a.model || mainModel);
+        const est = usageSplitCnyMobile(a.usagePeak, a.usageOffpeak, a.usage, ts, a.model || mainModel) ||
+          estimateCnyMobile(a.usage, ts, a.model || mainModel);
         if (est) {
           cost += est.cny;
           counted = sumUsageMobile(counted, a.usage);
@@ -4140,16 +4145,31 @@
     return DS_PRICES_M[priceTierMobile(model)][peak ? 'peak' : 'offpeak'];
   }
 
-  /** 子代理用量按本轮主模型价近似，和 PC 一致 */
-  function estimateCnyMobile(usage, ts, model) {
+  function estimateCnyMobile(usage, ts, model, peakOverride) {
     if (!usage) return null;
     const hit = usage.cache_read_input_tokens || 0;
     const miss = (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
     const out = usage.output_tokens || 0;
     if (!hit && !miss && !out) return null;
-    const peak = isPeakTimeMobile(ts);
+    const peak = typeof peakOverride === 'boolean' ? peakOverride : isPeakTimeMobile(ts);
     const p = pricesForMobile(model, peak);
     return { cny: (hit * p.hit + miss * p.miss + out * p.out) / 1e6, peak, tier: priceTierMobile(model) };
+  }
+
+  /** 高峰/空闲桶分别计价；分桶没覆盖的旧数据按轮次结束时间兜底 */
+  function usageSplitCnyMobile(usagePeak, usageOffpeak, totalUsage, ts, model) {
+    if (!usagePeak && !usageOffpeak) return null;
+    let cny = 0;
+    let covered = null;
+    const peakEst = estimateCnyMobile(usagePeak, ts, model, true);
+    const offpeakEst = estimateCnyMobile(usageOffpeak, ts, model, false);
+    if (peakEst) { cny += peakEst.cny; covered = sumUsageMobile(covered, usagePeak); }
+    if (offpeakEst) { cny += offpeakEst.cny; covered = sumUsageMobile(covered, usageOffpeak); }
+    if (totalUsage && usageTokenTotalMobile(totalUsage) > usageTokenTotalMobile(covered) + 1) {
+      const rest = estimateCnyMobile(subtractUsageMobile(totalUsage, covered), ts, model);
+      if (rest) cny += rest.cny;
+    }
+    return { cny, tier: priceTierMobile(model), peak: isPeakTimeMobile(ts) };
   }
 
   /** 这一轮实际使用的模型和推理档位；旧记录没按轮保存时回退到会话设置 */
@@ -4199,7 +4219,8 @@
         parts.push(`${rate}%`);
       }
     }
-    const mainEst = estimateCnyMobile(baseT, meta.ts, model);
+    const mainEst = usageSplitCnyMobile(meta.usagePeak, meta.usageOffpeak, baseT, meta.ts, model) ||
+      estimateCnyMobile(baseT, meta.ts, model);
     const subEst = sub
       ? (typeof meta.subCostCny === 'number'
         ? { cny: meta.subCostCny }
@@ -7096,6 +7117,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
             const meta = { stopped: true };
             if (Number.isFinite(ev.duration)) meta.duration = ev.duration;
             if (ev.usage) meta.usage = ev.usage;
+            if (ev.usagePeak) meta.usagePeak = ev.usagePeak;
+            if (ev.usageOffpeak) meta.usageOffpeak = ev.usageOffpeak;
             if (ev.model) meta.model = ev.model;
             if (ev.effort) meta.effort = ev.effort;
             box.appendChild(turnMetaNode(meta, null));

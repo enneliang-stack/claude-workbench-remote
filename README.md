@@ -11,14 +11,15 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 最新 APK（2.4.202 精简 / 2.4.196 完整）
+## 最新 APK（2.4.203 精简 / 2.4.196 完整）
 
 - 完整包（新用户/未装环境）：`ClaudeWorkbench-full.apk`，2.4.196，227,491,602 字节（约 217 MB），内置 Claude Code 2.1.332。安装后即可使用手机本机环境。
   SHA-256：`d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f`
   下载：[2.4.196 完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk)
-- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.202，8,826,540 字节。
-  SHA-256：`c5a918422475599175c2681f61149fde89cccd3c1d828ebf0e2c1e66ebda3d43`
-  下载：[2.4.202 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.202/ClaudeWorkbench-slim.apk)
+- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.203，8,830,636 字节。
+  SHA-256：`28c68e76de1a40925f6f6a2f27f4d0d5c50acb56b8564bdbe9d5ee5c1079931e`
+  下载：[2.4.203 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.203/ClaudeWorkbench-slim.apk)
+- 2.4.203 手机页主对话和子代理费用按每次调用时间分高峰/空闲计价；手机本机服务端同步记录用量桶。手机本机资源版本 208，配套电脑客户端 1.2.135。
 - 2.4.202 手机页子代理费用按每个子代理实际模型和自身用量精确计价，嵌套子代理不重复计算；修复拆段合并首条统计重复累计。手机本机资源版本 207，配套电脑客户端 1.2.134。
 - 2.4.201 手机页费用按本轮实际模型计价（V4-Pro 使用 Pro 官方价）；手机本机停止前无助手输出的旧轮次也能从 API 请求回填模型/档位。手机本机资源版本 206，配套电脑客户端 1.2.133。
 - 2.4.200 手机本机模式读取旧轮次时从转录自动回填实际模型和档位，历史统计不再统一显示会话当前模型。手机本机资源版本 205，配套电脑客户端 1.2.131。

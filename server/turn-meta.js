@@ -6,6 +6,16 @@ const { randomUUID } = require('node:crypto');
 
 const limit = 3000;
 const recordMap = () => Object.create(null);
+
+/** 高峰时段：北京时间周一至周五 9:00-12:00、14:00-18:00（= UTC 01-04、06-10） */
+function isPeakTime(ts) {
+  const d = ts ? new Date(ts) : new Date();
+  if (isNaN(d.getTime())) return false;
+  const day = d.getUTCDay();
+  if (day === 0 || day === 6) return false;
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+  return (mins >= 60 && mins < 240) || (mins >= 360 && mins < 600);
+}
 const isMap = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 function trim(records) {
@@ -168,4 +178,4 @@ function createTurnMeta(file) {
   return { read, record, remove, close: () => flush(false) };
 }
 
-module.exports = { createTurnMeta };
+module.exports = { createTurnMeta, isPeakTime };
