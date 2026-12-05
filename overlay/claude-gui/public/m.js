@@ -4046,6 +4046,18 @@
     return { cny: (hit * p.hit + miss * p.miss + out * p.out) / 1e6, peak };
   }
 
+  /** 这一轮实际使用的模型和推理档位；旧记录没按轮保存时回退到会话设置 */
+  function turnModelLabelMobile(meta) {
+    const settings = (S.boot && S.boot.settings) || {};
+    const model = meta.model || (S.conv && S.conv.model) || settings.defaultModel || '';
+    const effort = meta.effort || (S.conv && S.conv.effort) ||
+      settings.defaultEffort || settings.envEffort || '';
+    return [
+      model ? displayModelNameMobile(model, { compact: true }) : '默认模型',
+      effortNameMobile(effort)
+    ].join(' ');
+  }
+
   function turnMetaText(meta) {
     const u = meta.usage || {};
     // subUsage：按 Agent 卡片关联；subagentUsage：服务端按轮次归属的 Skill/Workflow 子代理
@@ -4053,10 +4065,24 @@
     const t = sumUsageMobile(meta.totals || u, sub) || {};
     const parts = [];
     const dur = fmtDuration(meta.duration);
-    if (dur) parts.push(`用时 ${dur}`);
-    const inTok = (t.input_tokens || 0) + (t.cache_creation_input_tokens || 0) + (t.cache_read_input_tokens || 0);
-    const outTok = t.output_tokens || 0;
-    if (inTok || outTok) parts.push(`输入 ${fmtTok(inTok)} / 输出 ${fmtTok(outTok)}`);
+    if (dur) parts.push(dur);
+    parts.push(turnModelLabelMobile(meta));
+    const totalTok = (t.input_tokens || 0) + (t.cache_creation_input_tokens || 0) +
+      (t.cache_read_input_tokens || 0) + (t.output_tokens || 0);
+    if (totalTok) parts.push(`${fmtTok(totalTok)} tokens`);
+    // 命中率只算主对话，和 PC 一致
+    if (u) {
+      const hitTok = u.cache_read_input_tokens || 0;
+      const missTok = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+      const totalIn = hitTok + missTok;
+      if (totalIn > 0) {
+        const pct = hitTok / totalIn * 100;
+        const rate = pct >= 100 ? '100.0'
+          : pct > 0 && pct < 0.05 ? '<0.1'
+            : (Math.floor(pct * 10) / 10).toFixed(1);
+        parts.push(`${rate}%`);
+      }
+    }
     const est = estimateCnyMobile(t, meta.ts);
     if (est && est.cny > 0.0005) {
       parts.push(`≈¥${est.cny < 0.01 ? est.cny.toFixed(3) : est.cny.toFixed(2)}`);
@@ -4102,11 +4128,26 @@
   let imgDragX = 0;          // 跟手横滑的偏移量
   let imgAnimating = false;  // 松手后的切换/回弹动画中
   let imgAnimationTimer = 0;
+  let imgZoomTimer = 0;      // 双击缩放的过渡动画
   let composerSpace = null;
 
-  function applyImgTransform() {
+  function applyImgTransform(animate = false) {
     const img = $('#imgViewerImg');
     if (!img) return;
+    if (animate) {
+      clearTimeout(imgZoomTimer);
+      img.style.transition = 'transform .22s cubic-bezier(.22, .61, .36, 1)';
+      // 先让浏览器记住当前变换，过渡才会从当前画面开始
+      void img.offsetWidth;
+      imgZoomTimer = setTimeout(() => {
+        imgZoomTimer = 0;
+        img.style.transition = '';
+      }, 240);
+    } else {
+      clearTimeout(imgZoomTimer);
+      imgZoomTimer = 0;
+      img.style.transition = '';
+    }
     img.style.transform = `translate3d(${imgView.tx}px, ${imgView.ty}px, 0) scale(${imgView.scale})`;
     $('#imgViewer').classList.toggle('zoomed', imgView.scale > 1.01);
   }
@@ -4190,6 +4231,8 @@
     if (!viewer || viewer.hidden) return;
     clearTimeout(imgTapTimer);
     clearTimeout(imgAnimationTimer);
+    clearTimeout(imgZoomTimer);
+    imgZoomTimer = 0;
     imgGesture = null;
     imgTapTimer = 0;
     imgLastTapAt = 0;
@@ -4207,6 +4250,7 @@
       const img = $(sel);
       if (img) img.src = '';
     });
+    $('#imgViewerImg').style.transition = '';
     $('#imgViewerImg').style.transform = '';
     $('#imgViewer').classList.remove('zoomed');
     resetImgTrack();
@@ -4253,6 +4297,44 @@
     const maxY = Math.max(0, (img.offsetHeight * imgView.scale - stage.clientHeight) / 2);
     imgView.tx = Math.max(-maxX, Math.min(maxX, imgView.tx));
     imgView.ty = Math.max(-maxY, Math.min(maxY, imgView.ty));
+  }
+
+  /** 图片点按：双击在原始大小和放大之间切换，放大时以手指位置为中心；放大状态下单击保持不关闭 */
+  function handleImageViewerTap(closeOnSingle, clientX, clientY) {
+    const now = Date.now();
+    if (now - imgLastTapAt < 300) {
+      clearTimeout(imgTapTimer);
+      imgTapTimer = 0;
+      imgLastTapAt = 0;
+      if (imgView.scale > 1.01) {
+        imgView.scale = 1;
+        imgView.tx = 0;
+        imgView.ty = 0;
+      } else {
+        // transform-origin 在图片中心：让手指下的点在缩放后仍停在原处
+        const stage = $('#imgViewerStage');
+        const rect = stage ? stage.getBoundingClientRect() : null;
+        const dx = rect && Number.isFinite(clientX) ? clientX - (rect.left + rect.width / 2) : 0;
+        const dy = rect && Number.isFinite(clientY) ? clientY - (rect.top + rect.height / 2) : 0;
+        imgView.scale = 2.5;
+        imgView.tx = dx * (1 - imgView.scale);
+        imgView.ty = dy * (1 - imgView.scale);
+      }
+      clampImgPan();
+      applyImgTransform(true);
+      imgSuppressClickUntil = Date.now() + 350;
+      return;
+    }
+    if (!closeOnSingle) {
+      clearTimeout(imgTapTimer);
+      imgTapTimer = 0;
+      imgLastTapAt = now;
+      return;
+    }
+    imgLastTapAt = now;
+    imgTapTimer = setTimeout(() => {
+      if (Date.now() - imgLastTapAt >= 280) closeImageViewer();
+    }, 320);
   }
 
   function setupImageViewerGestures() {
@@ -4366,12 +4448,16 @@
         return;
       }
       if (g.mode !== 'pan') return;
-      const dx = (e.changedTouches[0] ? e.changedTouches[0].clientX : g.startX) - g.startX;
-      const dy = (e.changedTouches[0] ? e.changedTouches[0].clientY : g.startY) - g.startY;
+      const touch = e.changedTouches[0];
+      const tapX = touch ? touch.clientX : g.startX;
+      const tapY = touch ? touch.clientY : g.startY;
+      const dx = tapX - g.startX;
+      const dy = tapY - g.startY;
       if (imgView.scale > 1.01) {
         clampImgPan();
         applyImgTransform();
         if (g.moved) imgSuppressClickUntil = Date.now() + 350;
+        else handleImageViewerTap(false, tapX, tapY);
         return;
       }
       // 跟手横滑松手：过阈值就滑到上/下一张，否则弹回原位
@@ -4403,22 +4489,7 @@
       }
       if (Math.abs(dx) > 10 || Math.abs(dy) > 10) return;
       // 单击关闭，双击放大；第二次点按会取消关闭定时器
-      const now = Date.now();
-      if (now - imgLastTapAt < 300) {
-        clearTimeout(imgTapTimer);
-        imgTapTimer = 0;
-        imgLastTapAt = 0;
-        imgView.scale = imgView.scale > 1.01 ? 1 : 2.5;
-        imgView.tx = 0;
-        imgView.ty = 0;
-        clampImgPan();
-        applyImgTransform();
-      } else {
-        imgLastTapAt = now;
-        imgTapTimer = setTimeout(() => {
-          if (Date.now() - imgLastTapAt >= 280) closeImageViewer();
-        }, 320);
-      }
+      handleImageViewerTap(true, tapX, tapY);
     });
 
     stage.addEventListener('touchcancel', () => {
@@ -6903,6 +6974,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
             const meta = { stopped: true };
             if (Number.isFinite(ev.duration)) meta.duration = ev.duration;
             if (ev.usage) meta.usage = ev.usage;
+            if (ev.model) meta.model = ev.model;
+            if (ev.effort) meta.effort = ev.effort;
             box.appendChild(turnMetaNode(meta, null));
           }
         }

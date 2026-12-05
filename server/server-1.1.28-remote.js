@@ -1998,6 +1998,8 @@ async function readTranscript(file, includeTurnMeta = true) {
     const rec = key && all[key];
     if (rec) {
       m.meta = { duration: rec.duration, costUsd: rec.costUsd, usage: rec.usage, ts: rec.ts };
+      if (rec.model) m.meta.model = rec.model;
+      if (rec.effort) m.meta.effort = rec.effort;
       if (rec.stopped === true) m.meta.stopped = true;
     } else {
       delete m.meta;
@@ -2991,6 +2993,8 @@ class Runner {
     this.currentMsgId = null;
     this.lastAssistantId = null;
     this.runUsage = null;
+    this.turnModel = '';
+    this.initModel = '';
     this.lastCostUsd = 0;
     this.toolByIndex = new Map();
     this.pendingPerms = new Map();
@@ -3217,6 +3221,7 @@ class Runner {
     this.autoAllow = uiMode === 'bypassPermissions';
     this.model = conv.model || '';
     this.effort = conv.effort || '';
+    this.initModel = '';
     this.stderr = '';
     this.stopping = false;
 
@@ -3285,7 +3290,9 @@ class Runner {
           t: 'run_end',
           stopped,
           error: stopped ? null : msg,
-          cost: null
+          cost: null,
+          model: this.currentTurnModel(),
+          effort: this.effort || ''
         });
       }
       this.live = null;
@@ -3306,6 +3313,7 @@ class Runner {
 
     if (t === 'system') {
       if (ev.subtype === 'init') {
+        if (ev.model) this.initModel = ev.model;
         this.emit({
           t: 'init',
           sessionId: ev.session_id,
@@ -3345,6 +3353,7 @@ class Runner {
         if (!this.busy && this.child) {
           this.busy = true;
           this.runUsage = null;
+          this.turnModel = '';
           this.lastAssistantId = null;
           this.turnId = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
           this.clearIdle();
@@ -3362,6 +3371,7 @@ class Runner {
           this.emit({ t: 'run_start', turnId: this.turnId, ts: Date.now() });
         }
         this.currentMsgId = (e.message && e.message.id) || ('m' + (++this.msgSeq));
+        if (e.message && e.message.model) this.turnModel = e.message.model;
         this.toolByIndex.clear();
         this.emit({ t: 'msg_start', msgId: this.currentMsgId, model: e.message && e.message.model });
       } else if (e.type === 'content_block_start') {
@@ -3410,6 +3420,7 @@ class Runner {
 
     if (t === 'assistant' && ev.message) {
       this.lastAssistantId = ev.message.id || this.currentMsgId || this.lastAssistantId;
+      if (ev.message.model) this.turnModel = ev.message.model;
       for (const b of ev.message.content || []) {
         if (b && b.type === 'text' && /\S/.test(b.text || '') && this.live) {
           // 兜底：没走流式事件时，正文同样算图片合并边界
@@ -3545,6 +3556,8 @@ class Runner {
         cost: turnCost,
         duration: ev.duration_ms,
         usage: turnUsage,
+        model: this.currentTurnModel(),
+        effort: this.effort || '',
         stopReason: ev.stop_reason
       });
       this.live = null;
@@ -3841,6 +3854,7 @@ class Runner {
     this.busy = true;
     this.stopping = false;
     this.runUsage = null;
+    this.turnModel = '';
     this.pendingSteers = [];
     this.turnId = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
@@ -3914,6 +3928,11 @@ class Runner {
     this.emit({ t: 'user_echo', message: msg });
   }
 
+  /** 本轮实际使用的模型：优先流式消息里的模型，其次是启动参数和 CLI 初始化值 */
+  currentTurnModel() {
+    return this.turnModel || this.model || this.initModel || '';
+  }
+
   /** 记录本轮用时/用量；停止时没有助手输出就记到用户消息上。 */
   recordEndMeta(duration, costUsd, usage, stopped) {
     const assistantId = this.lastAssistantId;
@@ -3921,9 +3940,12 @@ class Runner {
     const user = this.live && this.live.users && this.live.users[0];
     const userId = stopped && !assistantId && !user?.steer ? user?.id : null;
     if (!assistantId && !userId) return;
+    const model = this.currentTurnModel();
     recordTurnMeta(this.id, {
       ...(assistantId ? { assistantId } : { userId }),
       ...(stopped && { stopped: true }),
+      ...(model && { model }),
+      ...(this.effort && { effort: this.effort }),
       duration, costUsd, usage, ts: new Date().toISOString()
     });
   }
