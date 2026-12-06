@@ -1954,7 +1954,7 @@ public class MainActivity extends Activity {
             });
         g3.addView(engineRow);
         g3.addView(settingsDivider());
-        g3.addView(settingsRow("检查更新", versionText.isEmpty() ? "" : "当前 " + versionText, null, 0,
+        g3.addView(settingsRow("检查APP更新", versionText.isEmpty() ? "" : "当前 APP 版本 " + versionText, null, 0,
             this::checkForUpdates));
         g3.addView(settingsDivider());
         g3.addView(settingsRow("重新安装手机端环境", "重装 Node / Claude Code，保留对话", null, 0, () ->
@@ -2452,7 +2452,7 @@ public class MainActivity extends Activity {
     }
 
     private void checkForUpdates() {
-        Toast.makeText(this, "正在检查更新…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "正在检查 APP 更新…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             try {
                 String json = fetchUpdateText(UPDATE_MANIFEST_URL);
@@ -2534,7 +2534,7 @@ public class MainActivity extends Activity {
                         () -> downloadUpdate(chosenUrl, chosenName, chosenSha));
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> showInfoDialog("检查更新失败",
+                runOnUiThread(() -> showInfoDialog("检查 APP 更新失败",
                     "无法读取更新清单：\n" + e.getMessage()
                         + "\n\n请确认网络能访问 GitHub，或稍后再试。", "知道了"));
             }

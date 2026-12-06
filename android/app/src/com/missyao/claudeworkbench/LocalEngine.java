@@ -800,36 +800,56 @@ public final class LocalEngine {
         File dir = new File(baseDir(c), "downloads");
         dir.mkdirs();
         File tmp = new File(dir, "claude-" + version + ".part");
-        progress(listener, "下载 Claude Code " + version + "（约 " + (size / 1024 / 1024) + " MB）…");
+        progress(listener, "正在测速 Claude Code " + version + " 下载源…");
 
-        String[] urls = {
-                GCS_BASE + "/" + version + "/linux-arm64-musl/claude",
-                "https://downloads.claude.ai/claude-code-releases/" + version + "/linux-arm64-musl/claude"
-        };
-        Exception last = null;
-        boolean ok = false;
-        for (String url : urls) {
-            for (int attempt = 1; attempt <= 2 && !ok; attempt++) {
-                try {
-                    downloadFile(url, tmp, size, listener, "Claude Code");
-                    String got = sha256(tmp);
-                    if (!sha.equalsIgnoreCase(got)) {
-                        tmp.delete();
-                        throw new IOException("校验失败：" + got);
-                    }
-                    ok = true;
-                } catch (Exception e) {
-                    last = e;
-                    log(c, "下载 Claude Code 失败（" + url + "，第 " + attempt + " 次）：" + e.getMessage());
-                    try {
-                        Thread.sleep(1500);
-                    } catch (InterruptedException ignored) {
-                    }
-                }
-            }
-            if (ok) break;
+        List<ClaudeSource> sources = claudeSources(version);
+        for (ClaudeSource src : sources) {
+            src.speed = probeSource(src.url);
+            log(c, "Claude Code 下载测速：" + src.name + " "
+                + (src.speed > 0 ? (src.speed / 1024) + " KB/s" : "失败"));
         }
-        if (!ok) throw new IOException("下载 Claude Code 失败：" + (last == null ? "未知错误" : last.getMessage()));
+        Collections.sort(sources, (a, b) -> Long.compare(b.speed, a.speed));
+        ClaudeSource best = sources.get(0);
+        progress(listener, "使用 " + best.name + " 下载（"
+            + (best.tarball ? "镜像压缩包" : "约 " + (size / 1024 / 1024) + " MB") + "）…");
+
+        File tgz = new File(dir, "claude-" + version + ".tgz");
+        Exception last = null;
+        String lastSource = "";
+        boolean ok = false;
+        for (ClaudeSource src : sources) {
+            try {
+                progress(listener, "从 " + src.name + " 下载 Claude Code " + version + "…");
+                if (src.tarball) {
+                    downloadFile(src.url, tgz, 0, listener, src.name);
+                    progress(listener, "解压 Claude Code…");
+                    extractClaudeBinary(tgz, tmp);
+                    tgz.delete();
+                } else {
+                    downloadFile(src.url, tmp, size, listener, src.name);
+                }
+                if (tmp.length() != size) {
+                    throw new IOException("文件大小不符：期望 " + size + "，实际 " + tmp.length());
+                }
+                String got = sha256(tmp);
+                if (!sha.equalsIgnoreCase(got)) {
+                    tmp.delete();
+                    throw new IOException("校验失败：" + got);
+                }
+                ok = true;
+                break;
+            } catch (Exception e) {
+                last = e;
+                lastSource = src.name;
+                tmp.delete();
+                tgz.delete();
+                log(c, "下载 Claude Code 失败（" + src.name + "）：" + e.getMessage());
+            }
+        }
+        if (!ok) {
+            throw new IOException("所有下载源都失败（最后尝试 " + lastSource + "）："
+                + (last == null ? "未知错误" : last.getMessage()));
+        }
 
         File parent = bin.getParentFile();
         if (parent != null) parent.mkdirs();
@@ -871,6 +891,150 @@ public final class LocalEngine {
         log(c, "Claude Code 已安装：" + out.trim());
         progress(listener, "Claude Code 已安装");
         return installed;
+    }
+
+    private static final class ClaudeSource {
+        final String name;
+        final String url;
+        final boolean tarball;
+        long speed = -1;
+
+        ClaudeSource(String name, String url, boolean tarball) {
+            this.name = name;
+            this.url = url;
+            this.tarball = tarball;
+        }
+    }
+
+    /** 官方源 + 国内 npm 镜像；npm 包里的二进制仍需匹配官方 checksum。 */
+    private static List<ClaudeSource> claudeSources(String version) {
+        String pkg = "@anthropic-ai/claude-code-linux-arm64-musl";
+        String tgz = "claude-code-linux-arm64-musl-" + version + ".tgz";
+        List<ClaudeSource> list = new ArrayList<>();
+        list.add(new ClaudeSource("npmmirror",
+            "https://registry.npmmirror.com/" + pkg + "/-/" + tgz, true));
+        list.add(new ClaudeSource("腾讯云镜像",
+            "https://mirrors.cloud.tencent.com/npm/" + pkg + "/-/" + tgz, true));
+        list.add(new ClaudeSource("华为云镜像",
+            "https://repo.huaweicloud.com/repository/npm/" + pkg + "/-/" + tgz, true));
+        list.add(new ClaudeSource("官方 GCS",
+            GCS_BASE + "/" + version + "/linux-arm64-musl/claude", false));
+        list.add(new ClaudeSource("官方下载",
+            "https://downloads.claude.ai/claude-code-releases/" + version + "/linux-arm64-musl/claude", false));
+        return list;
+    }
+
+    /** 用 1 MB Range 探测下载速度，返回 bytes/s；失败返回 -1。 */
+    private static long probeSource(String url) {
+        HttpURLConnection con = null;
+        long start = System.nanoTime();
+        try {
+            con = (HttpURLConnection) new URL(url).openConnection();
+            con.setConnectTimeout(5000);
+            con.setReadTimeout(6000);
+            con.setInstanceFollowRedirects(true);
+            con.setRequestProperty("User-Agent", "ClaudeWorkbench/2.4 (Android)");
+            con.setRequestProperty("Range", "bytes=0-1048575");
+            int code = con.getResponseCode();
+            if (code != 200 && code != 206) return -1;
+            long read = 0;
+            try (InputStream in = con.getInputStream()) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while (read < 1024 * 1024 && (n = in.read(buf)) > 0) read += n;
+            }
+            long ms = Math.max(1, (System.nanoTime() - start) / 1000000L);
+            return read <= 0 ? -1 : read * 1000L / ms;
+        } catch (Exception e) {
+            return -1;
+        } finally {
+            if (con != null) con.disconnect();
+        }
+    }
+
+    /** 从 npm 的 .tgz 里取出 package/claude，写入二进制临时文件。 */
+    private static void extractClaudeBinary(File tgz, File out) throws IOException {
+        try (GZIPInputStream gz = new GZIPInputStream(new BufferedInputStream(new FileInputStream(tgz)));
+             FileOutputStream os = new FileOutputStream(out)) {
+            byte[] header = new byte[512];
+            while (true) {
+                int n = readTarBlock(gz, header);
+                if (n == 0) break;
+                if (n != 512) throw new IOException("tar 头不完整");
+                boolean zero = true;
+                for (byte b : header) {
+                    if (b != 0) {
+                        zero = false;
+                        break;
+                    }
+                }
+                if (zero) break;
+                String name = new String(header, 0, 100, StandardCharsets.UTF_8);
+                int z = name.indexOf('\0');
+                if (z >= 0) name = name.substring(0, z);
+                name = name.trim();
+                long size = tarOctal(header, 124, 12);
+                int type = header[156] & 0xff;
+                long padded = ((size + 511) / 512) * 512;
+                if ((type == 0 || type == '0') && "package/claude".equals(name)) {
+                    copyExactly(gz, os, size);
+                    return;
+                }
+                skipExactly(gz, padded);
+            }
+        } catch (IOException e) {
+            out.delete();
+            throw e;
+        }
+        out.delete();
+        throw new IOException("安装包里找不到 Claude Code 二进制");
+    }
+
+    private static int readTarBlock(InputStream in, byte[] buf) throws IOException {
+        int off = 0;
+        while (off < buf.length) {
+            int n = in.read(buf, off, buf.length - off);
+            if (n < 0) break;
+            off += n;
+        }
+        return off;
+    }
+
+    private static void copyExactly(InputStream in, OutputStream out, long size) throws IOException {
+        byte[] buf = new byte[64 * 1024];
+        long left = size;
+        while (left > 0) {
+            int n = in.read(buf, 0, (int) Math.min(buf.length, left));
+            if (n < 0) throw new IOException("tar 数据不完整");
+            out.write(buf, 0, n);
+            left -= n;
+        }
+    }
+
+    private static void skipExactly(InputStream in, long size) throws IOException {
+        byte[] buf = new byte[8192];
+        long left = size;
+        while (left > 0) {
+            int n = in.read(buf, 0, (int) Math.min(buf.length, left));
+            if (n < 0) throw new IOException("tar 数据不完整");
+            left -= n;
+        }
+    }
+
+    private static long tarOctal(byte[] header, int off, int len) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = off; i < off + len; i++) {
+            int b = header[i] & 0xff;
+            if (b == 0 || b == ' ') continue;
+            if (b < '0' || b > '7') break;
+            sb.append((char) b);
+        }
+        if (sb.length() == 0) return 0;
+        try {
+            return Long.parseLong(sb.toString(), 8);
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     private static String firstVersion(String text) {
