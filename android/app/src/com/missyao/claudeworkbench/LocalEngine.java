@@ -894,10 +894,8 @@ public final class LocalEngine {
         }
     }
 
-    /** 已安装 CLI 的版本；旧环境没有标记时用 proot 检测一次并补写标记。 */
+    /** 通过 proot 实际检测已安装 CLI 的版本；检测失败时退回安装标记。 */
     public static String installedClaudeVersion(Context c) {
-        String cached = cachedClaudeVersion(c);
-        if (!cached.isEmpty()) return cached;
         File bin = new File(alpineDir(c), "root/.local/bin/claude");
         if (!bin.isFile()) return "";
         try {
@@ -906,11 +904,12 @@ public final class LocalEngine {
                 try {
                     writeFile(cliVersionFile(c), v);
                 } catch (IOException ignored) { /* ignore */ }
+                return v;
             }
-            return v;
         } catch (Exception e) {
-            return "";
+            /* 退回标记 */
         }
+        return cachedClaudeVersion(c);
     }
 
     /** 官方 GCS 上的最新 Claude Code 版本。 */
@@ -947,6 +946,7 @@ public final class LocalEngine {
     public static String updateClaude(Context c, Listener listener) throws Exception {
         if (!isInstalled(c)) throw new IOException("手机端环境还没安装");
         String latest = latestClaudeVersion();
+        progress(listener, "检查当前 CLI 版本…");
         String current = installedClaudeVersion(c);
         if (!isNewerVersion(latest, current)) return current.isEmpty() ? latest : current;
         File bin = new File(alpineDir(c), "root/.local/bin/claude");

@@ -17,7 +17,7 @@
   SHA-256：`d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f`
   下载：[2.4.196 完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk)
 - 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.207，8,851,116 字节。
-  SHA-256：`a4125bbe0cc0acb80623a2eb1dffc3c1f9d248d5b7620c03e23b4db397639040`
+  SHA-256：`8b60cf9a894ccdd3a3309bc2a95c4737c8b8d187f1600a7559b868dd911e5160`
   下载：[2.4.207 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.207/ClaudeWorkbench-slim.apk)
 - 2.4.207 「设置与日志」新增 Claude Code CLI 版本，可检查已安装版本和官方最新版本，并选择更新；下载校验后替换二进制，新会话生效。手机本机资源版本 213，配套电脑客户端 1.2.139。
 - 2.4.206 手机本机设置页固定提供 DeepSeek Flash 和 V4-Pro 两个模型，与电脑端一致；同一模型的上下文标记不再显示成重复项。手机本机资源版本 213，配套电脑客户端 1.2.139。
