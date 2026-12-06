@@ -1592,6 +1592,108 @@
     return arr;
   }
 
+  // ---------------------------------------------------------------- 消息时间分隔条
+  // 和电脑端一致：按用户输入之间的间隔显示，不按消息条数。
+  const CHAT_TIME_GAP = 10 * 60 * 1000;
+
+  function chatPad2(n) { return String(n).padStart(2, '0'); }
+
+  function chatDayKey(d) {
+    return d.getFullYear() + '-' + chatPad2(d.getMonth() + 1) + '-' + chatPad2(d.getDate());
+  }
+
+  function chatTimeLabel(d) {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const that = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const diff = Math.round((today - that) / 86400000);
+    const hm = chatPad2(d.getHours()) + ':' + chatPad2(d.getMinutes());
+    const wdFull = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'][d.getDay()];
+    const wdShort = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
+    if (diff <= 0) return '今天 ' + hm;
+    if (diff === 1) return '昨天 ' + hm;
+    if (diff < 7) return wdFull + ' ' + hm;
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + wdShort + ' ' + hm;
+  }
+
+  function parseChatTime(ts) {
+    const d = new Date(ts || '');
+    const t = d.getTime();
+    return isFinite(t) ? { d, t, day: chatDayKey(d) } : null;
+  }
+
+  /** 距上一条用户输入超过 10 分钟或跨天时，返回要显示的时间文案。 */
+  function chatTimeLabelAt(lastTs, lastDay, at) {
+    if (!at) return '';
+    return (!lastTs || at.t - lastTs > CHAT_TIME_GAP || at.day !== lastDay)
+      ? chatTimeLabel(at.d) : '';
+  }
+
+  /** 按转录顺序预判每条用户消息/插话前是否显示时间条；插话计入连续聊天判断。 */
+  function chatTimeLabelsFor(list) {
+    const labels = new WeakMap();
+    let lastTs = 0;
+    let lastDay = '';
+    for (const m of list || []) {
+      if (!m || m.role === 'assistant' || isCompactSummaryMessage(m)) continue;
+      const at = parseChatTime(m.ts);
+      if (!at) continue;
+      labels.set(m, chatTimeLabelAt(lastTs, lastDay, at));
+      lastTs = at.t;
+      lastDay = at.day;
+    }
+    return labels;
+  }
+
+  /** 最后一条用户/插话的时间，实时区和本地回声用它判断间隔。 */
+  function lastChatActivity(list) {
+    let ts = 0;
+    let day = '';
+    for (const m of list || []) {
+      if (!m || m.role === 'assistant' || isCompactSummaryMessage(m)) continue;
+      const at = parseChatTime(m.ts);
+      if (!at) continue;
+      ts = at.t;
+      day = at.day;
+    }
+    return { ts, day };
+  }
+
+  function chatTimeDividerNode(label) {
+    return el('div', 'time-divider', label);
+  }
+
+  /** 时间条单独插入，避免影响消息节点的 data-mi 锚点编号。 */
+  function syncChatTimeDividers(box, chatTimes) {
+    for (const node of box.querySelectorAll(':scope > .time-divider')) node.remove();
+    for (const node of box.querySelectorAll(':scope > .msg.user')) {
+      if (chatTimes && node._chatMsg) node.dataset.chatTime = chatTimes.get(node._chatMsg) || '';
+      const label = node.dataset.chatTime || '';
+      if (label) box.insertBefore(chatTimeDividerNode(label), node);
+    }
+  }
+
+  /** 本地回声/实时消息直接追加时，按它之前最后一条用户输入判断是否显示时间。 */
+  function appendUserNodeWithTime(box, m) {
+    let label = '';
+    const at = parseChatTime(m.ts);
+    if (at && !m.steer) {
+      const prev = lastRenderedLiveActivity(box);
+      label = chatTimeLabelAt(prev.ts, prev.day, at);
+    }
+    if (label) box.appendChild(chatTimeDividerNode(label));
+    box.appendChild(userNode(m));
+  }
+
+  function lastRenderedLiveActivity(box) {
+    const nodes = box.querySelectorAll(':scope > .msg.user');
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const t = Number(nodes[i].dataset.chatTs || 0);
+      if (t > 0) return { ts: t, day: chatDayKey(new Date(t)) };
+    }
+    return lastChatActivity(historyForRender());
+  }
+
   function mergeMeta(a, b) {
     if (!a) return b;
     if (!b) return a;
@@ -1996,7 +2098,7 @@
 
   /** 一轮任务里连续的 assistant 消息合并成一张卡片，过程只留一行；
       最后一次工具调用之后的最终结论全部保留，避免被最后一条覆盖。 */
-  function groupedHistory(list) {
+  function groupedHistory(list, chatTimes = null) {
     const out = [];
     let cur = null;
     let pendingUserStop = null;
@@ -2039,11 +2141,13 @@
           cur.steers.push({ id: m.id, text: m.text || '', images: m.images, at: cur.blocks.length });
           if (m.ts) cur.ts = m.ts;
         } else {
+          m.chatTime = chatTimes ? (chatTimes.get(m) || '') : '';
           out.push(m);
         }
       } else {
         cur = null;
         flushUserStop();
+        m.chatTime = chatTimes ? (chatTimes.get(m) || '') : '';
         out.push(m);
         // 还没等助手输出就停止：服务端把 stopped 记在用户消息上，
         // 和 PC 一样在这一轮下面补一条「已停止」。
@@ -2177,10 +2281,12 @@
       box.appendChild(older);
     }
 
+    const historyList = historyForRender();
+    const chatTimes = chatTimeLabelsFor(historyList);
     let mi = 0;
     let turnOrdinal = 0;
     let curTurnSeq = 0;
-    for (const m of groupedHistory()) {
+    for (const m of groupedHistory(historyList, chatTimes)) {
       if (m.role !== 'assistant' && !m.steer && !isCompactSummaryMessage(m)) {
         turnOrdinal += 1;
         curTurnSeq = turnOrdinal;
@@ -2198,6 +2304,7 @@
     }
     // 图片卡片只保留最近两次已完成任务的图，更早的保留标题、清空缩略图
     clearOldImageCards(box, Math.max(1, turnOrdinal - 1));
+    syncChatTimeDividers(box, chatTimes);
     const live = el('div', 'live-turn');
     live.id = 'liveTurn';
     box.appendChild(live);
@@ -2221,7 +2328,7 @@
           const et = echo.ts ? Date.parse(echo.ts) : 0;
           dup = !lt || !et || Math.abs(lt - et) < 120000;
         }
-        if (!dup) live.appendChild(userNode(echo));
+        if (!dup) appendUserNodeWithTime(live, echo);
       }
     }
 
@@ -2289,6 +2396,7 @@
   /** 只重建新一页和跨页那一轮，其余旧消息节点、展开状态和滚动惯性都保留。 */
   function prependOlderMessages(box, older, anchor) {
     const msgs = (S.conv && S.conv.messages) || [];
+    const chatTimes = chatTimeLabelsFor(msgs);
     const base = older.length;
     // 页边界经常落在一轮任务中间：这一轮的编辑/统计卡片需要连同新页一起重算，
     // 但下一个普通用户消息之后的分组不受前缀影响，可以继续复用旧节点。
@@ -2296,7 +2404,7 @@
     while (cut < msgs.length && !startsNewTurn(msgs[cut])) cut += 1;
 
     const frag = document.createDocumentFragment();
-    for (const m of groupedHistory(msgs.slice(0, cut))) {
+    for (const m of groupedHistory(msgs.slice(0, cut), chatTimes)) {
       const node = messageNode(m);
       if (node) frag.appendChild(node);
     }
@@ -2329,6 +2437,8 @@
       }
     }
     clearOldImageCards(box, Math.max(1, turnOrdinal - 1));
+    // 补页后旧的第一条用户消息可能不再是第一段，重新对齐时间条。
+    syncChatTimeDividers(box, chatTimes);
 
     // 浏览器可能已经按滚动锚定补齐了位置；已对齐时不再写 scrollTop，避免打断正在进行的惯性。
     const expected = anchor.top + (box.scrollHeight - anchor.h);
@@ -2494,16 +2604,19 @@
   function appendSentUser(msg) {
     if (!msg || !S.convId) return;
     clearChatEmpty();
+    let pendingTurn = false;
     if (S.running && S.live) {
       if ((S.live.users || []).some(u => sameUserPayload(u, msg))) return;
       S.live.users.push({ ...msg, optimistic: true, afterBlocks: (S.live.blocks || []).length });
     } else {
       if (S.pendingEcho && sameUserPayload(S.pendingEcho, msg)) return;
       S.pendingEcho = { ...msg, optimistic: true };
+      pendingTurn = true;
     }
     const box = $('#liveTurn');
     if (box) {
-      box.appendChild(userNode(msg));
+      if (pendingTurn) appendUserNodeWithTime(box, msg);
+      else box.appendChild(userNode(msg));
       maybeScroll(true);
     } else {
       renderMessages();
@@ -2516,6 +2629,10 @@
       return compactDividerNode();
     }
     const d = el('div', 'msg user');
+    d._chatMsg = m;
+    d.dataset.chatTime = m.chatTime || '';
+    const chatAt = parseChatTime(m.ts);
+    if (chatAt) d.dataset.chatTs = String(chatAt.t);
     if (m.id) d.dataset.quoteRow = m.id;
     if (m.steer) d.appendChild(el('span', 'steer-tag', '插话'));
 
@@ -6724,6 +6841,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
     const users = S.live.users || [];
     const blocks = S.live.blocks || [];
+    // 实时轮次接在历史后面：从历史最后一条用户输入开始算间隔。
+    const prevActivity = lastChatActivity(historyForRender());
+    let lastTs = prevActivity.ts;
+    let lastDay = prevActivity.day;
     const byPos = new Map();
     for (const u of users) {
       const pos = Math.max(0, Math.min(blocks.length, u.afterBlocks || 0));
@@ -6732,7 +6853,16 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
 
     for (let i = 0; i <= blocks.length; i++) {
-      for (const u of byPos.get(i) || []) box.appendChild(userNode(u));
+      for (const u of byPos.get(i) || []) {
+        const at = parseChatTime(u.ts);
+        const label = at && !u.steer ? chatTimeLabelAt(lastTs, lastDay, at) : '';
+        if (at) {
+          lastTs = at.t;
+          lastDay = at.day;
+        }
+        if (label) box.appendChild(chatTimeDividerNode(label));
+        box.appendChild(userNode(u));
+      }
       if (i >= blocks.length) continue;
       const b = blocks[i];
       if (b.type === 'thinking') {
@@ -7067,7 +7197,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         if (!alreadyShown) {
           const box = $('#liveTurn');
           if (box) {
-            box.appendChild(userNode(msg));
+            appendUserNodeWithTime(box, msg);
             maybeScroll();
           }
         }

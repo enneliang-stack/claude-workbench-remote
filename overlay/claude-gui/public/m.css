@@ -508,6 +508,18 @@ html[data-theme="light"] .sheet.conv-actions { background: transparent; }
   background: currentColor; opacity: .3;
 }
 
+/* 用户消息时间分隔条：和电脑端一致，按输入间隔显示 */
+.time-divider {
+  align-self: center;
+  color: var(--faint);
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-align: center;
+  padding: 2px 0;
+  -webkit-user-select: none; user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
 
 /* 过程折叠：思考 + 工具统一收进一行，默认合上 */
 details.process {
