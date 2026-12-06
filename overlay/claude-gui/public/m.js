@@ -48,7 +48,6 @@
     todos: null,            // 最新 TodoWrite 清单
     todoOpen: false,
     quoteTarget: null,      // 「引用至其他对话」待选择的引用
-    fontScale: 'normal',
     pcPath: '',
     pcParent: null,
     pcEntries: [],
@@ -318,20 +317,6 @@
     } catch {
       S.collapsedFolders = new Set();
     }
-  }
-
-  const FONT_SCALES = { small: .92, normal: 1, large: 1.12, xlarge: 1.24 };
-
-  function applyFontScale(scale) {
-    S.fontScale = FONT_SCALES[scale] ? scale : 'normal';
-    document.documentElement.style.setProperty('--font-scale', String(FONT_SCALES[S.fontScale]));
-    try { localStorage.setItem('m.fontScale', S.fontScale); } catch { /* ignore */ }
-  }
-
-  function loadFontScale() {
-    let v = 'normal';
-    try { v = localStorage.getItem('m.fontScale') || 'normal'; } catch { /* ignore */ }
-    applyFontScale(v);
   }
 
   // 弹层打开时压一条 history；返回键先关弹层，不直接退页面。
@@ -1474,12 +1459,11 @@
     updateQuickEffort();
   }
 
-  /** 推理档位现在放在对话设置里，选择后立即生效 */
+  /** 推理档位放在对话设置里，用滑条调节，松手立即生效 */
   function updateQuickEffort() {
     const sel = $('#setEffort');
-    const btn = $('#setEffortBtn');
-    if (!sel || !btn) return;
-    const cur = currentEffortValue();
+    if (!sel) return;
+    const cur = effortPreview ?? currentEffortValue();
     const levels = [...effortLevels()];
     if (!S.boot?.settings?.envEffort) levels.unshift('');
     if (!levels.includes(cur)) levels.unshift(cur);
@@ -1489,8 +1473,36 @@
       sel.dataset.filled = '1';
     }
     sel.value = cur;
-    btn.textContent = EFFORT_LABELS[cur] || cur;
-    btn.title = '推理档位：' + (EFFORT_LABELS[cur] || cur) + '（选择后立即生效）';
+    paintEffortSlider();
+  }
+
+  /** 把隐藏 select 的当前档位画到滑条上（和 PC 端推理选择器一致） */
+  function paintEffortSlider() {
+    const sel = $('#setEffort');
+    const range = $('#setEffortRange');
+    if (!sel || !range) return;
+    const levels = [...sel.options].map(o => o.value);
+    const index = Math.max(0, levels.indexOf(sel.value));
+    range.max = String(Math.max(0, levels.length - 1));
+    range.value = String(index);
+    range.disabled = levels.length < 2;
+    range.setAttribute('aria-valuetext', EFFORT_LABELS[sel.value] || sel.value || 'Auto');
+    const ticks = $('#setEffortTicks');
+    if (ticks && ticks.childElementCount !== levels.length) {
+      ticks.replaceChildren(...levels.map(() => document.createElement('i')));
+    }
+    const box = $('#setEffortBox');
+    if (box) {
+      box.style.setProperty('--progress', (levels.length > 1 ? index * 100 / (levels.length - 1) : 0) + '%');
+      box.classList.toggle('is-max', sel.value === 'max');
+    }
+    const name = $('#setEffortName');
+    if (name) name.textContent = EFFORT_LABELS[sel.value] || sel.value || 'Auto';
+    const low = $('#setEffortLow');
+    const high = $('#setEffortHigh');
+    if (low) low.textContent = levels.length ? (EFFORT_LABELS[levels[0]] || levels[0]) : '';
+    if (high) high.textContent = levels.length
+      ? (EFFORT_LABELS[levels[levels.length - 1]] || levels[levels.length - 1]) : '';
   }
 
   // 同一会话的多次保存按点击顺序提交，其他会话仍可独立保存。
@@ -1511,6 +1523,7 @@
 
   let quickEffortSeq = 0;
   let currentEffortEvent = null;
+  let effortPreview = null;  // 滑条拖动中的档位，避免后台状态刷新把旋钮弹回
   async function changeQuickEffort(effort) {
     if (!S.convId || (effort && !effortLevels().includes(effort))) return;
     const id = S.convId;
@@ -1529,10 +1542,12 @@
       }
       currentEffortEvent = { effort: saved };
       S.conv.effort = saved;
+      effortPreview = null;
       updateHeader();
       toast('推理档位：' + (EFFORT_LABELS[saved] || saved));
     } catch (e) {
       if (!current()) return;
+      effortPreview = null;
       toast(e.message, 'err');
       updateHeader();
     }
@@ -10219,9 +10234,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     plan: '只读规划'
   };
   const EFFORT_LABELS = {
-    '': '自动', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高'
+    '': 'Auto', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max'
   };
-  const FONT_SIZE_LABELS = { small: '小', normal: '标准', large: '大', xlarge: '特大' };
   let optionOnPick = null;
 
   function effortLevels() {
@@ -10238,27 +10252,55 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return [...(sel ? sel.options : [])].map(o => ({ value: o.value, label: o.textContent }));
   }
 
-  function updatePickButton(id) {
-    const sel = $('#' + id);
-    const btn = $('#' + id + 'Btn');
-    if (!sel || !btn) return;
-    const o = sel.options[sel.selectedIndex];
-    btn.textContent = o ? o.textContent : (sel.value || '未设置');
-    btn.title = o ? o.textContent : '';
-  }
-
   function updateModeTone() {
     const sel = $('#setMode');
     const btn = $('#setModeBtn');
+    const dot = $('#setModeDot');
+    const text = $('#setModeText');
     if (!sel || !btn) return;
-    btn.classList.remove('mode-danger', 'mode-warn', 'mode-safe', 'mode-plan');
-    const tone = {
-      bypassPermissions: 'mode-danger',
-      auto: 'mode-warn',
-      acceptEdits: 'mode-safe',
-      plan: 'mode-plan'
-    }[sel.value];
-    if (tone) btn.classList.add(tone);
+    const label = MODE_LABELS[sel.value] || sel.value || '权限模式';
+    if (dot) dot.dataset.mode = sel.value;
+    if (text) text.textContent = label;
+    btn.title = label;
+  }
+
+  /** 设置页只显示 PC 端同款的紧凑模型名（如 DS-Flash） */
+  function updateModelDisplay() {
+    const sel = $('#setModel');
+    const text = $('#setModelText');
+    if (!sel || !text) return;
+    const id = sel.value;
+    text.textContent = id ? displayModelNameMobile(id, { compact: true }) : '默认模型';
+    $('#setModelBtn')?.setAttribute('title', id || '默认模型');
+  }
+
+  function syncTitleView() {
+    const text = $('#setTitleText');
+    const input = $('#setTitle');
+    if (!text || !input) return;
+    const value = String(input.value || '').trim();
+    text.textContent = value || '未命名对话';
+    text.classList.toggle('is-empty', !value);
+  }
+
+  function setTitleEditing(on) {
+    const view = $('#setTitleText');
+    const edit = $('#setTitleEdit');
+    const input = $('#setTitle');
+    if (!view || !edit || !input) return;
+    if (on) {
+      input.value = S.conv?.title || '';
+      view.hidden = true;
+      edit.hidden = true;
+      input.hidden = false;
+      input.focus();
+      input.select();
+    } else {
+      input.hidden = true;
+      view.hidden = false;
+      edit.hidden = false;
+      syncTitleView();
+    }
   }
 
   function openOptionPicker(title, options, value, onPick) {
@@ -10296,7 +10338,6 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (!sel) return;
     openOptionPicker(title, optionPickerOptions(sel), sel.value, v => {
       sel.value = v;
-      updatePickButton(id);
       if (onPick) onPick(v);
     });
   }
@@ -10315,16 +10356,17 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   function openChatSettings() {
     if (!S.conv) return;
     chatSettingsSeq++;
+    effortPreview = null;
     const settings = (S.boot && S.boot.settings) || {};
     const app = (S.boot && S.boot.app) || {};
 
     $('#setTitle').value = S.conv.title || '';
+    setTitleEditing(false);
 
     const modes = app.permissionModes || Object.keys(MODE_LABELS);
     fillSelect($('#setMode'), modes.map(m => ({ value: m, label: MODE_LABELS[m] || m })));
     const modeVal = S.conv.permissionMode || settings.defaultPermissionMode || modes[0] || '';
     $('#setMode').value = modeVal;
-    updatePickButton('setMode');
     updateModeTone();
 
     const models = (settings.availableModels || []).map(m => ({
@@ -10337,11 +10379,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
     fillSelect($('#setModel'), models);
     $('#setModel').value = modelVal;
-    updatePickButton('setModel');
-
-    fillSelect($('#setFontSize'), Object.keys(FONT_SIZE_LABELS).map(k => ({ value: k, label: FONT_SIZE_LABELS[k] })));
-    $('#setFontSize').value = S.fontScale;
-    updatePickButton('setFontSize');
+    updateModelDisplay();
 
     updateQuickEffort();
 
@@ -10350,6 +10388,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function closeChatSettings() {
     chatSettingsSeq++;
+    effortPreview = null;
     $('#chatSettings').hidden = true;
     closeOptionPicker();
   }
@@ -10361,7 +10400,6 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const seq = ++chatSettingsSeq;
     const current = () => seq === chatSettingsSeq && view === S.loadSeq &&
       S.convId === id && S.conv && !$('#chatSettings').hidden;
-    const fontSize = $('#setFontSize').value;
     const body = {
       title: $('#setTitle').value.trim(),
       model: $('#setModel').value,
@@ -10374,12 +10412,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       S.conv.title = conv.title != null ? conv.title : (body.title || null);
       S.conv.model = conv.model != null ? conv.model : body.model;
       S.conv.permissionMode = conv.permissionMode || body.permissionMode;
-      applyFontScale(fontSize);
       $('#chatTitle').textContent = S.conv.title || '未命名对话';
-      if ($('#setTitle').value.trim() === body.title && $('#setModel').value === body.model &&
-          $('#setMode').value === body.permissionMode && $('#setFontSize').value === fontSize) {
-        closeChatSettings();
-      }
+      $('#setTitle').value = S.conv.title || '';
+      setTitleEditing(false);
+      closeChatSettings();
       updateHeader();
       toast('已保存，下一条消息生效');
       loadBoot().catch(() => {});
@@ -10627,14 +10663,38 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     $('#confirmStop').addEventListener('click', e => {
       if (e.target === $('#confirmStop')) closeStopConfirm();
     });
-    [['setMode', '权限模式'], ['setModel', '模型'],
-      ['setEffort', '推理档位'], ['setFontSize', '对话字号']].forEach(([id, title]) => {
+    [['setMode', '权限模式'], ['setModel', '模型']].forEach(([id, title]) => {
       const btn = $('#' + id + 'Btn');
-      if (btn) btn.onclick = () => pickSelectOption(id, title, v => {
+      if (btn) btn.onclick = () => pickSelectOption(id, title, () => {
         if (id === 'setMode') updateModeTone();
-        else if (id === 'setEffort') changeQuickEffort(v);
+        else updateModelDisplay();
       });
     });
+    const titleEdit = $('#setTitleEdit');
+    if (titleEdit) titleEdit.onclick = () => setTitleEditing(true);
+    const titleInput = $('#setTitle');
+    if (titleInput) {
+      titleInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          setTitleEditing(false);
+        }
+      });
+      titleInput.addEventListener('blur', () => {
+        if (!titleInput.hidden) setTitleEditing(false);
+      });
+    }
+    const effortRange = $('#setEffortRange');
+    if (effortRange) {
+      effortRange.addEventListener('input', () => {
+        const sel = $('#setEffort');
+        const levels = [...sel.options].map(o => o.value);
+        sel.value = levels[effortRange.valueAsNumber] || '';
+        effortPreview = sel.value;
+        paintEffortSlider();
+      });
+      effortRange.addEventListener('change', () => changeQuickEffort($('#setEffort').value));
+    }
     const optionClose = $('#optionClose');
     if (optionClose) optionClose.onclick = closeOptionPicker;
     const optionSheet = $('#optionSheet');
@@ -11054,7 +11114,6 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (panelsBox) panelsBox.addEventListener('scroll', () => noteAskActivity(), { passive: true });
     ensureModeBadge();
     loadFolderCollapsed();
-    loadFontScale();
     connect();
 
     try {
