@@ -1,12 +1,12 @@
 {
-  "versionCode": 246,
-  "versionName": "2.4.205",
+  "versionCode": 247,
+  "versionName": "2.4.206",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
   "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
   "fullVersionCode": 237,
   "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.205/ClaudeWorkbench-slim.apk",
-  "slimSha256": "ebbbf812206ca250d2f69c2ca283399fa73794215546521059c6c4aec89dfa62",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.206/ClaudeWorkbench-slim.apk",
+  "slimSha256": "5c18bdeb667e1f4e38545000bdf4d6e5e754d751f56ebc8804dd68e16916648b",
   "important": false,
-  "notes": "Android 2.4.205 精简更新\n\n- 手机对话设置改版：去掉对话字号，标题改为文字加铅笔内联编辑，不再显示「标题」标签和输入框。\n- 模型和权限模式合并为一行，权限模式前用颜色点区分；模型显示为 PC 端同款缩写（如 DS-Flash）。\n- 推理档位改为英文滑条（Auto/Low/Medium/High/XHigh/Max）；Max 档带流动波纹和漂浮光点，滑条使用亮橙色渐变。\n\n手机本机资源版本 212，配套电脑客户端 1.2.139。已安装手机环境的用户可在「设置与日志 → 检查更新」升级。首次安装或尚未安装环境请使用 2.4.196 完整包。"
+  "notes": "Android 2.4.206 精简更新\n\n- 手机本机设置页的模型列表固定提供 DeepSeek Flash 和 V4-Pro，与电脑端一致。\n- 同一模型的上下文标记不再显示成重复项；默认模型仍按手机端配置使用。\n\n手机本机资源版本 213，配套电脑客户端 1.2.139。已安装手机环境的用户可在「设置与日志 → 检查更新」升级。首次安装或尚未安装环境请使用 2.4.196 完整包。"
 }

@@ -116,6 +116,29 @@ def build_server():
         "phone default effort state",
     )
 
+    # 手机本机设置页固定提供 DeepSeek Flash / Pro，避免只配置默认模型时没有 Pro。
+    text = rep(
+        text,
+        "  // 没配置任何模型时退回 Claude Code 自带别名\n"
+        "  if (!map.size) {",
+        "  // 手机端固定提供 DeepSeek 的 Flash / Pro 两款，避免只配置默认模型时设置页没有 Pro\n"
+        "  if (/deepseek\\.com/i.test(String(env.ANTHROPIC_BASE_URL || ''))) {\n"
+        "    for (const id of ['deepseek-flash[1m]', 'deepseek-v4-pro[1m]']) {\n"
+        "      if (!map.has(id)) map.set(id, []);\n"
+        "    }\n"
+        "    // 仅上下文标记不同的模型在设置页会显示成重复项，保留先登记的带 [1m] 版本\n"
+        "    const seen = new Set();\n"
+        "    for (const id of [...map.keys()]) {\n"
+        "      const key = id.replace(/\\[[^\\]]*\\]\\s*$/, '').trim();\n"
+        "      if (seen.has(key)) map.delete(id);\n"
+        "      else seen.add(key);\n"
+        "    }\n"
+        "  }\n"
+        "  // 没配置任何模型时退回 Claude Code 自带别名\n"
+        "  if (!map.size) {",
+        "phone available models",
+    )
+
     text = rep(
         text,
         "function ensurePlaywrightSkill() {",
