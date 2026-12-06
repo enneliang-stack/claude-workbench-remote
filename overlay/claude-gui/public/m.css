@@ -281,6 +281,11 @@ html[data-theme="light"] .sheet.conv-actions { background: transparent; }
   flex: 1; min-width: 0; font-size: 12px; color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.conv-title mark, .conv-preview mark {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  border-radius: 2px;
+}
 .badge {
   flex: 0 0 auto; font-size: 10px; border-radius: 999px;
   padding: 2px 7px; font-weight: 600;

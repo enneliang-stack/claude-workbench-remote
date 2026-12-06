@@ -415,7 +415,7 @@
     return `<span class="list-state" role="img" aria-label="${label}"><i class="list-${state}" aria-hidden="true"></i></span>`;
   }
 
-  function conversationRow(c, cwd) {
+  function conversationRow(c, cwd, pattern = null) {
     const state = listActivity.get(c.id);
     const row = el('button', 'conv-row' + (state ? ' with-state' : '') + (state === 'running' ? ' running' : ''));
     row.type = 'button';
@@ -425,9 +425,9 @@
     row.innerHTML =
       (state ? listStatusIcon(state) : '') +
       `<div class="conv-top">` +
-      `<span class="conv-title">${escapeHtml(c.title || '未命名对话')}</span>` +
+      `<span class="conv-title">${searchMarkText(c.title || '未命名对话', pattern)}</span>` +
       (state ? '' : `<span class="conv-time">${escapeHtml(convTime(c.updatedAt))}</span>`) + '</div>' +
-      `<div class="conv-sub">${state ? waiting : ''}<span class="conv-preview">${escapeHtml(c.preview || '')}</span>${state ? '' : waiting}</div>`;
+      `<div class="conv-sub">${state ? waiting : ''}<span class="conv-preview">${searchMarkText(c.preview || '', pattern)}</span>${state ? '' : waiting}</div>`;
     let pressTimer = 0;
     let longPressed = false;
     let pressX, pressY;
@@ -626,14 +626,32 @@
     document.addEventListener('visibilitychange', () => { if (document.hidden) finish(false); });
   }
 
+  /** 与电脑端一致的搜索高亮：只保留首个命中附近的文字，命中部分用 mark 标出。 */
+  function searchPattern(q) {
+    if (!q) return null;
+    return new RegExp('(' + q.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&') + ')', 'iu');
+  }
+
+  function searchMarkText(text, pattern) {
+    if (!pattern) return escapeHtml(text);
+    const index = text.search(pattern);
+    if (index < 0) return escapeHtml(text);
+    // 命中位置太靠后时截取前文，保证窄屏列表里也能看到命中词。
+    const prefix = Array.from(text.slice(0, index));
+    const snippet = prefix.length > 9 ? '…' + prefix.slice(-5).join('') + text.slice(index) : text;
+    return snippet.split(pattern).map((part, i) =>
+      i % 2 ? '<mark>' + escapeHtml(part) + '</mark>' : escapeHtml(part)).join('');
+  }
+
   function paintConversationList(box, filter) {
     box.innerHTML = '';
-    const q = ($('#searchInput').value || '').trim().toLowerCase();
+    const q = ($('#searchInput').value || '').trim();
+    const pattern = searchPattern(q);
     let total = 0;
 
     const folders = orderedConversationFolders();
-    const matches = c => convMatchesFilter(c, filter) && (!q ||
-      `${c.title || ''} ${c.preview || ''}`.toLowerCase().includes(q));
+    const matches = c => convMatchesFilter(c, filter) && (!pattern ||
+      pattern.test(c.title || '未命名对话') || pattern.test(c.preview || ''));
     const pinsById = new Map();
     for (const folder of folders) {
       for (const c of folder.conversations || []) {
@@ -652,7 +670,7 @@
       head.appendChild(label);
       section.appendChild(head);
       const body = el('div', 'folder-body');
-      for (const { c, cwd } of pinned) body.appendChild(conversationRow(c, cwd));
+      for (const { c, cwd } of pinned) body.appendChild(conversationRow(c, cwd, pattern));
       section.appendChild(body);
       box.appendChild(section);
       total += pinned.length;
@@ -694,7 +712,7 @@
       const body = el('div', 'folder-body');
       sec.appendChild(body);
       if (!collapsed) {
-        for (const c of convs) body.appendChild(conversationRow(c, folder.path));
+        for (const c of convs) body.appendChild(conversationRow(c, folder.path, pattern));
       }
       box.appendChild(sec);
     }
