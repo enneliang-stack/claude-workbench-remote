@@ -1,12 +1,12 @@
 {
-  "versionCode": 247,
-  "versionName": "2.4.206",
+  "versionCode": 248,
+  "versionName": "2.4.207",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
   "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
   "fullVersionCode": 237,
   "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.206/ClaudeWorkbench-slim.apk",
-  "slimSha256": "5c18bdeb667e1f4e38545000bdf4d6e5e754d751f56ebc8804dd68e16916648b",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.207/ClaudeWorkbench-slim.apk",
+  "slimSha256": "a4125bbe0cc0acb80623a2eb1dffc3c1f9d248d5b7620c03e23b4db397639040",
   "important": false,
-  "notes": "Android 2.4.206 精简更新\n\n- 手机本机设置页的模型列表固定提供 DeepSeek Flash 和 V4-Pro，与电脑端一致。\n- 同一模型的上下文标记不再显示成重复项；默认模型仍按手机端配置使用。\n\n手机本机资源版本 213，配套电脑客户端 1.2.139。已安装手机环境的用户可在「设置与日志 → 检查更新」升级。首次安装或尚未安装环境请使用 2.4.196 完整包。"
+  "notes": "Android 2.4.207 精简更新\n\n- 「设置与日志」新增 Claude Code CLI 版本；点击可检查已安装版本和官方最新版本，并可选择更新。\n- CLI 更新下载后会校验并替换二进制，新会话生效，不影响正在运行的任务；更新完成后设置页会显示新版本。\n- 手机本机资源版本 213，配套电脑客户端 1.2.139。已安装手机环境的用户可在「设置与日志 → 检查更新」升级。首次安装或尚未安装环境请使用 2.4.196 完整包。"
 }

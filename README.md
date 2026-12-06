@@ -11,14 +11,15 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 最新 APK（2.4.206 精简 / 2.4.196 完整）
+## 最新 APK（2.4.207 精简 / 2.4.196 完整）
 
 - 完整包（新用户/未装环境）：`ClaudeWorkbench-full.apk`，2.4.196，227,491,602 字节（约 217 MB），内置 Claude Code 2.1.332。安装后即可使用手机本机环境。
   SHA-256：`d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f`
   下载：[2.4.196 完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk)
-- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.206，8,838,828 字节。
-  SHA-256：`5c18bdeb667e1f4e38545000bdf4d6e5e754d751f56ebc8804dd68e16916648b`
-  下载：[2.4.206 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.206/ClaudeWorkbench-slim.apk)
+- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.207，8,851,116 字节。
+  SHA-256：`a4125bbe0cc0acb80623a2eb1dffc3c1f9d248d5b7620c03e23b4db397639040`
+  下载：[2.4.207 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.207/ClaudeWorkbench-slim.apk)
+- 2.4.207 「设置与日志」新增 Claude Code CLI 版本，可检查已安装版本和官方最新版本，并选择更新；下载校验后替换二进制，新会话生效。手机本机资源版本 213，配套电脑客户端 1.2.139。
 - 2.4.206 手机本机设置页固定提供 DeepSeek Flash 和 V4-Pro 两个模型，与电脑端一致；同一模型的上下文标记不再显示成重复项。手机本机资源版本 213，配套电脑客户端 1.2.139。
 - 2.4.205 手机对话设置改版：去掉对话字号，标题改为铅笔内联编辑；模型和权限模式合并为一行，推理档位改为英文滑条，Max 档带流动波纹和漂浮光点，滑条使用亮橙色渐变。手机本机资源版本 212，配套电脑客户端 1.2.139。
 - 2.4.204 优化图片草稿保存和长会话恢复，修复生成文件卡片的路径识别与手机文件计数，改进更新下载。手机本机资源版本 211，配套电脑客户端 1.2.136。

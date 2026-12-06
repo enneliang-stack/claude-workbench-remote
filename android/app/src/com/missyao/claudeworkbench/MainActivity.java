@@ -1926,6 +1926,14 @@ public class MainActivity extends Activity {
 
         content.addView(settingsGroupLabel("运行与维护"));
         LinearLayout g3 = settingsGroup();
+        String cachedCli = LocalEngine.cachedClaudeVersion(this);
+        boolean cliInstalled = LocalEngine.isInstalled(this);
+        SettingsRow cliRow = settingsRow("Claude Code CLI", "手机本机命令行版本",
+            !cachedCli.isEmpty() ? cachedCli : (cliInstalled ? "已安装" : "未安装"),
+            !cachedCli.isEmpty() ? GREEN : (cliInstalled ? ORANGE : FAINT),
+            this::showCliVersionDialog);
+        g3.addView(cliRow);
+        g3.addView(settingsDivider());
         g3.addView(settingsRow("查看运行日志", "手机端引擎实时输出", null, 0,
             this::showLogDialog));
         g3.addView(settingsDivider());
@@ -2000,6 +2008,10 @@ public class MainActivity extends Activity {
             storageRow.setStatus(sOk ? "全盘" : "未授权", sOk ? GREEN : ORANGE);
             boolean oOk = Settings.canDrawOverlays(this);
             overlayRow.setStatus(oOk ? "已授权" : "未授权", oOk ? GREEN : ORANGE);
+            String cv = LocalEngine.cachedClaudeVersion(this);
+            boolean ci = LocalEngine.isInstalled(this);
+            cliRow.setStatus(!cv.isEmpty() ? cv : (ci ? "已安装" : "未安装"),
+                !cv.isEmpty() ? GREEN : (ci ? ORANGE : FAINT));
             boolean running = LocalEngine.isRunning();
             engineRow.setTitle(running ? "停止手机端" : "启动手机端");
             engineRow.setSubtitle(running ? "正在运行" : "127.0.0.1 本机服务");
@@ -2018,6 +2030,142 @@ public class MainActivity extends Activity {
             }
         });
         dialog.show();
+    }
+
+    // ---------------------------------------------------------------- CLI 版本
+
+    private void showCliVersionDialog() {
+        if (!LocalEngine.isInstalled(this)) {
+            showDarkMessage("Claude Code CLI", "手机端环境未安装",
+                "先安装手机端环境；安装时会自动下载最新版 Claude Code。",
+                "安装环境", d -> {
+                    dismissSettingsDialog();
+                    showInstallDialog();
+                    return true;
+                },
+                "关闭", d -> true, null, null, MUTED, false);
+            return;
+        }
+        Toast.makeText(this, "正在检查 CLI 版本…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String current = LocalEngine.installedClaudeVersion(this);
+            String latest = null;
+            String error = null;
+            try {
+                latest = LocalEngine.latestClaudeVersion();
+            } catch (Exception e) {
+                error = e.getMessage();
+            }
+            final String cur = current;
+            final String lat = latest;
+            final String err = error;
+            runOnUiThread(() -> showCliVersionResult(cur, lat, err));
+        }, "cli-version-check").start();
+    }
+
+    private void showCliVersionResult(String current, String latest, String error) {
+        String cur = current == null ? "" : current;
+        if (latest == null) {
+            String msg = (cur.isEmpty() ? "暂时读不到已安装版本。" : "当前版本：" + cur + "。")
+                + "\n读取官方最新版本失败：" + (error == null || error.isEmpty() ? "网络错误" : error);
+            showDarkMessage("Claude Code CLI", "检查失败", msg,
+                "重试", d -> {
+                    showCliVersionDialog();
+                    return true;
+                },
+                "关闭", d -> true, null, null, MUTED, false);
+            return;
+        }
+        if (!LocalEngine.isNewerVersion(latest, cur)) {
+            showDarkMessage("Claude Code CLI", "当前 " + (cur.isEmpty() ? latest : cur),
+                "已经是最新版本（官方最新 " + latest + "）。",
+                "关闭", d -> true, null, null, null, null, MUTED, false);
+            return;
+        }
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(updateInfoRow("当前版本", cur.isEmpty() ? "未安装" : cur, MUTED));
+        box.addView(updateInfoRow("最新版本", latest, ORANGE));
+        TextView note = text("下载后新会话生效；正在运行的任务不受影响。", 11, FAINT);
+        note.setPadding(dp(14), dp(8), dp(14), 0);
+        box.addView(note);
+        showDarkDialog("更新 Claude Code CLI", "可从 " + (cur.isEmpty() ? "未安装" : cur) + " 更新到 " + latest,
+            box, "更新到 " + latest, d -> {
+                startCliUpdate(latest);
+                return true;
+            },
+            "取消", d -> true, null, null, MUTED, false, 0);
+    }
+
+    private void startCliUpdate(String targetVersion) {
+        final Dialog pd = new Dialog(this);
+        pd.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18), dp(16), dp(18), dp(16));
+        root.setBackground(rounded(CARD, STROKE, 18));
+        TextView title = text("更新 Claude Code CLI", 16, FG);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        root.addView(title);
+        TextView msg = text("准备下载 " + targetVersion + "…", 12, MUTED);
+        msg.setPadding(0, dp(4), 0, dp(12));
+        root.addView(msg);
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(true);
+        bar.setProgressTintList(ColorStateList.valueOf(ORANGE));
+        root.addView(bar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(6)));
+        TextView hide = text("隐藏进度", 13, FG);
+        hide.setGravity(Gravity.CENTER);
+        hide.setPadding(0, dp(10), 0, dp(10));
+        hide.setBackground(rounded(SUBTLE_BG, STROKE, 10));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = dp(14);
+        root.addView(hide, hlp);
+        pd.setContentView(root);
+        configureDialogWindow(pd, dialogWidth(0.86f, 460),
+            ViewGroup.LayoutParams.WRAP_CONTENT);
+        pd.setCancelable(false);
+        pd.setCanceledOnTouchOutside(false);
+        hide.setOnClickListener(v -> pd.dismiss());
+        pd.show();
+
+        new Thread(() -> {
+            try {
+                String installed = LocalEngine.updateClaude(this, line -> runOnUiThread(() -> {
+                    if (!pd.isShowing()) return;
+                    msg.setText(line);
+                    int pct = percentOf(line);
+                    if (pct >= 0) {
+                        bar.setIndeterminate(false);
+                        bar.setProgress(pct);
+                    }
+                }));
+                runOnUiThread(() -> {
+                    if (pd.isShowing()) pd.dismiss();
+                    refreshSettingsDialogStatus();
+                    refreshHomeStatus();
+                    Toast.makeText(this, "Claude Code CLI 已更新到 " + installed + "，新会话生效",
+                        Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception e) {
+                final String message = e.getMessage() == null || e.getMessage().isEmpty()
+                    ? e.toString() : e.getMessage();
+                runOnUiThread(() -> {
+                    if (pd.isShowing()) pd.dismiss();
+                    showDarkMessage("更新 Claude Code CLI", "更新失败", message,
+                        "关闭", d -> true, null, null, null, null, MUTED, false);
+                });
+            }
+        }, "cli-update").start();
+    }
+
+    private int percentOf(String line) {
+        if (line == null) return -1;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+)%").matcher(line);
+        return m.find() ? Integer.parseInt(m.group(1)) : -1;
     }
 
     // ---------------------------------------------------------------- 检查更新

@@ -125,6 +125,10 @@ public final class LocalEngine {
         return new File(baseDir(c), "phone");
     }
 
+    private static File cliVersionFile(Context c) {
+        return new File(phoneDir(c), "cli-version");
+    }
+
     private static File assetSlots(Context c) {
         return new File(baseDir(c), "phone-assets");
     }
@@ -708,6 +712,10 @@ public final class LocalEngine {
             String out = exec(c, cmd, 1800);
             if (out.contains("AGENT_OK") && bin.exists()) {
                 writeMarker(c, "legacy-cli");
+                String installed = firstVersion(out);
+                try {
+                    writeFile(cliVersionFile(c), installed.isEmpty() ? "2.1.112" : installed);
+                } catch (IOException ignored) { /* ignore */ }
                 progress(listener, "Claude Code 备用版已安装");
                 return;
             }
@@ -738,6 +746,11 @@ public final class LocalEngine {
                     + "/root/.local/bin/claude --version && echo AGENT_OK", 900);
             if (out.contains("AGENT_OK") && bin.isFile()) {
                 new File(phoneDir(c), "legacy-cli").delete();
+                String installed = firstVersion(out);
+                if (installed.isEmpty()) installed = FALLBACK_CLAUDE_VERSION;
+                try {
+                    writeFile(cliVersionFile(c), installed);
+                } catch (IOException ignored) { /* ignore */ }
                 // 安装完成后删掉 144 MB 压缩包；APK 里仍有，重装时会重新复制。
                 tgz.delete();
                 log(c, "内置 Claude Code 已安装：" + out.trim());
@@ -752,16 +765,22 @@ public final class LocalEngine {
     }
 
     /** 从官方 GCS 下载 linux-arm64-musl 单文件，校验后放进 ~/.local/bin。 */
-    private static void downloadClaudeBinary(Context c, Listener listener, File bin) throws Exception {
+    private static String downloadClaudeBinary(Context c, Listener listener, File bin) throws Exception {
         String version = FALLBACK_CLAUDE_VERSION;
-        long size = FALLBACK_CLAUDE_SIZE;
-        String sha = FALLBACK_CLAUDE_SHA256;
         try {
             String latest = fetchText(GCS_BASE + "/latest", 20).trim();
             if (latest.matches("[0-9][0-9.]*")) version = latest;
         } catch (Exception e) {
             log(c, "读取 Claude Code 最新版本失败，使用内置版本：" + e.getMessage());
         }
+        return downloadClaudeBinary(c, listener, bin, version, true);
+    }
+
+    /** @param allowFallback 读取 manifest 失败时是否退回内置校验值；主动更新时不能回退。 */
+    private static String downloadClaudeBinary(Context c, Listener listener, File bin,
+                                               String version, boolean allowFallback) throws Exception {
+        long size = FALLBACK_CLAUDE_SIZE;
+        String sha = FALLBACK_CLAUDE_SHA256;
         try {
             JSONObject manifest = new JSONObject(fetchText(GCS_BASE + "/" + version + "/manifest.json", 30));
             JSONObject p = manifest.getJSONObject("platforms").getJSONObject("linux-arm64-musl");
@@ -769,6 +788,9 @@ public final class LocalEngine {
             String s = p.optString("checksum", "");
             if (s.length() == 64) sha = s;
         } catch (Exception e) {
+            if (!allowFallback) {
+                throw new IOException("读取 Claude Code " + version + " manifest 失败：" + e.getMessage());
+            }
             log(c, "读取 Claude Code manifest 失败，使用内置校验值：" + e.getMessage());
             version = FALLBACK_CLAUDE_VERSION;
             size = FALLBACK_CLAUDE_SIZE;
@@ -811,19 +833,124 @@ public final class LocalEngine {
 
         File parent = bin.getParentFile();
         if (parent != null) parent.mkdirs();
-        deleteTree(bin);
+        // 更新时先把旧 CLI 移开做备份，新版本验证失败可以恢复。
+        File backup = new File(parent, "claude.update-old");
+        deleteTree(backup);
+        boolean hadOld = bin.isFile() && bin.renameTo(backup);
+        // 先尝试原子替换，更新时不会出现 CLI 短暂缺失的窗口。
         if (!tmp.renameTo(bin)) {
+            deleteTree(bin);
             copy(tmp, bin);
             tmp.delete();
         }
         chmod(bin, 0755);
-        String out = exec(c, "/root/.local/bin/claude --version && echo AGENT_OK", 180);
+        String out;
+        try {
+            out = exec(c, "/root/.local/bin/claude --version && echo AGENT_OK", 180);
+        } catch (Exception e) {
+            if (hadOld) {
+                deleteTree(bin);
+                backup.renameTo(bin);
+            }
+            throw e;
+        }
         if (!out.contains("AGENT_OK")) {
+            if (hadOld) {
+                deleteTree(bin);
+                backup.renameTo(bin);
+            }
             throw new IOException("Claude Code 下载后无法运行：" + tail(out, 600));
         }
+        deleteTree(backup);
         new File(phoneDir(c), "legacy-cli").delete();
+        String installed = firstVersion(out);
+        if (installed.isEmpty()) installed = version;
+        try {
+            writeFile(cliVersionFile(c), installed);
+        } catch (IOException ignored) { /* 版本标记失败时仍可通过 proot 检测 */ }
         log(c, "Claude Code 已安装：" + out.trim());
         progress(listener, "Claude Code 已安装");
+        return installed;
+    }
+
+    private static String firstVersion(String text) {
+        String[] parts = String.valueOf(text == null ? "" : text).trim().split("\\s+");
+        for (String part : parts) {
+            if (part.matches("\\d+\\.\\d+\\.\\d+")) return part;
+        }
+        return "";
+    }
+
+    /** 设置页快速显示用：只读安装标记，不启动 proot。 */
+    public static String cachedClaudeVersion(Context c) {
+        File bin = new File(alpineDir(c), "root/.local/bin/claude");
+        File marker = cliVersionFile(c);
+        if (!bin.isFile() || !marker.isFile()) return "";
+        try {
+            String v = readText(marker).trim();
+            return v.matches("\\d+\\.\\d+\\.\\d+") ? v : "";
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    /** 已安装 CLI 的版本；旧环境没有标记时用 proot 检测一次并补写标记。 */
+    public static String installedClaudeVersion(Context c) {
+        String cached = cachedClaudeVersion(c);
+        if (!cached.isEmpty()) return cached;
+        File bin = new File(alpineDir(c), "root/.local/bin/claude");
+        if (!bin.isFile()) return "";
+        try {
+            String v = firstVersion(exec(c, "/root/.local/bin/claude --version", 30));
+            if (!v.isEmpty()) {
+                try {
+                    writeFile(cliVersionFile(c), v);
+                } catch (IOException ignored) { /* ignore */ }
+            }
+            return v;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 官方 GCS 上的最新 Claude Code 版本。 */
+    public static String latestClaudeVersion() throws Exception {
+        String latest = fetchText(GCS_BASE + "/latest", 20).trim();
+        if (!latest.matches("\\d+\\.\\d+\\.\\d+")) {
+            throw new IOException("官方版本号异常：" + latest);
+        }
+        return latest;
+    }
+
+    /** latest 是否比 current 新；current 为空视为需要安装。 */
+    public static boolean isNewerVersion(String latest, String current) {
+        if (current == null || current.trim().isEmpty()) return true;
+        String[] a = latest.trim().split("\\.");
+        String[] b = current.trim().split("\\.");
+        for (int i = 0; i < Math.max(a.length, b.length); i++) {
+            int x = i < a.length ? toInt(a[i]) : 0;
+            int y = i < b.length ? toInt(b[i]) : 0;
+            if (x != y) return x > y;
+        }
+        return false;
+    }
+
+    private static int toInt(String s) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** 下载并替换手机本机的 Claude Code CLI，返回更新后的版本。 */
+    public static String updateClaude(Context c, Listener listener) throws Exception {
+        if (!isInstalled(c)) throw new IOException("手机端环境还没安装");
+        String latest = latestClaudeVersion();
+        String current = installedClaudeVersion(c);
+        if (!isNewerVersion(latest, current)) return current.isEmpty() ? latest : current;
+        File bin = new File(alpineDir(c), "root/.local/bin/claude");
+        return downloadClaudeBinary(c, listener, bin, latest, false);
     }
 
     private static String fetchText(String url, int timeoutSec) throws IOException {
