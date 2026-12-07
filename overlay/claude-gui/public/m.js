@@ -4,7 +4,13 @@
  * 手机端工作台：只做「看进度 / 发消息 / 插话 / 回应确认 / 新建对话」，
  * 实际任务仍由本机的 claude 进程执行。复用 server.js 的 /api/* 接口。
  */
-(() => {
+(async () => {
+  const { createArtifactFiles } = await import('/artifact-files.js');
+  const { artifactPath, artifactDirPath, artifactSplit, extractArtifactPaths,
+    verifyArtifactFiles } = createArtifactFiles({
+    mobilePaths: true, replaceImages: replaceMarkdownImages,
+    listFiles: dir => api('/api/fs?path=' + encodeURIComponent(dir) + '&files=1&namesOnly=1')
+  });
   const TOKEN = window.__GUI_TOKEN__ || '';
   let mdImageScope = '';
   const MOBILE_COMPACT = '&compact=1&lazyEdits=1';
@@ -3127,243 +3133,11 @@
     $('#diffBody').replaceChildren();
   }
 
-  function artifactSplit(p) {
-    const slash = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
-    let dir = slash > 0 ? p.slice(0, slash) : '';
-    if (/^[A-Za-z]:$/.test(dir)) dir += '\\';
-    return { dir, name: slash >= 0 ? p.slice(slash + 1) : p };
-  }
-
-  function artifactPath(raw) {
-    let p = String(raw || '').trim();
-    if (!p || p.includes('://')) return '';
-    p = p.replace(/[ \t]+$/, '');
-    p = p.replace(/[ \t]*[.,;:!?)\]}>》】”’。，；：、]+$/, '');
-    // 电脑是盘符路径，手机是 /sdcard、/workspace 等绝对路径。
-    if (!/^(?:[A-Za-z]:[\\/]|\\\\|\/(?:sdcard|storage\/emulated|workspace|root|tmp|opt)\/)/.test(p)) {
-      return '';
-    }
-    if (/[<>{}*|?]/.test(p)) return '';
-    const name = artifactSplit(p).name;
-    if (!name || !/\.[A-Za-z0-9]{1,10}$/.test(name)) return '';
-    return p;
-  }
-
-  /** 绝对目录（basename 不要求扩展名）：只作为裸文件名的目录上下文 */
-  function artifactDirPath(raw) {
-    let p = String(raw || '').trim();
-    if (!p || p.includes('://')) return '';
-    p = p.replace(/[ \t]+$/, '');
-    p = p.replace(/[ \t]*[.,;:!?)\]}>》】”’。，；：、]+$/, '');
-    if (!/^(?:[A-Za-z]:[\\/]|\\\\|\/(?:sdcard|storage\/emulated|workspace|root|tmp|opt)\/)/.test(p)) {
-      return '';
-    }
-    if (/[<>{}*|?]/.test(p)) return '';
-    p = p.replace(/[\\/]+$/, '');
-    if (/^[A-Za-z]:$/.test(p)) p += '\\';
-    return p;
-  }
-
-  /** Markdown 图片里的本地路径；相对路径按会话目录解析 */
-  function markdownImageLocalPath(raw, baseDir) {
-    let p = String(raw || '').trim();
-    if (!p || /^(?:https?:|data:|blob:)/i.test(p)) return '';
-    if (/^file:\/\//i.test(p)) {
-      p = p.replace(/^file:\/\//i, '');
-      if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
-    }
-    const abs = artifactPath(p);
-    if (abs) return abs;
-    if (!baseDir) return '';
-    const sep = /^[A-Za-z]:/.test(baseDir) || baseDir.includes('\\') ? '\\' : '/';
-    const joined = /[\\/]$/.test(baseDir) ? baseDir + p : baseDir + sep + p;
-    return artifactPath(joined);
-  }
-
-  /** 从最终结论里提取“生成的文件”，电脑/手机路径都支持 */
-  function artifactNameEnds(name) {
-    return Array.from(name.matchAll(/\.[A-Za-z0-9]{1,10}(?=[\s\])）】》]|\p{Script=Han}|$)/gu),
-      match => match.index + match[0].length);
-  }
-
-  function extractArtifactPaths(text, baseDir = '') {
-    const src = String(text || '');
-    if (!src) return [];
-    const entries = [];
-    const add = (raw, pos, plain = false) => {
-      const p = artifactPath(raw);
-      if (!p) return null;
-      const entry = { path: p, ...artifactSplit(p), pos, plain };
-      entries.push(entry);
-      return entry;
-    };
-
-    // 目录上下文：每行先找绝对路径（文件或目录），后面的裸文件名/相对路径
-    // 按最近的目录补全。目录只做上下文，不放进「生成的文件」。
-    // 跨行继承只在列表项里启用，正文里的裸文件名不猜目录。
-    const absRe = /(?:[A-Za-z]:[\\/]|\\\\|\/(?:sdcard|storage\/emulated|workspace|root|tmp|opt)\/)[^\s`"'“”‘’<>|?*，。；：、（）【】《》]+/g;
-    const bareRe = /(?:^|[^A-Za-z0-9_\-./\\])([A-Za-z0-9_\-][A-Za-z0-9_\-./\\]*\.[A-Za-z0-9]{1,10})/g;
-    const itemRe = /^\s*(?:[-*+]|\d{1,9}\.)\s+/;
-    const headingRe = /^\s{0,3}#{1,6}\s+/;
-    const hrRe = /^\s*([-*_])\s*\1\s*\1[\s-*_]*$/;
-    const join = (dir, name) => /[\\/]$/.test(dir) ? dir + name :
-      dir + (/^[A-Za-z]:/.test(dir) || dir.includes('\\') ? '\\' : '/') + name;
-    let currentContext = null;
-    let fence = '';
-    let lineOffset = 0;
-    for (const line of src.split('\n')) {
-      const lineStart = lineOffset;
-      lineOffset += line.length + 1;
-      // 代码块里的 # / --- 不是标题/分隔线，不能拿来重置目录上下文
-      const fm = line.match(/^\s*(`{3,}|~{3,})/);
-      if (fm) {
-        if (!fence) fence = fm[1][0];
-        else if (fm[1][0] === fence) fence = '';
-        continue;
-      }
-      const inFence = !!fence;
-      if (!inFence && (headingRe.test(line) || hrRe.test(line))) currentContext = null;
-      // 裸文件名只继承上一行留下的目录，不看本行后面才出现的路径
-      const inherited = currentContext;
-      // 模型自己用 Markdown 图片语法放进结论的图也要进卡片；
-      // 先按行扫图片语法，后面的裸文件名循环跳过图片语法范围，避免重复。
-      const mdRanges = [];
-      if (!inFence && line.includes('![')) {
-        replaceMarkdownImages(line, (alt, rawPath, whole, at) => {
-          const clean = rawPath.replace(/^<|>$/g, '')
-            .replace(/\s+(?:"[^"]*"|'[^']*')$/, '').trim();
-          const p = markdownImageLocalPath(clean, baseDir);
-          if (p) {
-            add(p, lineStart + at);
-            const parts = artifactSplit(p);
-            if (parts.dir) currentContext = { dir: parts.dir };
-          }
-          mdRanges.push({ start: at, end: at + String(whole || '').length });
-          return '';
-        });
-      }
-      const item = !inFence && itemRe.test(line);
-      const itemBody = item
-        ? line.replace(itemRe, '').replace(/^\[[ xX]\]\s+/, '')
-        : '';
-      const absList = [];
-      const matches = [...line.matchAll(absRe)];
-      for (const [index, m] of matches.entries()) {
-        let raw = m[0];
-        const end = matches[index + 1]?.index ?? line.length;
-        const tail = line.slice(m.index, end);
-        const quote = { '\x60': '\x60', '"': '"', "'": "'", '“': '”', '‘': '’' }[line[m.index - 1]];
-        const close = quote ? tail.indexOf(quote) : -1;
-        let longer = null;
-        if (close >= 0) {
-          raw = tail.slice(0, close);
-        } else {
-          const span = /^[^\x00-\x1f\x60"'“”‘’<>|?*，。；：、！？,;!]*/.exec(tail)[0];
-          const leaf = artifactSplit(span).name;
-          const ends = artifactNameEnds(leaf);
-          if (ends.length) {
-            const offset = span.length - leaf.length;
-            if (!artifactPath(raw)) raw = span.slice(0, offset + ends[0]);
-            // 空格前的 Reports.v2 可能是文件，也可能是更长路径的前缀，交给目录核实。
-            const length = offset + ends[ends.length - 1];
-            if (length > raw.length) longer = add(span.slice(0, length), lineStart + m.index, true);
-          }
-        }
-        const file = artifactPath(raw);
-        const dir = file ? artifactSplit(file).dir : artifactDirPath(raw);
-        if (dir) {
-          const context = { dir, longer };
-          absList.push({ start: m.index, end: m.index + raw.length, context });
-          if (!inFence) currentContext = context;
-        }
-        if (file) add(file, lineStart + m.index, close < 0);
-      }
-      if (!currentContext || inFence) continue;
-      for (const m of line.matchAll(bareRe)) {
-        const name = m[1];
-        const start = m.index + m[0].length - name.length;
-        const end = start + name.length;
-        if (absList.some(a => start < a.end && end > a.start)) continue;
-        if (mdRanges.some(r => start < r.end && end > r.start)) continue;
-        const before = absList.filter(a => a.end <= start).pop();
-        if (!before && !item) continue;
-        const backticked = line[start - 1] === '`' && line[end] === '`';
-        const startsItem = item && itemBody.replace(/^`/, '').startsWith(name);
-        if (!before && !backticked && !startsItem) continue;
-        const context = before?.context || inherited;
-        if (!context) continue;
-        const entry = add(join(context.dir, name), lineStart + start);
-        if (entry && context.longer && context.longer.dir !== context.dir) {
-          entry.parentCandidate = context.longer;
-          entry.alternatePath = join(context.longer.dir, name);
-        }
-      }
-    }
-    return entries;
-  }
-
-  const artifactDirCache = new Map();
-  function artifactDirEntries(dir) {
-    const key = normPath(dir);
-    const hit = artifactDirCache.get(key);
-    if (hit && Date.now() - hit.at < 5000) return hit.promise;
-    const caseSensitive = dir.startsWith('/') && !dir.startsWith('//');
-    const promise = api('/api/fs?path=' + encodeURIComponent(dir) + '&files=1&namesOnly=1')
-      .then(data => new Set((data?.entries || []).filter(e => !e.isDir && typeof e.name === 'string')
-        .map(e => caseSensitive ? e.name : e.name.toLowerCase())))
-      .catch(() => new Set());
-    artifactDirCache.set(key, { at: Date.now(), promise });
-    if (artifactDirCache.size > 32) artifactDirCache.delete(artifactDirCache.keys().next().value);
-    return promise;
-  }
-
-  /** 只保留当前真正存在的路径，避免卡片出现打不开的条目 */
-  async function verifyArtifactFiles(files) {
-    if (!Array.isArray(files) || !files.length) return [];
-    const checks = new Map();
-    async function verify(f) {
-      // 裸文件名跟随前面实际存在的路径；长路径不存在时继续使用原目录。
-      if (f.parentCandidate) {
-        const parent = await checks.get(f.parentCandidate);
-        if (parent) {
-          if (f.pos < parent.pos + parent.path.length) return null;
-          f = { ...f, path: f.alternatePath, ...artifactSplit(f.alternatePath) };
-        }
-      }
-      const dir = f.dir;
-      if (!dir) return null;
-      const names = await artifactDirEntries(dir);
-      const hasName = name => names.has(dir.startsWith('/') && !dir.startsWith('//') ? name : name.toLowerCase());
-      if (hasName(f.name)) return f;
-      if (f.plain) {
-        // 同一段原文优先匹配磁盘上的最长文件名，例如 report.pdf说明.docx。
-        for (const end of artifactNameEnds(f.name).reverse()) {
-          const name = f.name.slice(0, end);
-          if (hasName(name)) return { ...f, name, path: f.path.slice(0, f.path.length - f.name.length) + name };
-        }
-      }
-      return null;
-    }
-    // 父候选在解析时先入列，同目录的多个条目共享现有校验和目录读取。
-    for (const f of files) checks.set(f, verify(f));
-    const checked = await Promise.all(checks.values());
-    const seen = new Set();
-    let coveredEnd = -1;
-    return checked.filter(Boolean).sort((a, b) => a.pos - b.pos || b.path.length - a.path.length).filter(f => {
-      if (f.pos < coveredEnd) return false;
-      if (f.plain) coveredEnd = f.pos + f.path.length;
-      const key = normPath(f.path);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }
-
   /** 生成的文件：手机端提供「打开」，直接读取本机原文件 */
   function artifactNode(files) {
     const card = el('div', 'artifact-card');
     const head = el('div', 'artifact-card-head');
-    head.appendChild(el('span', null, '生成的文件'));
+    head.appendChild(el('span', null, '引用/生成的文件'));
     head.appendChild(el('span', 'artifact-count', String(files.length)));
     card.appendChild(head);
 

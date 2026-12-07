@@ -4252,10 +4252,10 @@ function quickLinks() {
 async function browseDir(dir, includeFiles = false, namesOnly = false) {
   const target = dir ? path.resolve(dir) : '';
   if (target && includeFiles && namesOnly) {
-    // 文件卡片只核对普通文件名称；文件选择器仍获取大小、排序和快捷目录。
+    // 文件卡片只取名称和类型；带点的目录也能作为后续相对路径的基目录。
     const entries = await fsp.readdir(target, { withFileTypes: true });
-    return { entries: entries.filter(d => d.isFile() && d.name !== '$RECYCLE.BIN' && d.name !== 'System Volume Information')
-      .map(d => ({ name: d.name, isDir: false })) };
+    return { entries: entries.filter(d => (d.isFile() || d.isDirectory()) && d.name !== '$RECYCLE.BIN' && d.name !== 'System Volume Information')
+      .map(d => ({ name: d.name, isDir: d.isDirectory() })) };
   }
   const quick = quickLinks();
   if (!target) {
@@ -5754,10 +5754,21 @@ async function handleApi(req, res, url) {
   if (p === '/api/reveal' && req.method === 'POST') {
     const body = await readJson(req);
     const target = String(body.path || '');
-    if (target && fs.existsSync(target)) {
-      try { spawn(IS_WIN ? 'explorer.exe' : 'open', [target], { detached: true, stdio: 'ignore' }).unref(); } catch { /* ignore */ }
+    if (!target) return json(res, { error: '请选择要打开的文件或文件夹' }, 400);
+    try {
+      await fsp.access(target);
+      const command = IS_WIN ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+      const child = spawn(command, [target], { detached: true, stdio: 'ignore' });
+      await new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('spawn', resolve);
+      });
+      child.unref();
+      return json(res, { ok: true });
+    } catch (err) {
+      const missing = err.syscall === 'access' && (err.code === 'ENOENT' || err.code === 'ENOTDIR');
+      return json(res, { error: missing ? '原路径已不存在，文件或文件夹可能已移动或改名' : '打开失败：' + err.message }, missing ? 404 : 500);
     }
-    return json(res, { ok: true });
   }
 
   if (p === '/api/settings' && req.method === 'POST') {

@@ -1,12 +1,12 @@
 {
-  "versionCode": 253,
-  "versionName": "2.4.212",
+  "versionCode": 254,
+  "versionName": "2.4.213",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
   "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
   "fullVersionCode": 237,
   "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.212/ClaudeWorkbench-slim.apk",
-  "slimSha256": "01cdeca8cf419cc7f34fa921c0a805e31f87f751f7586a576fb8639086fce28d",
-  "important": true,
-  "notes": "Android 2.4.212 重要更新\n- 错误提示中文化：DeepSeek 401/429、上下文过长、模型不可用、服务繁忙、网络/代理/证书/超时、进程启动、自动压缩和 Claude Code 内部工具历史异常都显示中文说明；无法识别的错误保留原文。\n- 余额查询的 HTTP/英文错误也改用中文提示；余额不足仍提示充值。\n- 手机本机资源版本 217，配套电脑客户端 1.2.143。已安装手机环境的用户可在「设置与日志 → 检查更新」升级。首次安装或尚未安装环境请使用 2.4.196 完整包。"
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.213/ClaudeWorkbench-slim.apk",
+  "slimSha256": "24db2faf8c7f8acbd72bc4eedd61dc7c1e7fe8fd211f42b294d38ab31957bf13",
+  "important": false,
+  "notes": "Android 2.4.213\n- 会话统一显示「引用/生成的文件」。支持中文文件名、带空格的行内代码路径和带点的目录，修复列表可能打开上一级同名文件的问题。\n- 手机本机资源版本 218，配套电脑客户端 1.2.144。首次安装或尚未安装环境请使用 2.4.196 完整包。"
 }

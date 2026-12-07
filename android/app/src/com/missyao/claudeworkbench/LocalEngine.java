@@ -66,7 +66,7 @@ public final class LocalEngine {
                     + ALPINE_VERSION + "-aarch64.tar.gz"
     };
     private static final int SERVER_PORT = 4712;
-    private static final int ASSET_VERSION = 217;
+    private static final int ASSET_VERSION = 218;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
     private static final String FALLBACK_CLAUDE_VERSION = "2.1.332";
@@ -540,7 +540,7 @@ public final class LocalEngine {
     private static final String[] CHECK_ASSETS = {
         "server.js", "conversation-move.js", "edit-preview.js", "pinned-history.js", "quote-positions.js",
         "turn-meta.js", "phone-mcp.js", "phone-mcp.json", "start.sh", "public/m.html", "public/m.js",
-        "public/m.css", "public/ref-digest.js", "public/quote-locator.js", "public/scheduled-task-ui.js",
+        "public/m.css", "public/artifact-files.js", "public/ref-digest.js", "public/quote-locator.js", "public/scheduled-task-ui.js",
         "public/phone-folder-picker.js"
     };
 
