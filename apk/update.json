@@ -7,6 +7,6 @@
   "fullVersionName": "2.4.196",
   "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.212/ClaudeWorkbench-slim.apk",
   "slimSha256": "01cdeca8cf419cc7f34fa921c0a805e31f87f751f7586a576fb8639086fce28d",
-  "important": false,
-  "notes": "Android 2.4.212 精简更新\n\n- 错误提示中文化：DeepSeek 401/429、上下文过长、模型不可用、服务繁忙、网络/代理/证书/超时、进程启动、自动压缩和 Claude Code 内部工具历史异常都显示中文说明；无法识别的错误保留原文。\n- 余额查询的 HTTP/英文错误也改用中文提示；余额不足仍提示充值。\n- 手机本机资源版本 217，配套电脑客户端 1.2.143。已安装手机环境的用户可在「设置与日志 → 检查更新」升级。首次安装或尚未安装环境请使用 2.4.196 完整包。"
+  "important": true,
+  "notes": "Android 2.4.212 重要更新\n- 错误提示中文化：DeepSeek 401/429、上下文过长、模型不可用、服务繁忙、网络/代理/证书/超时、进程启动、自动压缩和 Claude Code 内部工具历史异常都显示中文说明；无法识别的错误保留原文。\n- 余额查询的 HTTP/英文错误也改用中文提示；余额不足仍提示充值。\n- 手机本机资源版本 217，配套电脑客户端 1.2.143。已安装手机环境的用户可在「设置与日志 → 检查更新」升级。首次安装或尚未安装环境请使用 2.4.196 完整包。"
 }
