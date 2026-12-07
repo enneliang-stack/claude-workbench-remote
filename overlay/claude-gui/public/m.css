@@ -459,6 +459,10 @@ html[data-theme="light"] .sheet.conv-actions { background: transparent; }
 }
 .msg.assistant { align-self: stretch; }
 .msg.assistant .txt { white-space: pre-wrap; word-break: break-word; line-height: 1.65; }
+.msg.assistant .err-block {
+  color: var(--red); font-size: 13px; line-height: 1.55;
+  margin-top: 6px; white-space: pre-wrap; word-break: break-word;
+}
 .msg.assistant .txt code {
   background: #1b2028; border-radius: 4px; padding: 1px 5px;
   font: 13px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;

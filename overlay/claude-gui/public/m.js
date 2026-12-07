@@ -6,6 +6,7 @@
  */
 (() => {
   const TOKEN = window.__GUI_TOKEN__ || '';
+  let mdImageScope = '';
   const MOBILE_COMPACT = '&compact=1&lazyEdits=1';
   const IS_APP = new URLSearchParams(location.search).get('app') === '1';
   const IS_PHONE_LOCAL = !!document.querySelector('meta[name="workbench-phone"]');
@@ -1748,6 +1749,8 @@
     if (subUsage) out.subUsage = subUsage;
     // 停止标记只属于最近一跳；并轮时别被后面的空 meta 抹掉。
     if (a.stopped || b.stopped) out.stopped = true;
+    const error = b.error || a.error;
+    if (error) out.error = error;
     return out;
   }
 
@@ -2134,7 +2137,9 @@
         if (!cur) {
           // meta 先留空，下面的 mergeMeta 会并入当前消息一次；先赋值会把这第一条重复累计。
           cur = { id: m.id, role: 'assistant', blocks: [], conclusions: [], segments: [],
-            steers: [], ts: m.ts, meta: null, userStopped: !!pendingUserStop };
+            steers: [], ts: m.ts, meta: null,
+            userStopped: !!(pendingUserStop && pendingUserStop.stopped),
+            userError: (pendingUserStop && pendingUserStop.error) || '' };
           pendingUserStop = null;
           out.push(cur);
         }
@@ -2167,9 +2172,9 @@
         flushUserStop();
         m.chatTime = chatTimes ? (chatTimes.get(m) || '') : '';
         out.push(m);
-        // 还没等助手输出就停止：服务端把 stopped 记在用户消息上，
-        // 和 PC 一样在这一轮下面补一条「已停止」。
-        if (m.meta && m.meta.stopped) pendingUserStop = m.meta;
+        // 还没等助手输出就停止/出错：服务端把 stopped / error 记在用户消息上，
+        // 和 PC 一样在这一轮下面补一条「已停止」或失败原因。
+        if (m.meta && (m.meta.stopped || m.meta.error)) pendingUserStop = m.meta;
       }
     }
     flushUserStop();
@@ -2777,6 +2782,10 @@
         if (c.meta.stopped) stoppedShown = true;
         wrap.appendChild(turnMetaNode(c.meta, m.blocks));
       }
+    }
+    const errorText = (m.meta && m.meta.error) || m.userError || '';
+    if (errorText && !(m.meta?.stopped || m.userStopped)) {
+      wrap.appendChild(el('div', 'err-block', errorText));
     }
     const cwd = S.conv?.cwd || '';
     const artifacts = extractArtifactPaths(finalText, cwd);
@@ -5678,10 +5687,12 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   // ---------------------------------------------------------------- Markdown
 
   /** 结论里的本地图片：走本地接口，<img> 需要自己带令牌 */
-  function localImageUrl(p) {
+  function localImageUrl(p, scope) {
     const params = new URLSearchParams();
     if (S.convId) params.set('conv', S.convId);
     params.set('path', p);
+    const v = scope || mdImageScope;
+    if (v) params.set('v', v);
     params.set('token', TOKEN);
     return '/api/local-image?' + params.toString();
   }
@@ -5737,6 +5748,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     // 大多数结论不含本地图片路径，先做一次廉价判断，避免每条结论都遍历 DOM。
     // 不能带 $ 或词尾 \b：路径后面直接接下一块文字时也会漏判。
     if (!/\.(?:png|jpe?g|webp|gif)/i.test(root.textContent || '')) return;
+    const imageScope = imageScopeFor(root.textContent || '');
     // 已经用 Markdown 语法渲染过的图片不再重复显示，也不占自动预览的 6 张上限
     const seen = new Set();
     for (const img of root.querySelectorAll('img.md-image')) {
@@ -6049,7 +6061,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         if (grid && grid.classList.contains('md-image-grid') && !grid.querySelector('img')) grid.remove();
       };
       holder.appendChild(img);
-      img.src = localImageUrl(p);
+      img.src = localImageUrl(p, imageScope);
 
       const block = c.block;
       if (!block || block === root) {
@@ -6086,6 +6098,17 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   let mdAllowImages = true;
+
+  /** 本地图片缓存键：同一段文字里的图片稳定，不同消息换 URL，避免复用上一条消息的旧缓存 */
+  function imageScopeFor(text) {
+    let h = 2166136261;
+    const s = String(text || '');
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  }
 
   /** 扫描 Markdown 图片，支持路径里的括号 */
   function replaceMarkdownImages(s, cb) {
@@ -6128,16 +6151,20 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return out;
   }
 
-  /** 行内格式。输入已经 HTML 转义；行内 code 先占位，避免里面的 ** / _ 被误处理。 */
+  /** 行内格式。输入已经 HTML 转义；行内 code / 图片先占位，避免里面的 ** / _ 被误处理。 */
   function formatInline(escaped) {
     const codes = [];
+    const images = [];
     let out = String(escaped || '').replace(/`([^`\n]+)`/g, (m, code) => {
       codes.push(`<code>${code}</code>`);
       return `\u0001${codes.length - 1}\u0001`;
     });
     out = replaceMarkdownImages(out, (alt, p) => {
       if (!mdAllowImages) return alt ? `[图片：${alt}]` : '[图片]';
-      return markdownImageHtml(alt, p) || (alt ? `[图片：${alt}]` : '[图片]');
+      const html = markdownImageHtml(alt, p);
+      if (!html) return alt ? `[图片：${alt}]` : '[图片]';
+      images.push(html);
+      return `\u0002${images.length - 1}\u0002`;
     });
     out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
       '<a href="$2" target="_blank" rel="noopener">$1</a>');
@@ -6146,7 +6173,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     out = out.replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
     out = out.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
     out = out.replace(/(^|[^_])_([^_\n]+)_(?!_)/g, '$1<em>$2</em>');
-    return out.replace(/\u0001(\d+)\u0001/g, (m, i) => codes[Number(i)] || '');
+    out = out.replace(/\u0001(\d+)\u0001/g, (m, i) => codes[Number(i)] || '');
+    return out.replace(/\u0002(\d+)\u0002/g, (m, i) => images[Number(i)] || '');
   }
 
   function splitTableRow(line) {
@@ -6210,6 +6238,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function markdownBlocks(text, streaming, opts = {}) {
     mdAllowImages = opts.images !== false && !streaming;
+    mdImageScope = imageScopeFor(text);
     let src = String(text || '').replace(/\r\n?/g, '\n');
     if (streaming) {
       // 只有标记、还没有内容的末行先不显示，避免先闪一下符号

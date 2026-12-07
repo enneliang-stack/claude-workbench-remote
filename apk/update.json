@@ -1,12 +1,12 @@
 {
-  "versionCode": 251,
-  "versionName": "2.4.210",
+  "versionCode": 252,
+  "versionName": "2.4.211",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
   "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
   "fullVersionCode": 237,
   "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.210/ClaudeWorkbench-slim.apk",
-  "slimSha256": "6558a279fcbef4bfc92748d0601529f4b4f1c1d8c0586f8cebe5e3f049403028",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.211/ClaudeWorkbench-slim.apk",
+  "slimSha256": "e416c00a613672c285e2a4a7d79dd5308320953c5748eea24900b23f90c2d768",
   "important": false,
-  "notes": "Android 2.4.210 精简更新\n\n- 手机对话搜索与电脑端一致：输入关键词后，标题和摘要中的命中文字高亮显示；命中位置靠后时自动截取前文，保证窄屏能看到关键词。\n- 手机本机资源版本 215，配套电脑客户端 1.2.141。已安装手机环境的用户可在「设置与日志 → 检查更新」升级。首次安装或尚未安装环境请使用 2.4.196 完整包。"
+  "notes": "Android 2.4.211 精简更新\n\n- 失败原因持久化：任务在后台失败后，切回会话或刷新历史仍能看到红色原因；没有助手输出的失败轮次也会显示。\n- 余额不足统一显示「DeepSeek 账户余额不足，请充值后重试。」\n- 修复手机页结论本地图片不显示，以及新消息复用上一条消息旧图的问题。\n- 手机本机资源版本 216，配套电脑客户端 1.2.142。已安装手机环境的用户可在「设置与日志 → 检查更新」升级。首次安装或尚未安装环境请使用 2.4.196 完整包。"
 }

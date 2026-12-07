@@ -4987,7 +4987,7 @@ async function handleApi(req, res, url) {
       'content-type': type,
       'content-length': data.length,
       etag,
-      'cache-control': 'private, no-cache',
+      'cache-control': 'private, no-store',
       'x-content-type-options': 'nosniff'
     });
     res.end(data);
