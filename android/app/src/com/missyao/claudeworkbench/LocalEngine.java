@@ -66,7 +66,7 @@ public final class LocalEngine {
                     + ALPINE_VERSION + "-aarch64.tar.gz"
     };
     private static final int SERVER_PORT = 4712;
-    private static final int ASSET_VERSION = 218;
+    private static final int ASSET_VERSION = 219;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
     private static final String FALLBACK_CLAUDE_VERSION = "2.1.332";
@@ -168,12 +168,12 @@ public final class LocalEngine {
         synchronized (GUI_TOKEN_LOCK) {
             long mtime = f.lastModified();
             long length = f.length();
-            if (mtime == cachedGuiTokenMtime && length == cachedGuiTokenLength) {
+            if (!cachedGuiToken.isEmpty() && mtime == cachedGuiTokenMtime && length == cachedGuiTokenLength) {
                 return cachedGuiToken;
             }
             try {
                 JSONObject o = new JSONObject(readText(f));
-                cachedGuiToken = o.optString("token", "");
+                cachedGuiToken = o.optString("token", "").trim();
             } catch (Exception e) {
                 cachedGuiToken = "";
             }
@@ -199,8 +199,9 @@ public final class LocalEngine {
         if (port <= 0) throw new IOException("手机端服务未运行");
         HttpURLConnection con = null;
         try {
-            con = (HttpURLConnection) new URL("http://127.0.0.1:" + port + path).openConnection();
+            con = (HttpURLConnection) new URL("http://127.0.0.1:" + port + path).openConnection(java.net.Proxy.NO_PROXY);
             con.setRequestMethod(method);
+            con.setInstanceFollowRedirects(false);
             con.setConnectTimeout(1500);
             con.setReadTimeout(timeoutMs);
             con.setRequestProperty("Accept-Encoding", "identity");
@@ -240,29 +241,24 @@ public final class LocalEngine {
         }
     }
 
-    private static String phonePageUrl(Context c, int port) {
-        String token = readGuiToken(c);
-        return "http://127.0.0.1:" + port + "/m/index.html?app=1"
-            + (token.isEmpty() ? "" : "&token=" + Uri.encode(token));
+    private static HttpURLConnection phonePageConnection(Context c, int port) throws IOException {
+        HttpURLConnection con = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/m/index.html?app=1").openConnection(java.net.Proxy.NO_PROXY);
+        con.setInstanceFollowRedirects(false);
+        con.setConnectTimeout(1200);
+        con.setReadTimeout(2500);
+        con.setRequestProperty("Accept-Encoding", "identity");
+        con.setRequestProperty("x-gui-token", readGuiToken(c));
+        return con;
     }
 
     /** 确认手机端服务返回的是本机手机页，而不是旧页面/登录页。 */
     public static boolean phonePageOk(Context c, int port) {
-        if (port <= 0) return false;
+        if (!ping(c, port)) return false;
         HttpURLConnection con = null;
         try {
-            con = (HttpURLConnection) new URL(phonePageUrl(c, port)).openConnection();
-            con.setConnectTimeout(1200);
-            con.setReadTimeout(2500);
-            con.setRequestProperty("Accept-Encoding", "identity");
-            String token = readGuiToken(c);
-            if (!token.isEmpty()) con.setRequestProperty("x-gui-token", token);
+            con = phonePageConnection(c, port);
             try (InputStream in = con.getInputStream()) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) > 0 && out.size() < 64 * 1024) out.write(buf, 0, n);
-                return out.toString("UTF-8").contains("workbench-phone");
+                return new String(readPrefix(in, 4096), StandardCharsets.UTF_8).contains("workbench-phone");
             }
         } catch (Exception e) {
             return false;
@@ -273,24 +269,17 @@ public final class LocalEngine {
 
     /** 校验失败时把状态码和页面开头写进日志，方便判断是登录页、404 还是旧页面。 */
     public static String phonePageProbe(Context c, int port) {
-        if (port <= 0) return "port=0";
+        if (!ping(c, port)) return "手机端服务尚未就绪";
         HttpURLConnection con = null;
         try {
-            con = (HttpURLConnection) new URL(phonePageUrl(c, port)).openConnection();
-            con.setConnectTimeout(1200);
-            con.setReadTimeout(2500);
-            con.setRequestProperty("Accept-Encoding", "identity");
-            String token = readGuiToken(c);
-            if (!token.isEmpty()) con.setRequestProperty("x-gui-token", token);
+            con = phonePageConnection(c, port);
             int code = con.getResponseCode();
             InputStream in = code >= 200 && code < 300 ? con.getInputStream() : con.getErrorStream();
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            if (in != null) {
-                byte[] buf = new byte[1024];
-                int n;
-                while ((n = in.read(buf)) > 0 && out.size() < 600) out.write(buf, 0, n);
+            String text;
+            try (InputStream body = in) {
+                text = body == null ? "" : new String(readPrefix(body, 600), StandardCharsets.UTF_8).replace('\n', ' ').trim();
             }
-            String text = out.toString("UTF-8").replace('\n', ' ').trim();
+            String token = readGuiToken(c);
             if (!token.isEmpty()) text = text.replace(token, "***");
             if (text.length() > 260) text = text.substring(0, 260);
             return "HTTP " + code + " " + text;
@@ -1210,7 +1199,7 @@ public final class LocalEngine {
             LocalConfig.writeClaudeJson(c, alpineDir(c));
             PhoneControlServer.refreshConfig(c);
 
-            boolean serving = running && ping(currentPort);
+            boolean serving = running && ping(c, currentPort);
             if (serving && assets.equals(serverAssets)) return currentPort;
             stopServer(c);
             // 上一次 App 进程退出后，proot 里的 node 可能还活着并占着 4712；
@@ -1243,6 +1232,7 @@ public final class LocalEngine {
             prepareProcess(pb, c);
             log(c, "\n===== " + new java.util.Date() + " 启动手机端服务 =====");
             pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile(c)));
+            invalidateGuiTokenCache();
             serverProcess = pb.start();
             serverAssets = assets;
             try {
@@ -1256,7 +1246,7 @@ public final class LocalEngine {
                 if (port <= 0) port = SERVER_PORT;
                 // 不能只看端口能 ping：旧 Node 可能还活着并返回登录页。
                 // 必须返回带 workbench-phone 标记的手机页，才采用这个端口。
-                if (ping(port) && phonePageOk(c, port)) {
+                if (phonePageOk(c, port)) {
                     running = true;
                     currentPort = port;
                     startWatch();
@@ -1266,7 +1256,7 @@ public final class LocalEngine {
                 // 万一 runtime.json 没读到/写到不同位置，直接扫本机端口兜底
                 for (int p = SERVER_PORT; p < SERVER_PORT + 20; p++) {
                     if (p == port) continue;
-                    if (ping(p) && phonePageOk(c, p)) {
+                    if (phonePageOk(c, p)) {
                         running = true;
                         currentPort = p;
                         startWatch();
@@ -2025,19 +2015,32 @@ public final class LocalEngine {
         return result;
     }
 
-    private static boolean ping(int port) {
+    private static byte[] readPrefix(InputStream in, int limit) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[Math.min(8192, limit)];
+        int n;
+        while (out.size() < limit && (n = in.read(buf, 0, Math.min(buf.length, limit - out.size()))) > 0) out.write(buf, 0, n);
+        return out.toByteArray();
+    }
+
+    private static boolean ping(Context c, int port) {
         if (port <= 0) return false;
         HttpURLConnection con = null;
         try {
-            con = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/api/ping").openConnection();
+            String token = readGuiToken(c);
+            if (token.isEmpty()) return false;
+            String challenge = java.util.UUID.randomUUID().toString();
+            con = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/api/ping?challenge=" + challenge).openConnection(java.net.Proxy.NO_PROXY);
+            con.setInstanceFollowRedirects(false);
             con.setConnectTimeout(800);
             con.setReadTimeout(800);
             if (con.getResponseCode() != 200) return false;
             try (InputStream in = con.getInputStream()) {
-                byte[] buf = new byte[256];
-                int n = in.read(buf);
-                String s = n > 0 ? new String(buf, 0, n, StandardCharsets.UTF_8) : "";
-                return s.contains("\"app\":\"claude-gui\"");
+                JSONObject reply = new JSONObject(new String(readPrefix(in, 512), StandardCharsets.UTF_8));
+                javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+                mac.init(new javax.crypto.spec.SecretKeySpec(token.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+                byte[] expected = mac.doFinal(("phone:" + port + ":" + challenge).getBytes(StandardCharsets.UTF_8));
+                return MessageDigest.isEqual(expected, android.util.Base64.decode(reply.getString("proof"), android.util.Base64.DEFAULT));
             }
         } catch (Exception e) {
             return false;

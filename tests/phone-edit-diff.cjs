@@ -32,12 +32,21 @@ test((pc ? 'PC' : 'packaged phone') + ' server sends only edit summaries until t
   const modules = pc ? ['tools/transcript-cache.js', 'tools/edit-preview.js', 'tools/chrome-path.js',
     'tools/subagent-transcripts.js', 'tools/desktop-history.js', 'tools/conversation-move.js', 'tools/pinned-history.js',
     'tools/quote-positions.js', 'tools/turn-meta.js', 'tools/conversation-effort.js', 'tools/delegation-compatibility.json'] :
-    ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'quote-positions.js', 'turn-meta.js'];
+    ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'quote-positions.js', 'turn-meta.js', 'transcript-cache.js'];
   for (const name of modules) {
     await fs.copyFile(path.join(assets, name), path.join(root, name));
   }
   const serverFile = path.join(root, 'server.js');
-  await fs.copyFile(path.join(assets, 'server.js'), serverFile);
+  const service = await fs.readFile(path.join(assets, 'server.js'), 'utf8');
+  await fs.writeFile(serverFile, pc ? service : service.replaceAll("'/workspace'", JSON.stringify(cwd))
+    .replaceAll("'/sdcard'", JSON.stringify(path.join(root, 'sdcard'))));
+  if (!pc) await fs.appendFile(serverFile, '\n' + [
+    'const hydratePage = withTurnMeta;',
+    'withTurnMeta = (messages, id) => {',
+    "  fs.writeFileSync(path.join(ROOT, 'page-count'), String(messages.length));",
+    '  return hydratePage(messages, id);',
+    '};'
+  ].join('\n') + '\n');
   // Inject only CLI input into this temporary copy. Production HTTP, SSE and transcript parsing stay intact.
   await fs.appendFile(serverFile, '\n(' + (function fixtureBridge() {
     server.once('listening', () => process.send(server.address().port));
@@ -66,6 +75,29 @@ test((pc ? 'PC' : 'packaged phone') + ' server sends only edit summaries until t
   });
   const [port] = await once(child, 'message');
   const origin = 'http://127.0.0.1:' + port;
+  if (!pc) await t.test('phone entry, packaged assets and API use their own credentials', async () => {
+    for (const name of ['m.html', 'm.js', 'manifest.webmanifest']) {
+      await fs.copyFile(path.join(assets, 'public', name), path.join(root, 'public', name));
+    }
+    const { createHmac, randomUUID } = require('node:crypto');
+    const challenge = randomUUID();
+    const ping = await fetch(origin + '/api/ping?challenge=' + challenge).then(r => r.json());
+    const proof = createHmac('sha256', headers['x-gui-token']).update('phone:' + port + ':' + challenge).digest('base64');
+    assert.equal(ping.proof, proof);
+    const page = await fetch(origin + '/m/index.html?app=1', { headers });
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    assert.match(html, /workbench-phone/);
+    const manifest = html.match(/rel="manifest" href="([^"]+)"/)[1];
+    assert.equal((await fetch(origin + manifest)).status, 200);
+    const cookie = page.headers.get('set-cookie').split(';')[0];
+    assert.ok(!cookie.includes(headers['x-gui-token']));
+    assert.equal((await fetch(origin + '/m.js', { headers: { cookie } })).status, 200);
+    for (const route of ['/m/index.html', '/manifest.webmanifest', '/api/bootstrap']) {
+      assert.equal((await fetch(origin + route, { headers: { cookie } })).status, 401);
+    }
+    assert.equal((await fetch(origin + '/api/bootstrap', { headers }).then(r => r.json())).subagentDetails, false);
+  });
   const historyUrl = origin + '/api/conversation?id=' + id + '&light=1&compact=1';
   const read = url => fetch(url, { headers }).then(r => { assert.equal(r.status, 200); return r.json(); });
   const getDiff = toolIds => fetch(origin + '/api/edit-diff', { method: 'POST',
@@ -99,4 +131,14 @@ test((pc ? 'PC' : 'packaged phone') + ' server sends only edit summaries until t
   ], truncated: false });
   assert.equal((await getDiff(['missing'])).status, 404);
   assert.equal((await getDiff([])).status, 400);
+  if (!pc) {
+    const records = Array.from({ length: 100 }, (_, i) => JSON.stringify({
+      uuid: 'user-' + i, type: 'user', message: { role: 'user', content: '追加 ' + i }
+    }));
+    await fs.appendFile(path.join(dir, id + '.jsonl'), records.join('\n') + '\n');
+    const page = await read(historyUrl + '&limit=3');
+    assert.equal(page.total, 101);
+    assert.equal(page.messages.length, 3);
+    assert.equal(await fs.readFile(path.join(root, 'page-count'), 'utf8'), '3');
+  }
 });

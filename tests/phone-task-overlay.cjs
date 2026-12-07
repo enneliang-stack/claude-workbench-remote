@@ -26,7 +26,7 @@ test('two local runners retain their own task status and MCP conversation IDs', 
   });
   await fs.mkdir(workspace);
   await fs.mkdir(path.join(root, 'public'));
-  for (const file of ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'quote-positions.js', 'turn-meta.js',
+  for (const file of ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'quote-positions.js', 'turn-meta.js', 'transcript-cache.js',
     'phone-mcp.js', 'phone-mcp.json', 'public/ref-digest.js']) {
     await fs.copyFile(path.join(assets, file), path.join(root, file));
   }
@@ -44,14 +44,28 @@ test('two local runners retain their own task status and MCP conversation IDs', 
       model.stdin = new PassThrough();
       model.stdout = new PassThrough();
       model.stderr = new PassThrough();
+      const dir = projectDirFor(cwd);
+      fs.mkdirSync(dir, { recursive: true });
+      model.log = frame => fs.appendFileSync(path.join(dir, id + '.jsonl'), JSON.stringify(frame) + '\\n');
+      model.stdin.on('data', bytes => {
+        const frame = JSON.parse(bytes);
+        if (frame.type === 'user') model.log({ ...frame, timestamp: new Date().toISOString(), cwd });
+      });
       model.kill = () => { model.killed = true; model.emit('exit', 0); };
       fs.writeFileSync(path.join(ROOT, id + '.launch.json'), JSON.stringify(args));
       fixtureModels.set(id, model);
       process.nextTick(() => model.emit('spawn'));
       return model;
     };
-    process.on('message', ({ finish }) => {
-      fixtureModels.get(finish).stdout.write(JSON.stringify({ type: 'result', subtype: 'success' }) + '\\n');
+    process.on('message', ({ finish, failure, partial }) => {
+      const model = fixtureModels.get(finish);
+      if (partial) {
+        const frame = { type: 'assistant', message: { id: 'partial-output', content: [{ type: 'text', text: '已有内容' }] } };
+        model.log(frame);
+        model.stdout.write(JSON.stringify(frame) + '\\n');
+      }
+      model.stdout.write(JSON.stringify(failure ? { type: 'result', subtype: 'error_during_execution', is_error: true, result: failure }
+        : { type: 'result', subtype: 'success' }) + '\\n');
     });
     server.once('listening', () => process.send(server.address().port));
   `);
@@ -61,9 +75,11 @@ test('two local runners retain their own task status and MCP conversation IDs', 
   } });
   const port = await Promise.race([once(child, 'message').then(([value]) => value),
     once(child, 'exit').then(([code]) => { throw new Error('isolated server exited: ' + code); })]);
+  const { token } = JSON.parse(await fs.readFile(path.join(root, 'data/gui-token.json'), 'utf8'));
+  const headers = { 'x-gui-token': token, 'content-type': 'application/json' };
   async function api(route, body) {
     const response = await fetch('http://127.0.0.1:' + port + '/api/' + route,
-      body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
+      body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers });
     const result = await response.json();
     assert.equal(response.status, 200, JSON.stringify(result));
     return result;
@@ -152,4 +168,16 @@ test('two local runners retain their own task status and MCP conversation IDs', 
   const done = await snapshot([], onlyB.revision);
   assert.deepEqual(done.ends.map(event => [event.id, event.outcome]), [[a, 'completed'], [b, 'completed']]);
   assert.equal(done.epoch, idle.epoch);
+  for (const partial of [false, true]) {
+    const { id } = await api('conversation', { cwd: workspace });
+    await api('chat', { id, text: '测试失败历史' });
+    const active = await snapshot([id]);
+    child.send({ finish: id, failure: '测试失败原因', partial });
+    await snapshot([], active.revision);
+    const history = await api('conversation?id=' + id + '&limit=30&light=1');
+    assert.equal(history.messages.length, partial ? 2 : 1);
+    assert.match(history.messages[0].meta.error, /测试失败原因/);
+    assert.ok(history.messages[0].id);
+    if (partial) assert.equal(history.messages[1].blocks[0].text, '已有内容');
+  }
 });

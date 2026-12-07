@@ -1,12 +1,12 @@
 {
-  "versionCode": 254,
-  "versionName": "2.4.213",
+  "versionCode": 255,
+  "versionName": "2.4.214",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
   "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
   "fullVersionCode": 237,
   "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.213/ClaudeWorkbench-slim.apk",
-  "slimSha256": "24db2faf8c7f8acbd72bc4eedd61dc7c1e7fe8fd211f42b294d38ab31957bf13",
-  "important": false,
-  "notes": "Android 2.4.213\n- 会话统一显示「引用/生成的文件」。支持中文文件名、带空格的行内代码路径和带点的目录，修复列表可能打开上一级同名文件的问题。\n- 手机本机资源版本 218，配套电脑客户端 1.2.144。首次安装或尚未安装环境请使用 2.4.196 完整包。"
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.214/ClaudeWorkbench-slim.apk",
+  "slimSha256": "62a3f4be92cc745d77a960b0cf305754ee89bf0ea62e8773f40677b0e23a80b8",
+  "important": true,
+  "notes": "Android 2.4.214（重要更新）\n- 手机本机失败原因随会话保存。长历史按追加解析，统计只补当前页；子代理详情按服务能力刷新。\n- 本机页面与接口使用 App 私有凭据，兼容本机模式切换、悬浮窗和后台恢复的现有调用方式。\n- 手机本机资源版本 219，配套电脑客户端 1.2.147。首次安装或尚未安装环境请使用 2.4.196 完整包。"
 }

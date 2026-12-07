@@ -41,15 +41,6 @@ def build_server():
 
     text = rep(
         text,
-        "const IS_WIN = process.platform === 'win32';",
-        "const IS_WIN = process.platform === 'win32';\n"
-        "// Android 本机模式：由 App 的 proot 环境启动，只监听 127.0.0.1\n"
-        "const IS_PHONE = process.env.WORKBENCH_PHONE === '1';",
-        "IS_PHONE",
-    )
-
-    text = rep(
-        text,
         "本客户端由用户在桌面上操作。",
         "本客户端由用户在手机上操作。",
         "phone ask guide",
@@ -77,21 +68,6 @@ def build_server():
         "phone guide append",
     )
 
-    # 手机端 Node 服务只监听 127.0.0.1；某些代理/ROM 会让 socket 看到非 loopback 地址，
-    # 从而误返回「远程访问登录页」。手机端直接视为本机，跳过多余的令牌门槛。
-    text = rep(
-        text,
-        "function isLoopback(req) {\n"
-        "  const addr = (req.socket && req.socket.remoteAddress) || '';\n"
-        "  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';\n"
-        "}",
-        "function isLoopback(req) {\n"
-        "  if (IS_PHONE) return true; // 手机端服务只监听 127.0.0.1\n"
-        "  const addr = (req.socket && req.socket.remoteAddress) || '';\n"
-        "  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';\n"
-        "}",
-        "phone loopback",
-    )
     # 手机端默认推理档位 low：新建对话直接带 low，设置里也可以改。
     text = rep(
         text,
@@ -354,24 +330,9 @@ def build_server():
         "phone unsupported apis",
     )
 
-    # 手机端服务只监听 127.0.0.1，API 不再强制令牌；避免代理/ROM 导致误判。
-    text = rep(
-        text,
-        "  if (token !== TOKEN) return json(res, { error: '未授权' }, 401);",
-        "  if (!IS_PHONE && token !== TOKEN) return json(res, { error: '未授权' }, 401);",
-        "phone api token",
-    )
-    text = rep(
-        text,
-        "const TOKEN = loadOrCreateToken();",
-        "const TOKEN = loadOrCreateToken();\n"
-        "if (IS_PHONE) console.log('[phone] server 2.4.6: IS_PHONE loopback bypass active');",
-        "phone server version log",
-    )
-
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "server.js").write_bytes(text.encode("utf-8"))
-    for module in ("edit-preview.js", "conversation-move.js", "pinned-history.js", "quote-positions.js", "turn-meta.js"):
+    for module in ("edit-preview.js", "conversation-move.js", "pinned-history.js", "quote-positions.js", "turn-meta.js", "transcript-cache.js"):
         shutil.copyfile(SRC_SERVER.with_name(module), OUT / module)
     print(f"[patch] {OUT / 'server.js'} ({len(text)} bytes)")
 
@@ -414,6 +375,7 @@ def build_public():
             "<span>引用手机上的文件</span>",
         )
         html = html.replace("引用电脑上的文件", "引用手机上的文件")
+        html = html.replace('href="/manifest.webmanifest"', 'href="/manifest.webmanifest?token=__TOKEN__"')
         # 资源版本参数：升级后 WebView 不会继续用缓存里的旧 m.js/m.css。
         html = re.sub(r'(href="/m\.css)(?:\?[^"]*)?(")',
                       rf'\1?v={ASSET_TAG}\2', html)

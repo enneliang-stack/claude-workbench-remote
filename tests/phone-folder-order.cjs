@@ -25,7 +25,7 @@ test('phone folder moves persist, merge concurrent requests and reach the compac
   const workspace = path.join(root, 'workspace'), sdcard = path.join(root, 'sdcard');
   const folders = ['A', 'B', 'C'].map(name => path.join(workspace, name));
   for (const dir of [...folders, sdcard, path.join(root, 'public')]) await fs.mkdir(dir, { recursive: true });
-  for (const module of ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'quote-positions.js', 'turn-meta.js', 'public/ref-digest.js']) {
+  for (const module of ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'quote-positions.js', 'turn-meta.js', 'transcript-cache.js', 'public/ref-digest.js']) {
     await fs.copyFile(path.join(assets, module), path.join(root, module));
   }
   const serverFile = path.join(root, 'server.js');
@@ -33,6 +33,7 @@ test('phone folder moves persist, merge concurrent requests and reach the compac
   // Redirect Android mount points into the disposable profile before running the packaged phone build on the host.
   await fs.writeFile(serverFile, packaged.replaceAll("'/workspace'", JSON.stringify(workspace))
     .replaceAll("'/sdcard'", JSON.stringify(sdcard)) + "\nserver.once('listening', () => process.send(server.address().port));");
+  const headers = { 'content-type': 'application/json' };
   async function start() {
     child = fork(serverFile, { cwd: root, silent: true, env: {
       ...process.env, WORKBENCH_PHONE: '1', PORT: '0', NO_OPEN: '1', HOME: root, USERPROFILE: root,
@@ -40,21 +41,22 @@ test('phone folder moves persist, merge concurrent requests and reach the compac
     } });
     const port = await Promise.race([once(child, 'message').then(([p]) => p),
       once(child, 'exit').then(([code]) => { throw Error('temporary server exited: ' + code); })]);
+    headers['x-gui-token'] = JSON.parse(await fs.readFile(path.join(root, 'data/gui-token.json'), 'utf8')).token;
     base = 'http://127.0.0.1:' + port + '/api/';
   }
-  const getBoot = () => fetch(base + 'bootstrap').then(res => res.json());
+  const getBoot = () => fetch(base + 'bootstrap', { headers }).then(res => res.json());
   const move = (from, target, after) => fetch(base + 'folder/order', {
-    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ from, target, after })
+    method: 'PATCH', headers, body: JSON.stringify({ from, target, after })
   });
   await start();
   assert.equal((await getBoot()).desktopFolderOrder, undefined);
   for (const dir of folders) {
-    assert.equal((await fetch(base + 'folder', { method: 'POST', headers: { 'content-type': 'application/json' },
+    assert.equal((await fetch(base + 'folder', { method: 'POST', headers,
       body: JSON.stringify({ path: dir }) })).status, 200);
   }
   const controller = new AbortController();
   try {
-    const stream = await fetch(base + 'stream?compact=1', { signal: controller.signal });
+    const stream = await fetch(base + 'stream?compact=1', { headers, signal: controller.signal });
     const replies = await Promise.all([move(folders[0], folders[1], false), move(sdcard, folders[2], true)]);
     assert.deepEqual(replies.map(r => r.status), [200, 200]);
     const orders = await Promise.all(replies.map(async r => (await r.json()).order));

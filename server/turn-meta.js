@@ -147,7 +147,7 @@ function createTurnMeta(file) {
   }
 
   function record(convId, rec) {
-    const key = rec?.assistantId || (rec?.stopped && rec.userId && 'user:' + rec.userId);
+    const key = rec?.assistantId || ((rec?.stopped || rec?.error) && rec.userId && 'user:' + rec.userId);
     if (!convId || !key) return;
     const records = read();
     records[key] = updates[key] = { convId, ...rec };
@@ -155,7 +155,7 @@ function createTurnMeta(file) {
     if (records !== updates) trim(updates);
     dirty = true;
     journalCurrent = false;
-    if (rec.stopped || !history) flush();
+    if (rec.stopped || rec.error || !history) flush();
     else schedule(200);
   }
 

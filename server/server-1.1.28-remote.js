@@ -21,6 +21,7 @@ const refDigest = require('./public/ref-digest.js');
 const { compactEdit, validToolIds, readEditDiff } = require('./edit-preview.js');
 const { planMove, applyMove, settleMove, conflict } = require('./conversation-move.js');
 const { createPinnedHistory } = require('./pinned-history.js');
+const { createTranscriptCache } = require('./transcript-cache.js');
 const { createQuotePositions } = require('./quote-positions.js');
 const { createTurnMeta, isPeakTime } = require('./turn-meta.js');
 
@@ -39,6 +40,7 @@ const TURN_META_FILE = path.join(DATA_DIR, 'turn-meta.json');
 const HOME = os.homedir();
 const PROJECTS_DIR = path.join(HOME, '.claude', 'projects');
 const IS_WIN = process.platform === 'win32';
+const IS_PHONE = process.env.WORKBENCH_PHONE === '1';
 const CHROME_BROWSER_JS = path.join(ROOT, 'chrome-browser.js');
 const CHROME_CONFIG = path.join(DATA_DIR, 'chrome-path.json');
 const BUNDLED_CLI_DIR = path.join(ROOT, 'tools', 'playwright-cli');
@@ -94,6 +96,8 @@ function loadOrCreateToken() {
 }
 
 const TOKEN = loadOrCreateToken();
+// 回环的不同端口共享 Cookie。资源 Cookie 仅用于 APK 自带的脚本、样式和图标。
+const phoneAssetToken = IS_PHONE ? crypto.randomBytes(24).toString('hex') : '';
 
 // 远程访问开关：默认关闭，只监听 127.0.0.1。
 // 打开后监听 0.0.0.0，但非本机请求（静态文件也包含）一律要求令牌。
@@ -349,7 +353,7 @@ function requestToken(req, url) {
   return String(
     req.headers['x-gui-token'] ||
     (url && url.searchParams.get('token')) ||
-    cookieValue(req, 'gui_token') ||
+    (!IS_PHONE && cookieValue(req, 'gui_token')) ||
     ''
   );
 }
@@ -1718,7 +1722,7 @@ function looksLikeCompactSummaryText(text) {
 }
 
 /** 把一个会话文件解析成前端可直接渲染的消息数组 */
-function parseTranscript(text) {
+function createTranscriptParser() {
   const messages = [];
   const assistantById = new Map();
   const toolBlocks = new Map();
@@ -1738,14 +1742,14 @@ function parseTranscript(text) {
   let imageCardBlk = null;  // 当前卡片所属的工具块
   let imageLastTs = 0;      // 上一张已展示图片的结果时间
   let imageBreak = false;   // 模型正文/插话打断合并
-  // 顺带统计压缩后的上下文占用，避免为了这个数字再完整解析一遍 JSONL
+  // 顺带统计当前上下文占用，避免为了这个数字再完整解析一遍 JSONL
   let ctxTokens = 0;
   let compacted = false;
 
-  for (const line of text.split('\n')) {
-    if (!line) continue;
+  function line(raw) {
+    if (!raw) return;
     let o;
-    try { o = JSON.parse(line); } catch { continue; }
+    try { o = JSON.parse(raw); } catch { return; }
     if (typeof o.cwd === 'string' && o.cwd) lastCwd = o.cwd;
     if (typeof o.gitBranch === 'string' && o.gitBranch) gitBranch = o.gitBranch;
     if (typeof o.version === 'string' && o.version) cliVersion = o.version;
@@ -1760,7 +1764,7 @@ function parseTranscript(text) {
       if (t) ctxTokens = t;
     }
 
-    if (o.isSidechain) continue;
+    if (o.isSidechain) return;
 
     // 停止前没有助手输出时，turn-meta 挂在用户消息上；从本轮第一次 API 请求补模型/档位。
     if (o.type === 'api-request') {
@@ -1775,7 +1779,7 @@ function parseTranscript(text) {
           if (typeof effort === 'string' && effort) lastUserEntry.effort = effort;
         }
       }
-      continue;
+      return;
     }
 
     // 运行中插话：Claude Code 会把它存成 queued_command 附件，而不是普通 user 消息
@@ -1789,13 +1793,13 @@ function parseTranscript(text) {
         // 只有上一轮已经收尾（没有未完成的工具调用）才切出通知轮；
         // 任务执行中途来的通知不能误吞后续工作。
         if (!lastAssistant || !hasPendingTool(lastAssistant)) pendingTurnBreak = true;
-        continue;
+        return;
       }
       // 普通插话是用户消息，不切通知轮。
       pendingTurnBreak = false;
 
       const key = a.delivery_id || o.uuid;
-      if (key && steerSeen.has(key)) continue;
+      if (key && steerSeen.has(key)) return;
       if (key) steerSeen.add(key);
 
       const prompt = a.prompt;
@@ -1818,7 +1822,7 @@ function parseTranscript(text) {
         }
       }
 
-      if (!textPart.trim() && !images.length) continue;
+      if (!textPart.trim() && !images.length) return;
       lastAssistant = null;
       imageCardBlk = null;
       imageLastTs = 0;
@@ -1831,7 +1835,7 @@ function parseTranscript(text) {
         steer: true,
         ts: o.timestamp || o.attachment.timestamp
       });
-      continue;
+      return;
     }
 
     if (o.type === 'user' && !o.isMeta) {
@@ -1919,12 +1923,12 @@ function parseTranscript(text) {
         }
       }
 
-      if (sawToolResult && !textPart.trim() && !images.length) continue;
-      if (!textPart.trim() && !images.length) continue;
-      if (/^<(system-reminder|command-name|local-command)/.test(textPart.trim())) continue;
+      if (sawToolResult && !textPart.trim() && !images.length) return;
+      if (!textPart.trim() && !images.length) return;
+      if (/^<(system-reminder|command-name|local-command)/.test(textPart.trim())) return;
       if (o.origin && o.origin.kind && o.origin.kind !== 'human') {
         if (!lastAssistant || !hasPendingTool(lastAssistant)) pendingTurnBreak = true;
-        continue;
+        return;
       }
 
       lastAssistant = null;
@@ -1941,7 +1945,7 @@ function parseTranscript(text) {
         compactSummary: compactSummary || undefined
       });
       lastUserEntry = messages[messages.length - 1];
-      continue;
+      return;
     }
 
     if (o.type === 'assistant' && o.message) {
@@ -1958,6 +1962,7 @@ function parseTranscript(text) {
         messages.push(entry);
         lastAssistant = entry;
       }
+      if (entry.blocks[0]?.placeholder) entry.blocks.pop();
       if (msg.usage) entry.usage = msg.usage;
       if (msg.model) entry.model = msg.model;
       if (typeof o.effort === 'string' && o.effort) entry.effort = o.effort;
@@ -1986,23 +1991,14 @@ function parseTranscript(text) {
           toolBlocks.set(b.id, blk);
         }
       }
+      if (!entry.blocks.length) entry.blocks.push({ type: 'text', text: '（无内容）', placeholder: true });
     }
   }
 
-  for (const m of messages) {
-    if (m.role === 'assistant') {
-      m.blocks = m.blocks.filter(b => b.type !== 'text' || b.text.trim());
-      if (!m.blocks.length) m.blocks.push({ type: 'text', text: '（无内容）', placeholder: true });
-    }
+  function snapshot() {
+    return { messages, contextTokens: ctxTokens, compacted, lastCwd, gitBranch, version: cliVersion };
   }
-  return {
-    messages: messages.filter(m => m.role === 'user' || m.blocks.length),
-    contextTokens: ctxTokens,
-    compacted,
-    lastCwd,
-    gitBranch,
-    version: cliVersion
-  };
+  return { line, snapshot };
 }
 
 /**
@@ -2091,59 +2087,25 @@ function handoffMessages(messages, maxMessages = 40, maxChars = 20000) {
   return tail.sort((a, b) => a.index - b.index).map(entry => entry.message);
 }
 
-// 解析结果按文件 mtime/size 缓存：手机分页时不用每次重新解析整份长转录
-const transcriptCache = new Map();
-const TRANSCRIPT_CACHE_MAX = 4;
+const transcriptCache = createTranscriptCache(createTranscriptParser);
 
-async function readTranscript(file, includeTurnMeta = true) {
-  let stat = null;
-  try { stat = await fsp.stat(file); } catch { /* 文件可能刚被删除 */ }
-
-  let parsed = null;
-  if (stat) {
-    const cached = transcriptCache.get(file);
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-      parsed = cached.parsed;
-      transcriptCache.delete(file);
-      transcriptCache.set(file, cached);
-    }
-  }
-
-  if (!parsed) {
-    const text = await fsp.readFile(file, 'utf8');
-    parsed = parseTranscript(text);
-    if (stat) {
-      transcriptCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, parsed });
-      while (transcriptCache.size > TRANSCRIPT_CACHE_MAX) {
-        transcriptCache.delete(transcriptCache.keys().next().value);
-      }
-    }
-  }
-
-  if (!includeTurnMeta) return parsed;
+function withTurnMeta(messages, convId) {
   const all = loadTurnMeta();
-  for (const m of parsed.messages) {
+  return messages.map(m => {
     const key = m.role === 'assistant' ? m.id : m.role === 'user' && !m.steer && m.id ? 'user:' + m.id : null;
     const rec = key && all[key];
-    if (rec) {
-      m.meta = { duration: rec.duration, costUsd: rec.costUsd, usage: rec.usage, ts: rec.ts };
-      if (rec.model || m.model) m.meta.model = rec.model || m.model;
-      if (rec.effort || m.effort) m.meta.effort = rec.effort || m.effort;
-      if (rec.usagePeak) m.meta.usagePeak = rec.usagePeak;
-      if (rec.usageOffpeak) m.meta.usageOffpeak = rec.usageOffpeak;
-      if (rec.stopped === true) m.meta.stopped = true;
-    } else {
-      delete m.meta;
-    }
-  }
-  return {
-    messages: parsed.messages,
-    contextTokens: parsed.contextTokens,
-    compacted: parsed.compacted,
-    lastCwd: parsed.lastCwd,
-    gitBranch: parsed.gitBranch,
-    version: parsed.version
-  };
+    if (!rec || (rec.convId && rec.convId !== convId)) return m;
+    const { duration, costUsd, usage, ts } = rec;
+    const meta = { duration, costUsd, usage, ts };
+    // 旧记录没有按轮保存模型/档位时，用同一条助手消息从转录解析出的值补齐。
+    if (rec.model || m.model) meta.model = rec.model || m.model;
+    if (rec.effort || m.effort) meta.effort = rec.effort || m.effort;
+    if (rec.usagePeak) meta.usagePeak = rec.usagePeak;
+    if (rec.usageOffpeak) meta.usageOffpeak = rec.usageOffpeak;
+    if (rec.stopped === true) meta.stopped = true;
+    if (rec.error) meta.error = rec.error;
+    return { ...m, meta };
+  });
 }
 
 function trimText(v, n) {
@@ -3417,7 +3379,7 @@ class Runner {
         const stopped = this.stopping;
         const startedAt = this.live && this.live.startedAt;
         this.recordEndMeta(startedAt ? Math.max(0, Date.now() - startedAt) : null,
-          null, this.runUsage || null, stopped);
+          null, this.runUsage || null, stopped, stopped ? null : msg);
         this.live = null;
         this.emit({
           t: 'run_end',
@@ -3680,13 +3642,6 @@ class Runner {
 
       const turnUsagePeak = this.runUsagePeak;
       const turnUsageOffpeak = this.runUsageOffpeak;
-      this.recordEndMeta(
-        typeof ev.duration_ms === 'number' ? ev.duration_ms : null,
-        turnCost, turnUsage, this.stopping);
-      this.runUsage = null;
-      this.runUsagePeak = null;
-      this.runUsageOffpeak = null;
-
       const setupFailed = ev.terminal_reason === 'turn_setup_failed';
       const isError = !this.stopping && (setupFailed || !!ev.is_error || (typeof ev.subtype === 'string' && ev.subtype !== 'success'));
       let error = null;
@@ -3696,6 +3651,12 @@ class Runner {
         const fallback = setupFailed ? 'Claude 启动准备失败' : (ev.subtype && ev.subtype !== 'success' ? ev.subtype : 'Claude 执行失败');
         error = friendlyApiError(detail || messages.join('\n') || fallback, ev.api_error_status);
       }
+      this.recordEndMeta(
+        typeof ev.duration_ms === 'number' ? ev.duration_ms : null,
+        turnCost, turnUsage, this.stopping, error);
+      this.runUsage = null;
+      this.runUsagePeak = null;
+      this.runUsageOffpeak = null;
       this.emit({
         t: 'run_end',
         subtype: ev.subtype,
@@ -4011,8 +3972,9 @@ class Runner {
     this.pendingSteers = [];
     this.turnId = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
+    const userId = crypto.randomUUID();
     const ok = this.write({
-      type: 'user',
+      type: 'user', uuid: userId,
       message: { role: 'user', content: buildUserContent(text, images) },
       parent_tool_use_id: null
     });
@@ -4023,7 +3985,7 @@ class Runner {
 
     const userTs = new Date().toISOString();
     const userMsg = {
-      id: 'u' + Date.now(),
+      id: userId,
       role: 'user',
       text,
       images: images.length ? images : undefined,
@@ -4032,7 +3994,7 @@ class Runner {
     this.live = {
       turnId: this.turnId,
       startedAt: Date.now(),
-      users: [{ text, images: images.length ? images : undefined, steer: false, ts: userTs, afterBlocks: 0 }],
+      users: [{ id: userId, text, images: images.length ? images : undefined, steer: false, ts: userTs, afterBlocks: 0 }],
       blocks: [],
       permission: null,
       ask: null,
@@ -4087,16 +4049,22 @@ class Runner {
   }
 
   /** 记录本轮用时/用量；停止时没有助手输出就记到用户消息上。 */
-  recordEndMeta(duration, costUsd, usage, stopped) {
+  recordEndMeta(duration, costUsd, usage, stopped, error = null) {
     const assistantId = this.lastAssistantId;
     this.lastAssistantId = null;
-    const user = this.live && this.live.users && this.live.users[0];
-    const userId = stopped && !assistantId && !user?.steer ? user?.id : null;
-    if (!assistantId && !userId) return;
+    // stream message_start can precede a durable assistant record. A queued steer may never be consumed.
+    const user = this.live?.users[0];
+    // 失败原因跟着用户消息存：API 错误消息通常不会写进转录，按助手 id 存历史里会找不到。
+    const errorUserId = error && !user?.steer ? user?.id : null;
+    const userId = errorUserId || (stopped && !assistantId && !user?.steer ? user?.id : null);
+    const keyAssistantId = errorUserId ? null : assistantId;
+    if (!keyAssistantId && !userId) return;
+    // 按轮记录实际使用的模型和档位，历史统计刷新后仍能保留当时的值。
     const model = this.currentTurnModel();
     recordTurnMeta(this.id, {
-      ...(assistantId ? { assistantId } : { userId }),
+      ...(keyAssistantId ? { assistantId: keyAssistantId } : { userId }),
       ...(stopped && { stopped: true }),
+      ...(error && { error }),
       ...(model && { model }),
       ...(this.effort && { effort: this.effort }),
       ...(this.runUsagePeak && { usagePeak: this.runUsagePeak }),
@@ -4671,7 +4639,7 @@ async function buildWorkbenchStatus(conv) {
   const file = await findSessionFile(conv.id);
   let parsed = { messages: [], lastCwd: null, gitBranch: null, version: null };
   if (file) {
-    try { parsed = await readTranscript(file); } catch (e) { errors.push('读取会话失败：' + e.message); }
+    try { parsed = await transcriptCache.read(file); } catch (e) { errors.push('读取会话失败：' + e.message); }
   }
   const movedSize = state.conversations[conv.id]?.movedTranscriptSize;
   const movedSinceLastTurn = file && movedSize != null && (await fsp.stat(file).catch(() => null))?.size === movedSize;
@@ -4887,7 +4855,15 @@ async function buildWorkbenchStatus(conv) {
 async function handleApi(req, res, url) {
   const p = url.pathname;
 
-  if (p === '/api/ping') return json(res, { app: 'claude-gui', port: SERVER_PORT });
+  if (p === '/api/ping') {
+    const info = { app: 'claude-gui', port: SERVER_PORT };
+    const challenge = url.searchParams.get('challenge');
+    if (IS_PHONE && /^[a-f0-9-]{36}$/.test(challenge || '')) {
+      // App 先确认当前端口由自己的服务监听，然后才发送私有凭据。
+      info.proof = crypto.createHmac('sha256', TOKEN).update('phone:' + req.socket.localPort + ':' + challenge).digest('base64');
+    }
+    return json(res, info);
+  }
 
   const token = requestToken(req, url);
   if (token !== TOKEN) return json(res, { error: '未授权' }, 401);
@@ -5197,7 +5173,7 @@ async function handleApi(req, res, url) {
 
   if (p === '/api/bootstrap' && req.method === 'GET') {
     const boot = await buildBootstrap();
-    return json(res, { ...boot, desktopFolderOrder: state.desktopFolderOrder });
+    return json(res, { ...boot, subagentDetails: false, desktopFolderOrder: state.desktopFolderOrder });
   }
 
   if (p === '/api/extensions' && req.method === 'GET') {
@@ -5301,7 +5277,7 @@ async function handleApi(req, res, url) {
     try {
       diff = await readEditDiff(body.toolIds, runners.get(body.id)?.live?.blocks, async () => {
         const file = await findSessionFile(body.id, conv.cwd);
-        return file ? (await readTranscript(file)).messages : [];
+        return file ? (await transcriptCache.read(file)).messages : [];
       });
     } catch (err) {
       console.error('[edit-diff]', err.message);
@@ -5330,7 +5306,7 @@ async function handleApi(req, res, url) {
     let compacted = false;
     if (file) {
       try {
-        const r = await readTranscript(file, !stateOnly);
+        const r = await transcriptCache.read(file);
         messages = handoff ? handoffMessages(r.messages) : r.messages;
         contextTokens = r.contextTokens;
         compacted = r.compacted;
@@ -5358,6 +5334,7 @@ async function handleApi(req, res, url) {
       hasMore = start > 0;
       messages = messages.slice(start, end);
     }
+    if (!handoff && messages.length) messages = withTurnMeta(messages, id);
     if (compact) messages = compactMessages(messages, lazyEdits);
     else if (light) messages = lightenMessages(messages);
 
@@ -5798,8 +5775,10 @@ async function serveStatic(req, res, url) {
   const rel = isMobilePage ? '/m.html' : (isPage ? '/index.html' : pathname);
 
   // 非本机请求：静态资源也要令牌，否则局域网里任何人都能拿到注入了令牌的页面
-  if (!loopback && requestToken(req, url) !== TOKEN) {
-    if (isPage) return serveRemoteLogin(res, pathname, !!url.searchParams.get('token'));
+  const phoneAsset = IS_PHONE && /^\/[\w.-]+\.(?:js|css|png|svg|ico|woff2?)$/i.test(pathname) &&
+    cookieValue(req, 'wb_phone_assets') === phoneAssetToken;
+  if ((IS_PHONE || !loopback) && !phoneAsset && requestToken(req, url) !== TOKEN) {
+    if (!IS_PHONE && isPage) return serveRemoteLogin(res, pathname, !!url.searchParams.get('token'));
     res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
     res.end('需要访问令牌');
     return;
@@ -5825,7 +5804,13 @@ async function serveStatic(req, res, url) {
     'cache-control': 'no-cache'
   };
   // 页面用 ?token= 打开一次后写入 Cookie，后续 app.js / styles.css / manifest 由浏览器自动带上
-  if (!loopback && url.searchParams.get('token')) {
+  if (IS_PHONE) {
+    headers['referrer-policy'] = 'no-referrer';
+    if (base === 'index.html' || base === 'm.html') {
+      headers['set-cookie'] = `wb_phone_assets=${phoneAssetToken}; Path=/; HttpOnly; SameSite=Strict`;
+    }
+    if (isPage || base === 'manifest.webmanifest') headers['cache-control'] = 'no-store';
+  } else if (!loopback && url.searchParams.get('token')) {
     headers['set-cookie'] = `gui_token=${encodeURIComponent(TOKEN)}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax`;
   }
   res.writeHead(200, headers);
@@ -6067,7 +6052,7 @@ async function main() {
     }
 
     if (ok === 'EADDRINUSE') {
-      if (await isOurInstance(port)) {
+      if (!IS_PHONE && await isOurInstance(port)) {
         const url = `http://127.0.0.1:${port}/`;
         console.log('  工作台已经在运行，正在打开浏览器…');
         openBrowser(url);

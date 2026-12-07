@@ -70,6 +70,8 @@
     downloadSelecting: false,
     downloadSel: new Set(),
     status: { data: null, convId: '', open: false, details: false, detailsLoaded: false, createRequested: false, request: null, timer: 0 },
+    subagentSummaryApi: true,
+    subagentTimelineApi: true,
     subagentEnabled: false,        // 旧服务没有子代理接口时不挂空面板
     subagents: [],                 // 当前会话的子代理摘要
     subagentByToolId: new Map(),
@@ -256,6 +258,10 @@
       }
       if (changed) saveListActivity();
       S.boot = data;
+      if (typeof data.subagentDetails === 'boolean') {
+        S.subagentSummaryApi = data.subagentDetails;
+        S.subagentTimelineApi = data.subagentDetails;
+      }
       scanMobileQuotePositions(present);
       const notice = $('#delegationWarning');
       if (notice) {
@@ -3933,6 +3939,7 @@
     showAgentSheetListMobile();
     refreshSubagentsMobile(true).catch(() => {});
     clearInterval(S.agentSheetTimer);
+    if (!S.subagentSummaryApi && !S.subagentTimelineApi) return;
     S.agentSheetTimer = setInterval(() => {
       if (!S.agentSheetOpen) return;
       refreshSubagentsMobile(true).catch(() => {});
@@ -4951,6 +4958,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   async function loadSubagentTimelineMobile(panel, agentId) {
     if (!panel || !agentId || !S.convId) return;
+    if (!S.subagentTimelineApi) {
+      panel._body.textContent = '当前服务仅提供子代理摘要';
+      return;
+    }
     panel._viewId = agentId;
     const seq = (panel._timelineSeq || 0) + 1;
     panel._timelineSeq = seq;
@@ -4964,7 +4975,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       renderSubagentTimelineMobile(panel);
     } catch (e) {
       if (seq !== panel._timelineSeq || !panel._open) return;
-      panel._body.textContent = '读取子代理记录失败：' + e.message;
+      if (e.status === 404 && e.message === '未知接口') S.subagentTimelineApi = false;
+      panel._body.textContent = S.subagentTimelineApi ? '读取子代理记录失败：' + e.message : '当前服务仅提供子代理摘要';
     } finally {
       if (seq === panel._timelineSeq) panel._timelineLoading = false;
     }
@@ -5140,6 +5152,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   async function refreshOpenSubagentTimelinesMobile() {
+    if (!S.subagentTimelineApi) return;
     const jobs = [];
     const now = Date.now();
     for (const panel of document.querySelectorAll('.subagent-panel')) {
@@ -5164,7 +5177,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   async function refreshSubagentsMobile(force) {
-    if (!S.convId) return;
+    if (!S.convId || !S.subagentSummaryApi) return;
     if (S.subagentFetching) {
       if (force) S.subagentRefreshQueued = true;
       return;
@@ -5176,8 +5189,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (S.convId !== id) return;
       S.subagentEnabled = true;
       ingestSubagentDataMobile(data);
-    } catch {
-      /* 旧服务没有接口时跳过 */
+    } catch (e) {
+      if (e.status === 404 && e.message === '未知接口') S.subagentSummaryApi = false;
     } finally {
       S.subagentFetching = false;
       if (S.subagentRefreshQueued) {
@@ -5199,7 +5212,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   function scheduleSubagentPollMobile(delay) {
-    if (S.subagentTimer) return;
+    if (S.subagentTimer || !S.subagentSummaryApi) return;
     const wait = Number.isFinite(delay) ? Math.max(80, delay) : 2400;
     S.subagentTimer = setTimeout(subagentPollTickMobile, wait);
   }
