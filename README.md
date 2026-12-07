@@ -11,14 +11,15 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 最新 APK（2.4.211 精简 / 2.4.196 完整）
+## 最新 APK（2.4.212 精简 / 2.4.196 完整）
 
 - 完整包（新用户/未装环境）：`ClaudeWorkbench-full.apk`，2.4.196，227,491,602 字节（约 217 MB），内置 Claude Code 2.1.332。安装后即可使用手机本机环境。
   SHA-256：`d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f`
   下载：[2.4.196 完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk)
-- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.211，8,855,212 字节。
-  SHA-256：`e416c00a613672c285e2a4a7d79dd5308320953c5748eea24900b23f90c2d768`
-  下载：[2.4.211 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.211/ClaudeWorkbench-slim.apk)
+- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.212，8,859,308 字节。
+  SHA-256：`01cdeca8cf419cc7f34fa921c0a805e31f87f751f7586a576fb8639086fce28d`
+  下载：[2.4.212 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.212/ClaudeWorkbench-slim.apk)
+- 2.4.212 错误提示中文化：DeepSeek 401/429、上下文过长、模型不可用、服务繁忙、网络/代理/证书/超时、进程启动、自动压缩和 Claude Code 内部工具历史异常都显示中文说明；余额查询的 HTTP/英文错误也改用中文。手机本机资源版本 217，配套电脑客户端 1.2.143。
 - 2.4.211 失败原因持久化：任务在后台失败后，切回会话或刷新历史仍能看到红色原因；没有助手输出的失败轮次也会显示。余额不足统一显示中文提示；修复手机页结论本地图片不显示及新消息复用旧图的问题。手机本机资源版本 216，配套电脑客户端 1.2.142。
 - 2.4.210 手机对话搜索与电脑端一致：输入关键词后，标题和摘要中的命中文字高亮显示；命中位置靠后时自动截取前文，保证窄屏能看到关键词。手机本机资源版本 215，配套电脑客户端 1.2.141。
 - 2.4.209 手机聊天页新增与电脑端一致的时间分隔条：距上一条用户消息超过 10 分钟或跨天时，在用户消息上方显示时间；插话计入连续聊天判断；上滑加载更早消息后自动校正。手机本机资源版本 214，配套电脑客户端 1.2.140。

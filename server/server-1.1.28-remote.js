@@ -510,6 +510,115 @@ function truncate(s, n) {
   return s.length > n ? s.slice(0, n - 1) + '…' : s;
 }
 
+/** 把 DeepSeek / Claude Code 常见的英文错误换成能看懂的中文。
+ *  只覆盖当前实际使用的 DeepSeek 会返回的模型错误，以及网络、进程、工具历史这类通用错误。
+ */
+function friendlyApiError(message, status) {
+  const text = String(message == null ? '' : message).trim();
+  if (!text) return text;
+  const code = Number(status) ||
+    Number((text.match(/\bAPI\s*Error:\s*(\d{3})\b/i) || [])[1]) || 0;
+
+  // DeepSeek 账户余额
+  if (code === 402 || /insufficient[\s_-]*balance|余额不足/i.test(text)) {
+    return 'DeepSeek 账户余额不足，请充值后重试。';
+  }
+  // 认证 / API Key
+  if (code === 401 || /authentication[ _-]?(?:fails|failed|error)|invalid api key|please run \/login|unauthorized|no such user|invalid token/i.test(text)) {
+    return 'DeepSeek API Key 无效或已失效，请到「设置 DeepSeek API」重新填写。';
+  }
+  // 限流
+  if (code === 429 || /rate[ _-]?limit|too many requests|request rejected \(429\)/i.test(text)) {
+    return 'DeepSeek 请求过于频繁（限流），请稍等片刻再重试。';
+  }
+  // 上下文过长
+  if (/prompt is too long|context(?:[ _-]?length|[ _-]?window)|maximum context|context_length_exceeded|input (?:is )?too long|too many tokens|token limit|length exceeds|exceed(?:s|ed)? (?:the )?(?:maximum|model|token)/i.test(text)) {
+    return '上下文过长，已超过 DeepSeek 模型上限，请压缩上下文或新建对话。';
+  }
+  // 模型不存在 / 不可用
+  if (/model not exist|model not found|invalid model|model is not available|no such model|selected model|model.*(?:may not exist|not supported)|may not have access to it/i.test(text)) {
+    return '模型不可用：DeepSeek 当前模型不存在或未开通，请检查模型设置。';
+  }
+  // CLI 版本过旧
+  if (/claude code version is too old|version is too old|please update claude code/i.test(text)) {
+    return 'Claude Code 版本过旧，请更新客户端后重试。';
+  }
+  // 服务繁忙 / 过载
+  if (code === 503 || code === 529 || /server overloaded|overloaded|service unavailable|temporarily unavailable|route turned away/i.test(text)) {
+    return 'DeepSeek 服务繁忙，请稍后重试。';
+  }
+  // 服务端错误
+  if (code === 500 || code === 502 || code === 504 || /internal server error|server[ _-]?error|bad gateway|gateway timeout/i.test(text)) {
+    return 'DeepSeek 服务暂时出错，请稍后重试。';
+  }
+  // 进程/文件系统错误：先于 API 权限判断，避免 EACCES 被误判成 DeepSeek 403
+  if (/\bspawn\b/i.test(text)) {
+    if (/enoent/i.test(text)) return '找不到 Claude Code 程序，请检查客户端安装是否完整。';
+    if (/eacces|eperm/i.test(text)) return 'Claude Code 程序无法启动：权限不足或被安全软件拦截。';
+    return 'Claude Code 进程启动失败，请重启客户端或检查安装。';
+  }
+  if (/enoent/i.test(text)) return '文件或程序不存在，请检查路径后重试。';
+  if (/eacces|eperm/i.test(text)) return '权限不足：请检查文件或目录权限，或安全软件是否拦截。';
+  // 权限
+  if (code === 403 || /forbidden|permission[ _-]?(?:denied|error)|access denied|account suspended/i.test(text)) {
+    return 'DeepSeek 拒绝访问：API Key 权限不足或账户受限，请检查账户状态。';
+  }
+  // 请求参数
+  if (code === 422 || /invalid parameters?|invalid_request_error|invalid request|bad request/i.test(text)) {
+    return '请求参数错误：请检查模型、推理档位或上下文后重试。';
+  }
+  // 请求体过大
+  if (code === 413 || /request entity too large|payload too large/i.test(text)) {
+    return '请求内容过大：请减少附件或缩短上下文后重试。';
+  }
+  // 网络 / 代理 / 证书
+  if (/ssl|certificate|tls|cert_/i.test(text)) {
+    return 'HTTPS 证书校验失败：请检查系统代理、VPN 或证书设置。';
+  }
+  if (/connection refused|firewall/i.test(text)) {
+    return '连接被拒绝：可能是防火墙或代理拦截，请检查网络设置。';
+  }
+  if (code === 408 || /timed out|timeout|etimedout|und_err_connect_timeout/i.test(text)) {
+    return '请求超时：请检查网络或代理后重试。';
+  }
+  if (/proxy|tunnel/i.test(text)) {
+    return '代理连接失败：请检查系统代理或 VPN 后重试。';
+  }
+  if (/unable to connect to api|connection (?:error|lost|refused|closed)|connection closed before|no response from api|can't reach the api|no internet route|network|econnrefused|econnreset|enotfound|eai_again|epipe|fetch failed|socket hang up|other side closed|und_err_socket|stream ended|malformed_http_response/i.test(text)) {
+    return '网络连接失败：请检查网络、代理或 VPN 后重试。';
+  }
+  // Claude Code 内部工具历史异常
+  if (/tool use concurrency|orphaned tool_result|duplicate tool_use id|missing tool result block/i.test(text)) {
+    return '对话工具记录异常，本轮已中止。请重试；如果反复出现，请新建对话。';
+  }
+  // 中断 / 钩子
+  if (/request was aborted|request aborted/i.test(text)) {
+    return '请求已中断（可能发送了新消息或手动停止）。';
+  }
+  if (/operation stopped by hook|hook stopped this request/i.test(text)) {
+    return '本次操作被钩子停止。';
+  }
+  // CLI 自己的结果类型（没有更具体的报错文本时）
+  if (/error_during_execution/i.test(text)) return '任务执行失败，请重试。';
+  if (/error_max_turns/i.test(text)) return '本轮达到最大回合数，请回复「继续」或拆分任务。';
+  if (/error_max_budget_usd/i.test(text)) return '本轮达到费用上限，已停止。';
+  if (/error_max_structured_output_retries/i.test(text)) return '结构化输出多次重试失败，请重试。';
+  // 其他 HTTP 错误：至少给出中文概括，不再整段英文
+  if (code === 404) return 'DeepSeek 接口或模型不存在，请检查 API 地址和模型设置。';
+  if (code === 400) return 'DeepSeek 请求被拒绝（HTTP 400），请检查模型、附件或上下文后重试。';
+  if (/\bAPI\s*Error\b/i.test(text) || code >= 400) {
+    return code >= 400
+      ? `DeepSeek 接口请求失败（HTTP ${code}），请稍后重试。`
+      : 'DeepSeek 接口请求失败，请稍后重试。';
+  }
+  // 其他英文 CLI/进程异常
+  if (/^\s*(?:error|fatal|uncaught|typeerror|syntaxerror):/im.test(text) ||
+      /unknown option|invalid argument|command not found|usage:/i.test(text)) {
+    return 'Claude Code 启动失败：命令参数或程序异常，请重启客户端后重试。';
+  }
+  return text;
+}
+
 function toolResultText(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
@@ -3286,7 +3395,7 @@ class Runner {
       const wasBusy = this.busy;
       this.busy = false;
       this.child = null;
-      const message = `无法启动 Claude：${err.message}`;
+      const message = `无法启动 Claude：${friendlyApiError(err.message)}`;
       if (wasBusy) {
         this.live = null;
         this.emit({ t: 'run_end', stopped: this.stopping, error: this.stopping ? null : message, cost: null });
@@ -3302,7 +3411,7 @@ class Runner {
       if (wasBusy) {
         const msg = this.stopping
           ? '已停止'
-          : (this.stderr.trim() || `进程退出（代码 ${code}）`);
+          : friendlyApiError(this.stderr.trim() || `进程退出（代码 ${code}）`);
         // 进程被停止/异常退出时不会再收到 result，这里补上本轮用时和用量，
         // 让历史和 PC 一样保留统计和「已停止」标记。
         const stopped = this.stopping;
@@ -3332,7 +3441,7 @@ class Runner {
       this.runUsageOffpeak = null;
     });
     try { await once(child, 'spawn'); }
-    catch (err) { throw new Error('无法启动 Claude：' + err.message); }
+    catch (err) { throw new Error('无法启动 Claude：' + friendlyApiError(err.message)); }
     if (this.child !== child || child.killed) throw new Error('此次 CLI 启动已取消');
   }
 
@@ -3350,11 +3459,12 @@ class Runner {
           cwd: ev.cwd
         });
       } else if (ev.subtype === 'status') {
+        const compactError = ev.compact_error || ev.compactError || null;
         this.emit({
           t: 'status',
           status: ev.status,
           compactResult: ev.compact_result || ev.compactResult || null,
-          compactError: ev.compact_error || ev.compactError || null
+          compactError: compactError ? friendlyApiError(compactError) : null
         });
       } else if (ev.subtype === 'task_started' || ev.subtype === 'task_progress' || ev.subtype === 'task_notification') {
         const id = ev.task_id || ev.taskId;
@@ -3584,7 +3694,7 @@ class Runner {
         const detail = typeof ev.result === 'string' ? ev.result.trim() : '';
         const messages = Array.isArray(ev.errors) ? ev.errors.filter(s => typeof s === 'string' && s.trim()) : [];
         const fallback = setupFailed ? 'Claude 启动准备失败' : (ev.subtype && ev.subtype !== 'success' ? ev.subtype : 'Claude 执行失败');
-        error = detail || messages.join('\n') || fallback;
+        error = friendlyApiError(detail || messages.join('\n') || fallback, ev.api_error_status);
       }
       this.emit({
         t: 'run_end',
@@ -5405,8 +5515,9 @@ async function handleApi(req, res, url) {
     try {
       await r.start(conv, text, images);
     } catch (e) {
-      broadcast({ convId: id, t: 'error', message: e.message });
-      return json(res, { error: e.message }, e.code === 'HISTORY_NOT_FOUND' ? 404 : 500);
+      const message = friendlyApiError(e.message);
+      broadcast({ convId: id, t: 'error', message });
+      return json(res, { error: message }, e.code === 'HISTORY_NOT_FOUND' ? 404 : 500);
     } finally { r.starting = false; }
     return json(res, { ok: true });
   }

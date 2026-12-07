@@ -278,6 +278,23 @@
     }).join(' / ');
   }
 
+  function friendlyBalanceError(message) {
+    const text = String(message || '').trim();
+    if (!text) return 'DeepSeek 余额查询失败，请检查网络或 API Key 后重试。';
+    if (/HTTP\s*401|HTTP\s*403|invalid api key|authentication/i.test(text)) {
+      return 'DeepSeek 余额查询失败：API Key 无效或权限不足。';
+    }
+    if (/HTTP\s*402/i.test(text)) return 'DeepSeek 余额查询被拒绝（HTTP 402）：请检查账户状态或稍后重试。';
+    if (/HTTP\s*429|rate[ _-]?limit/i.test(text)) return 'DeepSeek 余额接口请求过于频繁，请稍后重试。';
+    if (/HTTP\s*5\d\d/i.test(text)) return 'DeepSeek 余额接口暂时不可用，请稍后重试。';
+    if (/HTTP\s*4\d\d/i.test(text)) return 'DeepSeek 余额查询失败：请检查 API Key 后重试。';
+    if (/超时|timeout/i.test(text)) return 'DeepSeek 余额查询超时，请检查网络后重试。';
+    if (/failed|fail|fetch|network|econn|enotfound|ssl|certificate/i.test(text)) {
+      return 'DeepSeek 余额查询失败，请检查网络后重试。';
+    }
+    return text;
+  }
+
   async function loadBalance(force) {
     const btn = $('#balanceBtn');
     if (!btn || btn.dataset.busy) return '';
@@ -294,9 +311,10 @@
       if (force) toast(text);
       return text;
     } catch (e) {
-      const msg = /未知接口/.test(e.message)
+      const raw = /未知接口/.test(e.message)
         ? '余额接口需要重启一次工作台客户端后生效'
         : e.message;
+      const msg = friendlyBalanceError(raw);
       btn.textContent = '余额 --';
       btn.title = msg;
       if (force) toast(msg, 'err');
