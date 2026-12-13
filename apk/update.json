@@ -1,12 +1,12 @@
 {
-  "versionCode": 255,
-  "versionName": "2.4.214",
+  "versionCode": 256,
+  "versionName": "2.4.215",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
   "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
   "fullVersionCode": 237,
   "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.214/ClaudeWorkbench-slim.apk",
-  "slimSha256": "62a3f4be92cc745d77a960b0cf305754ee89bf0ea62e8773f40677b0e23a80b8",
-  "important": true,
-  "notes": "Android 2.4.214（重要更新）\n- 手机本机失败原因随会话保存。长历史按追加解析，统计只补当前页；子代理详情按服务能力刷新。\n- 本机页面与接口使用 App 私有凭据，兼容本机模式切换、悬浮窗和后台恢复的现有调用方式。\n- 手机本机资源版本 219，配套电脑客户端 1.2.147。首次安装或尚未安装环境请使用 2.4.196 完整包。"
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.215/ClaudeWorkbench-slim.apk",
+  "slimSha256": "09d5b8a68fe0684b43a81fc273e86ac2a42213755dac8bf0446b8122893965e3",
+  "important": false,
+  "notes": "Android 2.4.215\n- 「设置与日志 → 连接与模型」新增「电脑连接地址」，可随时查看和修改局域网 / Tailscale 地址，支持一次粘贴多条自动尝试；换网络或换住处后不用再从连接失败页改地址。\n- 保存后回到首页点「电脑端」即可用新地址连接，旧的局域网地址可以留在列表里自动跳过。"
 }

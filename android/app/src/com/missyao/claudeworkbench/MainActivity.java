@@ -1316,6 +1316,10 @@ public class MainActivity extends Activity {
     }
 
     private void showSetupDialog() {
+        showSetupDialog(false);
+    }
+
+    private void showSetupDialog(boolean fromSettings) {
         if (setupShowing) return;
         setupShowing = true;
         if (progress != null) progress.setVisibility(View.GONE);
@@ -1350,8 +1354,9 @@ public class MainActivity extends Activity {
         box.addView(linkLine("还没有电脑客户端？GitHub：",
             "https://github.com/enneliang-stack/claude-workbench-update", 8));
 
-        Dialog dialog = showDarkDialog("连接电脑端", "可填多条地址，自动尝试", box,
-            "连接", d -> {
+        Dialog dialog = showDarkDialog(fromSettings ? "电脑连接地址" : "连接电脑端",
+            "可填多条地址，自动尝试", box,
+            fromSettings ? "保存" : "连接", d -> {
                 List<String> urls = extractPcUrls(input.getText().toString());
                 if (urls.isEmpty()) {
                     input.setError("没有识别到 http/https 地址");
@@ -1361,14 +1366,32 @@ public class MainActivity extends Activity {
                 pcUrls.addAll(urls);
                 savePcUrls();
                 refreshHomeStatus();
-                handler.post(this::openPcMode);
+                if (fromSettings) {
+                    if (settingsRefresh != null) settingsRefresh.run();
+                    Toast.makeText(this, "已保存电脑连接地址", Toast.LENGTH_SHORT).show();
+                } else {
+                    handler.post(this::openPcMode);
+                }
                 return true;
             },
             "取消", d -> true,
             null, null, MUTED, false, 0);
-        dialog.setCancelable(false);
+        dialog.setCancelable(fromSettings);
         dialog.setOnDismissListener(d -> setupShowing = false);
         input.requestFocus();
+    }
+
+    private String pcAddressSummary() {
+        if (pcUrls.isEmpty()) return "未配置，点此粘贴电脑地址";
+        String host = "";
+        try {
+            host = Uri.parse(pcUrls.get(0)).getHost();
+        } catch (Exception ignored) {
+        }
+        if (host == null || host.isEmpty()) host = pcUrls.get(0);
+        return pcUrls.size() > 1
+            ? "当前 " + host + " 等 " + pcUrls.size() + " 条"
+            : "当前 " + host;
     }
 
     private void loadPcUrls() {
@@ -1899,6 +1922,11 @@ public class MainActivity extends Activity {
 
         content.addView(settingsGroupLabel("连接与模型"));
         LinearLayout g1 = settingsGroup();
+        final SettingsRow pcAddrRow = settingsRow("电脑连接地址",
+            pcAddressSummary(), pcUrls.isEmpty() ? "未配置" : "已配置",
+            pcUrls.isEmpty() ? ORANGE : GREEN, () -> showSetupDialog(true));
+        g1.addView(pcAddrRow);
+        g1.addView(settingsDivider());
         g1.addView(settingsRow("API Key 与模型", "DeepSeek 地址、Key、默认模型", null, 0,
             () -> showPhoneConfigDialog(false)));
         g1.addView(settingsDivider());
@@ -2004,6 +2032,9 @@ public class MainActivity extends Activity {
             boolean tCfg = LocalConfig.tsEnabled(this);
             tsRow.setStatus(tOn ? "运行中" : tCfg ? "已配置" : "未配置",
                 (tOn || tCfg) ? GREEN : ORANGE);
+            pcAddrRow.setSubtitle(pcAddressSummary());
+            pcAddrRow.setStatus(pcUrls.isEmpty() ? "未配置" : "已配置",
+                pcUrls.isEmpty() ? ORANGE : GREEN);
             boolean sOk = LocalConfig.hasAllFilesAccess(this);
             storageRow.setStatus(sOk ? "全盘" : "未授权", sOk ? GREEN : ORANGE);
             boolean oOk = Settings.canDrawOverlays(this);
