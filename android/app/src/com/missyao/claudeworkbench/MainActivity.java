@@ -9,6 +9,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
@@ -186,8 +187,9 @@ public class MainActivity extends Activity {
     private TextView homeOverlayStatus;
     private TextView importantUpdateBadge;
     private JSONObject importantUpdateInfo;
-    private volatile boolean importantCheckRunning;
-    private long importantCheckAt;
+    private boolean checkingAppUpdate;
+    private boolean showUpdateResult;
+    private long appUpdateCheckAt;
 
     private ValueCallback<Uri[]> fileCallback;
     private Uri captureUri;
@@ -887,41 +889,6 @@ public class MainActivity extends Activity {
                 + importantUpdateInfo.optString("versionName", ""));
         }
         importantUpdateBadge.setVisibility(show ? View.VISIBLE : View.GONE);
-    }
-
-    /** 静默检查 update.json：只有标记 important=true 且版本更高时才在主页左下角显示提醒。 */
-    private void checkImportantUpdateSilently() {
-        long now = System.currentTimeMillis();
-        if (now - importantCheckAt < 60 * 1000L) return;
-        if (importantCheckRunning) return;
-        importantCheckAt = now;
-        importantCheckRunning = true;
-        new Thread(() -> {
-            JSONObject found = null;
-            boolean ok = false;
-            try {
-                String json = fetchUpdateText(UPDATE_MANIFEST_URL);
-                JSONObject o = new JSONObject(json);
-                int newCode = o.optInt("versionCode", 0);
-                boolean important = o.optBoolean("important", false)
-                    || o.optBoolean("importantUpdate", false);
-                int oldCode = getPackageManager()
-                    .getPackageInfo(getPackageName(), 0).versionCode;
-                if (important && newCode > oldCode) found = o;
-                ok = true;
-            } catch (Exception ignored) {
-                // 静默检查，失败不打扰；下次回到 App 或手动检查时再试。
-            } finally {
-                importantCheckRunning = false;
-                if (!ok) importantCheckAt = 0;
-            }
-            if (!ok) return;
-            final JSONObject info = found;
-            runOnUiThread(() -> {
-                importantUpdateInfo = info;
-                updateImportantBadge();
-            });
-        }, "important-update-check").start();
     }
 
     // ---------------------------------------------------------------- 电脑端
@@ -2473,7 +2440,21 @@ public class MainActivity extends Activity {
     }
 
     private void checkForUpdates() {
-        Toast.makeText(this, "正在检查 APP 更新…", Toast.LENGTH_SHORT).show();
+        checkForUpdates(true);
+    }
+
+    // 主页静默检查和手动检查共享一次请求。状态只在主线程读写，手动点按可接管在途结果。
+    private void checkForUpdates(boolean manual) {
+        if (isFinishing() || isDestroyed()) return;
+        long now = System.currentTimeMillis();
+        if (!manual && now - appUpdateCheckAt < 60 * 1000L) return;
+        if (manual && !showUpdateResult) {
+            showUpdateResult = true;
+            Toast.makeText(this, "正在检查 APP 更新…", Toast.LENGTH_SHORT).show();
+        }
+        if (checkingAppUpdate) return;
+        checkingAppUpdate = true;
+        appUpdateCheckAt = now;
         new Thread(() -> {
             try {
                 String json = fetchUpdateText(UPDATE_MANIFEST_URL);
@@ -2481,6 +2462,32 @@ public class MainActivity extends Activity {
                 if (!o.has("versionCode") || o.optInt("versionCode", 0) <= 0) {
                     throw new java.io.IOException("更新清单无效（可能还没发布）");
                 }
+                PackageInfo current = getPackageManager().getPackageInfo(getPackageName(), 0);
+                boolean important = o.optBoolean("important", false) || o.optBoolean("importantUpdate", false);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    importantUpdateInfo = important && o.optInt("versionCode") > current.versionCode ? o : null;
+                    updateImportantBadge();
+                    if (showUpdateResult) chooseUpdatePackage(o, current, important);
+                    else checkingAppUpdate = false;
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    checkingAppUpdate = false;
+                    appUpdateCheckAt = 0;
+                    if (isFinishing() || isDestroyed() || !showUpdateResult) return;
+                    showUpdateResult = false;
+                    showInfoDialog("检查 APP 更新失败", "无法读取更新清单：\n" + e.getMessage()
+                        + "\n\n请确认网络能访问 GitHub，或稍后再试。", "知道了");
+                });
+            }
+        }, "check-update").start();
+    }
+
+    // 只有手动查看结果时才读取手机环境和安装包资源；失败时保留已确认的重要更新标记。
+    private void chooseUpdatePackage(JSONObject o, PackageInfo current, boolean important) {
+        new Thread(() -> {
+            try {
                 final int newCode = o.optInt("versionCode", 0);
                 final String newName = o.optString("versionName", "");
                 final String apkUrl = o.optString("apk", "");
@@ -2493,12 +2500,8 @@ public class MainActivity extends Activity {
                 final String fullName = !declaredFullName.isEmpty() ? declaredFullName
                         : fullCode == newCode ? newName : String.valueOf(fullCode);
                 final String notes = o.optString("notes", "");
-                final boolean important = o.optBoolean("important", false)
-                    || o.optBoolean("importantUpdate", false);
-                final int oldCode = getPackageManager()
-                    .getPackageInfo(getPackageName(), 0).versionCode;
-                final String oldName = getPackageManager()
-                    .getPackageInfo(getPackageName(), 0).versionName;
+                final int oldCode = current.versionCode;
+                final String oldName = current.versionName;
                 final boolean installed = LocalEngine.isInstalled(MainActivity.this);
                 final boolean bundled = !installed && LocalEngine.hasBundledEnvironment(this);
                 final ApkUpdateChoice choice = ApkUpdateChoice.choose(oldCode, newCode, fullCode,
@@ -2511,11 +2514,10 @@ public class MainActivity extends Activity {
                 final String channel = useSlim
                     ? "精简更新（仅 App，约 8 MB，不用重下环境）"
                     : "完整包（含手机环境，约 217 MB）";
-                final JSONObject manifest = o;
                 runOnUiThread(() -> {
-                    // 手动检查也要同步主页的重要更新标记；否则只有重启后的静默检查才会出现。
-                    importantUpdateInfo = newCode > oldCode && important ? manifest : null;
-                    updateImportantBadge();
+                    checkingAppUpdate = false;
+                    showUpdateResult = false;
+                    if (isFinishing() || isDestroyed()) return;
                     if (choice == ApkUpdateChoice.CURRENT) {
                         String message = "当前版本：" + oldName + "（" + oldCode + "）";
                         if (!installed) {
@@ -2555,11 +2557,14 @@ public class MainActivity extends Activity {
                         () -> downloadUpdate(chosenUrl, chosenName, chosenSha));
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> showInfoDialog("检查 APP 更新失败",
-                    "无法读取更新清单：\n" + e.getMessage()
-                        + "\n\n请确认网络能访问 GitHub，或稍后再试。", "知道了"));
+                runOnUiThread(() -> {
+                    checkingAppUpdate = false;
+                    showUpdateResult = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    showInfoDialog("检查 APP 更新失败", "无法确定适用的安装包：\n" + e.getMessage(), "知道了");
+                });
             }
-        }, "check-update").start();
+        }, "choose-update-package").start();
     }
 
     private String fetchUpdateText(String url) throws Exception {
@@ -3390,7 +3395,7 @@ public class MainActivity extends Activity {
             handler.postDelayed(homeStatusPoll, 3000);
         }
         refreshSettingsDialogStatus();
-        checkImportantUpdateSilently();
+        checkForUpdates(false);
     }
 
     @Override

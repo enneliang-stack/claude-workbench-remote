@@ -1,12 +1,12 @@
 {
-  "versionCode": 261,
-  "versionName": "2.4.220",
+  "versionCode": 264,
+  "versionName": "2.4.223",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
   "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
   "fullVersionCode": 237,
   "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.220/ClaudeWorkbench-slim.apk",
-  "slimSha256": "467b8564991d1d06b8e4e12d8505e700b001f00b2ce0134f7be132fadab8ac96",
-  "important": false,
-  "notes": "Android 2.4.220\n\n- 手机本机支持离线显示数学公式，优化多行等式、短算式与量词的排版。修复短公式下的多余滑条，长公式仍可横向滑动。\n- 表格按整列对齐，编号列表支持嵌套和跨行续号。改善图片路径识别和流式输出时的显示。\n- 优化长对话加载、断线重连和阅读位置保持，改善手机本机配置保存和资源更新中断后的恢复。连接电脑时请同时更新电脑客户端至 1.2.149。"
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.223/ClaudeWorkbench-slim.apk",
+  "slimSha256": "f9166d3b7a52b57e6a572c92a445462da000b0eb165b08c1d74307ebefe8b0c2",
+  "important": true,
+  "notes": "Android 2.4.223（重要更新）\n\n- 翻阅历史时可点下箭头回到底部。快速追问时保留上一轮的结论、停止提示和文件改动，改善长任务跨页和重连时的显示。\n- 打开对话、加载更早消息和回到底部时跳过不必要的旧页面测量。\n- 首段正文更早显示。停在底部且历史未变化时，减少长对话重绘，保留代码换行状态。\n- 减少引用会话、图片校验和历史查找的开销。避免迟到的进度让已结束的后台任务再次显示为运行中。\n- 连接电脑时请同时更新电脑客户端至 1.2.152。"
 }

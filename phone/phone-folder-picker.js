@@ -5,7 +5,7 @@
   window.__phoneFolderPicker = true;
 
   var TOKEN = window.__GUI_TOKEN__ || '';
-  var current = '/sdcard';
+  var current = '';
   var pathHistory = [];
   var loadSeq = 0;
   var ui = null;
@@ -54,7 +54,13 @@
   function apiFs(path) {
     return fetch('/api/fs?files=0&path=' + encodeURIComponent(path), {
       headers: { 'x-gui-token': TOKEN }
-    }).then(function (r) { return r.json(); });
+    }).then(async function (r) {
+      var d = await r.json();
+      if (!r.ok || !d || d.error || d.path !== path || !Array.isArray(d.entries)) {
+        throw new Error((d && d.error) || '未确认目标目录');
+      }
+      return d;
+    });
   }
 
   function ensureUi() {
@@ -128,8 +134,14 @@
     box.appendChild(hd); box.appendChild(actions); box.appendChild(path); box.appendChild(quick);
     box.appendChild(hint); box.appendChild(list); box.appendChild(note);
     document.body.appendChild(box);
-    ui = { box: box, path: path, list: list };
+    ui = { box: box, path: path, list: list, choose: choose, newFolder: newFolder };
     return ui;
+  }
+
+  function setCurrent(path) {
+    current = path;
+    ui.choose.disabled = ui.newFolder.disabled = !path;
+    ui.choose.style.opacity = ui.newFolder.style.opacity = path ? '1' : '.45';
   }
 
   function row(name, path, extra, created, longPress) {
@@ -164,6 +176,7 @@
         cancelPress();
         timer = setTimeout(function () {
           timer = 0;
+          if (!el.isConnected || !current) return;
           longPressed = true;
           askDeleteFolder(path, created);
         }, 650);
@@ -190,34 +203,22 @@
 
   function load(path, fromBack) {
     var u = ensureUi();
-    var fresh = u.box.hidden;
+    if (u.box.hidden) pathHistory = [];
     var seq = ++loadSeq;
+    setCurrent('');
+    u.path.textContent = path;
     u.box.hidden = false;
     u.box.style.display = 'flex';
     u.list.innerHTML = '<div style="padding:24px;color:var(--muted,#9aa3ad);">读取中…</div>';
     apiFs(path).then(function (d) {
       if (seq !== loadSeq) return;
-      if (!d || d.error) {
-        u.list.innerHTML = '<div style="padding:24px;color:var(--red,#e0766b);">读取失败：'
-          + esc((d && d.error) || '未知错误') + '</div>';
-        return;
-      }
-      current = d.path || path;
-      if (fresh) {
-        pathHistory = [current];
-      } else if (fromBack) {
-        if (pathHistory.length > 1) pathHistory.pop();
-        pathHistory[pathHistory.length - 1] = current;
-      } else if (pathHistory[pathHistory.length - 1] !== current) {
-        pathHistory.push(current);
-      }
-      u.path.textContent = current;
       var html = '';
       if (d.parent) html += row('⬆ 上一级', d.parent, '', false, false);
-      (d.entries || []).forEach(function (e) {
-        if (e && e.isDir) html += row(e.name, e.path, '', !!e.created, true);
+      var dirs = d.entries.filter(function (e) { return e && e.isDir && e.path; });
+      dirs.forEach(function (e) {
+        html += row(e.name, e.path, '', !!e.created, true);
       });
-      if (!(d.entries || []).some(function (e) { return e && e.isDir; })) {
+      if (!dirs.length) {
         html += '<div style="padding:20px;color:var(--faint,#6e7680);">这个文件夹没有子文件夹</div>';
       }
       u.list.innerHTML = html;
@@ -229,6 +230,9 @@
           el.getAttribute('data-created') === '1'
         );
       });
+      if (fromBack && pathHistory.length > 1) pathHistory.pop();
+      if (pathHistory[pathHistory.length - 1] !== path) pathHistory.push(path);
+      setCurrent(path);
     }).catch(function (e) {
       if (seq !== loadSeq) return;
       u.list.innerHTML = '<div style="padding:24px;color:var(--red,#e0766b);">读取失败：'
@@ -238,6 +242,8 @@
 
   function closePicker() {
     if (!ui) return;
+    loadSeq++;
+    setCurrent('');
     ui.box.hidden = true;
     ui.box.style.display = 'none';
     if (toastEl) toastEl.hidden = true;
@@ -250,7 +256,10 @@
       return true;
     }
     if (ui && !ui.box.hidden) {
-      if (pathHistory.length > 1) {
+      var previous = pathHistory[pathHistory.length - 1];
+      if (!current && previous && previous !== ui.path.textContent) {
+        load(previous);
+      } else if (pathHistory.length > 1) {
         load(pathHistory[pathHistory.length - 2], true);
       } else {
         closePicker();
@@ -270,11 +279,13 @@
       return;
     }
     if (!confirm('删除文件夹？\n' + folderPath + '\n\n里面的文件、子文件夹和相关对话会一起删除，无法恢复。')) return;
+    var seq = loadSeq;
     fetch('/api/fs/delete', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-gui-token': TOKEN },
       body: JSON.stringify({ path: folderPath })
     }).then(function (r) { return r.json(); }).then(function (d) {
+      if (seq !== loadSeq) return;
       if (!d || !d.ok) {
         alert('删除失败：' + ((d && d.error) || '未知错误'));
         return;
@@ -288,7 +299,7 @@
         load(current);
       }
     }).catch(function (e) {
-      alert('删除失败：' + (e && e.message));
+      if (seq === loadSeq) alert('删除失败：' + (e && e.message));
     });
   }
 
@@ -355,7 +366,7 @@
     var input = document.getElementById('phoneNewFolderName');
     var err = document.getElementById('phoneNewFolderErr');
     var ok = document.getElementById('phoneNewFolderOk');
-    if (!input || !err || !ok) return;
+    if (!input || !err || !ok || !current || input.disabled) return;
     var name = (input.value || '').trim();
     if (!name) {
       err.textContent = '请输入文件夹名称';
@@ -363,24 +374,23 @@
       return;
     }
     if (ok.disabled) return;
+    input.disabled = true;
     ok.disabled = true;
     ok.style.opacity = '.45';
     var parent = current;
+    var seq = loadSeq;
     fetch('/api/fs/mkdir', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-gui-token': TOKEN },
       body: JSON.stringify({ path: parent, name: name })
     }).then(function (r) { return r.json(); }).then(function (d) {
-      if (!d || !d.ok) {
-        ok.disabled = false;
-        ok.style.opacity = '1';
-        err.textContent = (d && d.error) || '创建失败';
-        err.style.display = 'block';
-        return;
-      }
+      if (!input.isConnected || seq !== loadSeq) return;
+      if (!d || !d.ok || !d.path) throw new Error((d && d.error) || '未确认新建的文件夹');
       closeCreateFolder();
-      load(d.path || parent);
+      load(d.path);
     }).catch(function (e) {
+      if (!input.isConnected || seq !== loadSeq) return;
+      input.disabled = false;
       ok.disabled = false;
       ok.style.opacity = '1';
       err.textContent = '创建失败：' + (e && e.message);
@@ -389,6 +399,7 @@
   }
 
   function chooseCurrent() {
+    if (!current || ui.box.hidden) return;
     var input = document.getElementById('pathInput');
     var go = document.getElementById('pathGo');
     if (!input || !go) {
@@ -398,7 +409,8 @@
     input.value = current;
     try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch (e) { /* ignore */ }
     closePicker();
-    setTimeout(function () { go.click(); }, 60);
+    // 同一事件内提交已确认的路径，避免延时点击误用重开面板后的输入。
+    go.click();
   }
 
   function addButton() {

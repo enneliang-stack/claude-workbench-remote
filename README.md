@@ -11,14 +11,15 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 最新 APK（2.4.220 精简 / 2.4.196 完整）
+## 已发布 APK（2.4.223 精简 / 2.4.196 完整）
 
 - 完整包（新用户/未装环境）：`ClaudeWorkbench-full.apk`，2.4.196，227,491,602 字节（约 217 MB），内置 Claude Code 2.1.332。安装后即可使用手机本机环境。
   SHA-256：`d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f`
   下载：[2.4.196 完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk)
-- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.220，9,224,334 字节。
-  SHA-256：`467b8564991d1d06b8e4e12d8505e700b001f00b2ce0134f7be132fadab8ac96`
-  下载：[2.4.220 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.220/ClaudeWorkbench-slim.apk)
+- 精简包（已装手机环境）：`ClaudeWorkbench-slim.apk`，2.4.223，9,232,526 字节。
+  SHA-256：`f9166d3b7a52b57e6a572c92a445462da000b0eb165b08c1d74307ebefe8b0c2`
+  下载：[2.4.223 精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.223/ClaudeWorkbench-slim.apk)
+- 2.4.223（重要更新）上滑后可一键回到底部。快速追问时保留上一轮结论、停止提示和文件改动，改善重连和补页时的显示。减少长对话重绘和重复测量，首段文字更早显示。手机本机资源版本 227，配套电脑客户端 1.2.152。
 - 2.4.220 支持离线显示数学公式，优化连等式、表格和有序列表的排版。改善长对话加载、断线重连、阅读位置保持和本机资源更新恢复。手机本机资源版本 224，配套电脑客户端 1.2.149。
 - 2.4.215 「设置与日志 → 连接与模型」新增「电脑连接地址」，可随时查看和修改局域网 / Tailscale 地址，支持一次粘贴多条自动尝试；换网络或换住处后不用再从连接失败页改地址。保存后回首页点「电脑端」即用新地址连接，旧地址可以留在列表里自动跳过。
 - 2.4.214（重要更新）手机本机任务失败后，重新打开会话仍可查看原因。长对话复用已解析的历史，翻页时只补充当前页的轮次统计。手机本机页面、悬浮窗和后台请求使用 App 私有凭据。手机本机资源版本 219，配套电脑客户端 1.2.147。

@@ -186,6 +186,12 @@ test('two local runners retain their own task status and MCP conversation IDs', 
   const unchanged = await snapshot([a]);
   child.send({ finish: a });
   await snapshot([], unchanged.revision);
+  const stats = await api('workbench-status?conv=' + a + '&timingOnly=1');
+  assert.equal(stats.recent.at(-1).reused, true);
+  assert.equal(stats.recent.at(-1).outcome, 'completed');
+  assert.equal(stats.recent.at(-1).clientPrepMs, null);
+  assert.ok(stats.recent.at(-1).totalMs >= 0);
+  assert.doesNotMatch(JSON.stringify(stats), /unchanged settings|fake-changed/);
   for (const partial of [false, true]) {
     const { id } = await api('conversation', { cwd: workspace });
     await api('chat', { id, text: '测试失败历史' });

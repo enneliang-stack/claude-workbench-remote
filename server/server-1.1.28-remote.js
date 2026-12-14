@@ -23,7 +23,7 @@ const { planMove, applyMove, settleMove, conflict } = require('./conversation-mo
 const { createPinnedHistory } = require('./pinned-history.js');
 const { createTranscriptCache } = require('./transcript-cache.js');
 const { createQuotePositions } = require('./quote-positions.js');
-const { createTurnMeta, isPeakTime } = require('./turn-meta.js');
+const { createTurnMeta, isPeakTime, createTurnTiming } = require('./turn-meta.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -813,6 +813,7 @@ function validateImages(raw) {
   if (raw.length > MAX_IMAGES) throw new Error(`最多 ${MAX_IMAGES} 张图片`);
 
   const out = [];
+  const base64 = /^[A-Za-z0-9+/]+={0,2}$/;
   let total = 0;
   for (const img of raw) {
     const media_type = String((img && img.media_type) || '');
@@ -824,16 +825,19 @@ function validateImages(raw) {
       if (!m || m[1] !== media_type) throw new Error('图片 data URL 无效');
       data = m[2];
     }
-    data = data.replace(/\s+/g, '');
-    if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
-      throw new Error('图片数据无效');
+    // 客户端通常发标准 Base64，只有校验未通过时才兼容带空白或换行的输入。
+    if (data.length % 4 !== 0 || !base64.test(data)) {
+      const clean = data.replace(/\s+/g, '');
+      if (clean === data || clean.length % 4 !== 0 || !base64.test(clean)) throw new Error('图片数据无效');
+      data = clean;
     }
     if (data.length > MAX_IMAGE_B64) throw new Error('单张图片超过 5MB');
     total += data.length;
     if (total > MAX_TOTAL_IMAGE_B64) throw new Error('图片总大小过大');
 
-    const buf = Buffer.from(data, 'base64');
-    if (!buf.length || sniffImageType(buf) !== media_type) throw new Error('图片格式与声明不符');
+    // 完整校验过编码和大小后，识别四种格式只需前 12 字节（16 个 Base64 字符）。
+    const header = Buffer.from(data.slice(0, 16), 'base64');
+    if (sniffImageType(header) !== media_type) throw new Error('图片格式与声明不符');
     out.push({ media_type, data });
   }
   return out;
@@ -1053,19 +1057,17 @@ async function findLiveSessionFile(id, cwd, polling = false) {
   if (cached && fs.existsSync(cached)) return cached;
 
   // 每次轮询都直接检查当前项目；第一条消息刚产生的转录能立即被发现。
-  if (cwd) {
-    const p = path.join(projectDirFor(cwd), id + '.jsonl');
-    if (fs.existsSync(p)) {
-      sessionFileCache.set(id, p);
-      return p;
-    }
+  const current = cwd && path.join(projectDirFor(cwd), id + '.jsonl');
+  if (current && current !== cached && fs.existsSync(current)) {
+    sessionFileCache.set(id, current);
+    return current;
   }
 
-  if (!polling) return searchSessionProjects(id);
+  if (!polling) return searchSessionProjects(id, cached, current);
   const previous = pollSessionSearches.get(id);
   if (previous && previous.expiresAt > Date.now()) return previous.search;
   pollSessionSearches.delete(id);
-  const entry = { search: searchSessionProjects(id), expiresAt: Infinity };
+  const entry = { search: searchSessionProjects(id, cached, current), expiresAt: Infinity };
   pollSessionSearches.set(id, entry);
   if (pollSessionSearches.size > POLL_SESSION_SEARCH_MAX) {
     pollSessionSearches.delete(pollSessionSearches.keys().next().value);
@@ -1081,10 +1083,13 @@ async function findLiveSessionFile(id, cwd, polling = false) {
   }
 }
 
-async function searchSessionProjects(id) {
-  // 再在已知文件夹里找
+async function searchSessionProjects(id, cached, current) {
+  // 只在本次同步查找中去重。等待目录列表期间可能落盘，后面的扫描仍逐一检查。
+  const checked = new Set([cached, current]);
   for (const f of state.folders) {
     const p = path.join(projectDirFor(f.path), id + '.jsonl');
+    if (checked.has(p)) continue;
+    checked.add(p);
     if (fs.existsSync(p)) {
       sessionFileCache.set(id, p);
       return p;
@@ -2801,6 +2806,8 @@ function compactToolInput(input) {
 
 function compactToolBlock(b, lazyEdits) {
   if (!b || typeof b !== 'object') return b;
+  const toolId = b.id || b.toolUseId ||
+    (typeof b.key === 'string' && b.key.startsWith('tool:') ? b.key.slice(5) : '');
   const out = {
     key: b.key,
     type: b.type,
@@ -2810,6 +2817,7 @@ function compactToolBlock(b, lazyEdits) {
     status: b.status,
     isError: b.isError
   };
+  if (toolId) out.id = toolId;
   const edit = lazyEdits && compactEdit(b);
   if (edit) Object.assign(out, edit);
   else if (b.input != null) out.input = compactToolInput(b.input);
@@ -2824,7 +2832,7 @@ function compactBlock(b, lazyEdits) {
   if (b.type === 'thinking') {
     const t = b.thinking || b.text || '';
     const short = t.length > COMPACT_THINK_CHARS ? t.slice(0, COMPACT_THINK_CHARS) + '…' : t;
-    return { type: 'thinking', thinking: short, text: short };
+    return { type: 'thinking', ...(b.key && { key: b.key }), thinking: short, text: short };
   }
   if (b.type === 'tool_use') return compactToolBlock(b, lazyEdits);
   return b;
@@ -3130,6 +3138,7 @@ class Runner {
     // 非持久 Cron 任务只存在 CLI 内存里，进程被杀就没了；记下它们的有效期
     this.pendingCron = new Map();
     this.activeCliTasks = new Set();
+    this.recentlyFinishedCliTasks = new Set();
     this.sessionCronIds = new Map();
     this.seq = 0;
     // 当前这轮的实时快照：切走再切回来时用它恢复正在流式输出的内容
@@ -3163,6 +3172,15 @@ class Runner {
   }
 
   emit(ev) {
+    if (this.timing) {
+      const sample = this.timing.observe(ev);
+      if (sample) {
+        const recent = this.recentTimings ||= [];
+        recent.push(sample);
+        if (recent.length > 12) recent.shift();
+        this.timing = null;
+      }
+    }
     if (ev.t === 'run_start') this.lastRunOutcome = undefined;
     if (ev.t === 'run_end') this.lastRunOutcome = ev.stopped ? 'stopped' : (ev.error || ev.isError) ? 'failed' : 'completed';
     if (ev.t === 'error' && this.busy) this.lastRunOutcome = 'failed';
@@ -3188,7 +3206,11 @@ class Runner {
 
   liveBlock(key) {
     if (!this.live) return null;
-    return this.live.blocks.find(b => b.key === key) || null;
+    // 同一块的连续增量只查一次。缓存归当前 live 所有，不随快照发给客户端。
+    if (this.live.lastBlock?.key === key) return this.live.lastBlock;
+    const block = this.live.blocks.find(b => b.key === key) || null;
+    this.live.lastBlock = block;
+    return block;
   }
 
   liveAddText(key, kind, text) {
@@ -3197,6 +3219,7 @@ class Runner {
     if (!b) {
       b = { key, type: kind === 'thinking' ? 'thinking' : 'text', text: '' };
       this.live.blocks.push(b);
+      this.live.lastBlock = b;
     }
     b.text += text;
   }
@@ -3356,6 +3379,7 @@ class Runner {
     const child = spawnClaude(args, this.cwd);
     this.child = child;
     this.activeCliTasks.clear();
+    this.recentlyFinishedCliTasks.clear();
     this.scheduleWatcher = scheduledTasksIn(this.cwd).length > 0;
     this.sessionCronIds.clear();
     this.pendingCron.clear();
@@ -3390,6 +3414,7 @@ class Runner {
       const wasBusy = this.busy;
       this.busy = false;
       this.child = null;
+      this.clearProcessWork();
       const message = `无法启动 Claude：${friendlyApiError(err.message)}`;
       if (wasBusy) {
         this.live = null;
@@ -3426,7 +3451,7 @@ class Runner {
         });
       }
       this.live = null;
-      this.pendingSteers = [];
+      this.clearProcessWork();
       this.permMeta.clear();
       this.clearAsks();
       this.stopping = false;
@@ -3462,9 +3487,19 @@ class Runner {
           compactError: compactError ? friendlyApiError(compactError) : null
         });
       } else if (ev.subtype === 'task_started' || ev.subtype === 'task_progress' || ev.subtype === 'task_notification') {
-        const id = ev.task_id || ev.taskId;
-        if (id && ev.subtype === 'task_notification') this.activeCliTasks.delete(id);
-        else if (id) this.activeCliTasks.add(id);
+        const id = String(ev.task_id || ev.taskId || '');
+        if (!id) return;
+        // 只限制最近结束的记录。迟到的进度不能让任务复活，运行中的长任务不设期限。
+        const finished = this.recentlyFinishedCliTasks;
+        if (ev.subtype === 'task_notification') {
+          this.activeCliTasks.delete(id);
+          finished.delete(id);
+          finished.add(id);
+          if (finished.size > 256) finished.delete(finished.values().next().value);
+        } else {
+          if (ev.subtype === 'task_started') finished.delete(id);
+          if (!finished.has(id)) this.activeCliTasks.add(id);
+        }
       } else if (ev.subtype === 'thinking_tokens') {
         this.emit({ t: 'thinking_tokens', n: ev.estimated_tokens || 0 });
       } else if (ev.subtype === 'compact_boundary') {
@@ -3661,6 +3696,12 @@ class Runner {
 
     if (t === 'result') {
       if (IS_PHONE && !this.busy) return;
+      // 仅移除 CLI 确认已处理的插话。收尾时才发出的消息可能在下一轮单独运行。
+      if (this.pendingSteers.length) {
+        const ids = new Set(Array.isArray(ev.user_message_uuids) ? ev.user_message_uuids : []);
+        if (ev.user_message_uuid) ids.add(ev.user_message_uuid);
+        this.pendingSteers = this.pendingSteers.filter(user => !ids.has(user.id));
+      }
       this.busy = false;
 
       // usage 是每次 API 调用的，这里用本轮累加值；total_cost_usd 是进程累计，
@@ -3991,9 +4032,12 @@ class Runner {
     }
   }
 
-  async start(conv, text, images = []) {
+  async start(conv, text, images = [], clientMs) {
     if (this.busy) throw new Error('上一条消息还在处理中');
+    const previous = this.child;
+    const timing = createTurnTiming(clientMs);
     await this.ensure(conv);
+    timing.ready(previous === this.child);
     if (this.busy) throw new Error('上一条消息还在处理中');
     if (!this.child) throw new Error('Claude 进程启动失败');
 
@@ -4036,6 +4080,7 @@ class Runner {
       lastImageAt: 0,
       imageMergeBroken: false
     };
+    this.timing = timing;
     this.emit({ t: 'user_echo', message: userMsg });
     this.emit({ t: 'run_start', turnId: this.turnId, ts: Date.now() });
     this.clearIdle();
@@ -4048,8 +4093,9 @@ class Runner {
   steer(text, images = []) {
     if (!this.busy) throw new Error('本轮已经结束，请重新发送');
     if (!this.child || this.child.killed) throw new Error('Claude 进程已退出');
+    const userId = crypto.randomUUID();
     const ok = this.write({
-      type: 'user',
+      type: 'user', uuid: userId,
       message: { role: 'user', content: buildUserContent(text, images) },
       parent_tool_use_id: null
     });
@@ -4057,7 +4103,7 @@ class Runner {
 
     const ts = new Date().toISOString();
     const msg = {
-      id: 'u' + Date.now(),
+      id: userId,
       role: 'user',
       text,
       images: images.length ? images : undefined,
@@ -4065,7 +4111,7 @@ class Runner {
       ts
     };
     const rec = {
-      text, images: images.length ? images : undefined, steer: true, ts,
+      id: userId, text, images: msg.images, steer: true, ts,
       afterBlocks: this.live ? this.live.blocks.length : 0
     };
     if (this.live) {
@@ -4129,7 +4175,7 @@ class Runner {
     this.busy = false;
     if (IS_PHONE && wasBusy) this.emit({ t: 'run_end', stopped: true, removing, cost: null });
     this.live = null;
-    this.pendingSteers = [];
+    this.clearProcessWork();
     this.clearPerms();
     this.clearAsks();
     this.clearIdle();
@@ -4137,6 +4183,21 @@ class Runner {
 
   clearIdle() {
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+  }
+
+  // 这些状态属于刚结束的 CLI。磁盘任务仍由 scheduledTasksIn 单独判断。
+  clearProcessWork() {
+    if (this.wakeAt || this.sessionCronIds.size) {
+      workbenchStatusRevision++;
+      workbenchStatusCache.delete(this.id);
+    }
+    this.wakeAt = 0;
+    this.sessionCronIds.clear();
+    this.pendingWake.clear();
+    this.pendingCron.clear();
+    this.pendingSteers = [];
+    this.activeCliTasks.clear();
+    this.recentlyFinishedCliTasks.clear();
   }
 
   hasPendingScheduledWork() {
@@ -4154,8 +4215,8 @@ class Runner {
     const check = () => {
       this.idleTimer = null;
       if (this.busy) return;
-      if (this.hasPendingScheduledWork()) {
-        // 还有计划任务/唤醒：保持进程，20 分钟后再检查一次
+      if (this.child && !this.child.killed && (this.activeCliTasks.size || this.hasPendingScheduledWork())) {
+        // 主轮结束后，子任务、计划任务和定时唤醒仍可能需要这个 CLI。
         this.idleTimer = setTimeout(check, 20 * 60 * 1000);
         return;
       }
@@ -4277,7 +4338,8 @@ async function browseDir(dir, includeFiles = false, namesOnly = false) {
   const parent = path.dirname(target);
   const createdKeys = new Set((state.createdFolders || []).map(normKey));
   const entries = [];
-  for (const d of await readdirSafe(target)) {
+  // 目录选择器必须区分“无法读取”和“没有子目录”。
+  for (const d of await fsp.readdir(target, { withFileTypes: true })) {
     if (d.name === '$RECYCLE.BIN' || d.name === 'System Volume Information') continue;
     const full = path.join(target, d.name);
     if (d.isDirectory()) {
@@ -4930,6 +4992,8 @@ async function handleApi(req, res, url) {
     const id = String(url.searchParams.get('conv') || '');
     const conv = lookupConv(id);
     if (!conv) return json(res, { error: '会话不存在' }, 404);
+    if (url.searchParams.get('timingOnly') === '1')
+      return json(res, { recent: runners.get(id)?.recentTimings || [] });
     const details = url.searchParams.get('scheduleDetails') === '1';
     try {
       let cached = workbenchStatusCache.get(id);
@@ -5320,11 +5384,17 @@ async function handleApi(req, res, url) {
     return diff ? json(res, diff) : json(res, { error: '找不到这次改动' }, 404);
   }
 
-  if (p === '/api/conversation' && req.method === 'GET') {
+  if (p === '/api/conversation' && req.method === 'GET') return conversationSnapshot();
+
+  async function conversationSnapshot(retry = true) {
     const id = url.searchParams.get('id');
+    const initial = runners.get(id);
+    const turnId = initial?.turnId;
+    const running = !!initial?.busy;
     const conv = lookupConv(id);
     if (!conv) return json(res, { error: '会话不存在' }, 404);
     const handoff = url.searchParams.get('handoff') === '1';
+    const contextOnly = handoff && url.searchParams.get('contextOnly') === '1';
     const light = url.searchParams.get('light') === '1';
     const compact = url.searchParams.get('compact') === '1';
     const lazyEdits = url.searchParams.get('lazyEdits') === '1';
@@ -5341,7 +5411,7 @@ async function handleApi(req, res, url) {
     if (file) {
       try {
         const r = await transcriptCache.read(file);
-        messages = handoff ? handoffMessages(r.messages) : r.messages;
+        if (!contextOnly) messages = handoff ? handoffMessages(r.messages) : r.messages;
         contextTokens = r.contextTokens;
         compacted = r.compacted;
       } catch (e) {
@@ -5377,12 +5447,23 @@ async function handleApi(req, res, url) {
     else if (light) messages = lightenMessages(messages);
 
     const s = state.conversations[id];
+    // 引用只需摘要与上下文用量，不复制正在运行的原图、思考和工具结果。旧请求仍返回完整快照。
+    if (contextOnly) return json(res, { contextTokens });
+    const handoffOnly = handoff && url.searchParams.get('handoffOnly') === '1';
+    const liveState = handoffOnly ? null : conversationLiveState(id, compact, lazyEdits);
+    // 用户可能清空了标题；仅在没有 state 记录时才回退到索引。
+    const title = (s || convIndex.get(id))?.title || null;
+    if (handoffOnly) return json(res, { id, cwd: conv.cwd, title, messages, contextTokens });
+    // 读取历史期间若恰好收尾，旧尾页不能带着新序号返回，否则前端会跳过最后的事件。
+    // 只在跨轮或状态切换时补读一次，正常的逐字增量仍由实时快照和 SSE 接续。
+    if (retry && !handoff && (running !== liveState.running || turnId !== runners.get(id)?.turnId)) {
+      return conversationSnapshot(false);
+    }
     return json(res, {
       id,
       cwd: conv.cwd,
       ...conversationPin(s),
-      // state 里的标题是权威值（可能被用户清空），不要再回退到可能过期的索引
-      title: s ? (s.title || null) : ((convIndex.get(id) && convIndex.get(id).title) || null),
+      title,
       model: conv.model,
       effort: conv.effort,
       permissionMode: conv.permissionMode,
@@ -5393,7 +5474,7 @@ async function handleApi(req, res, url) {
       hasMore,
       contextTokens,
       compacted,
-      ...conversationLiveState(id, compact, lazyEdits),
+      ...liveState,
       file
     });
   }
@@ -5523,7 +5604,7 @@ async function handleApi(req, res, url) {
     r.starting = true;
 
     try {
-      await r.start(conv, text, images);
+      await r.start(conv, text, images, Number(req.headers['x-client-prep-ms']));
     } catch (e) {
       const message = friendlyApiError(e.message);
       broadcast({ convId: id, t: 'error', message });

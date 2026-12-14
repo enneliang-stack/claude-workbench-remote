@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="/icon-180.png?v=20261127j">
 <link rel="icon" href="/icon-192.png?v=20261127j" type="image/png">
 <title>Claude Code 工作台</title>
-<link rel="stylesheet" href="/m.css?v=20261214d">
+<link rel="stylesheet" href="/m.css?v=20261214f">
 </head>
 <body>
 <div id="app">
@@ -65,6 +65,11 @@
     </header>
     <div id="connBanner2" class="banner" hidden>连接已断开，正在重连… <button id="reconnectBtn2" type="button" class="banner-btn">重连</button></div>
     <main id="messages" class="messages"></main>
+    <div class="scroll-down-anchor">
+      <button id="scrollDown" type="button" aria-label="回到底部" title="回到底部" aria-controls="messages" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10l6 6 6-6"/></svg>
+      </button>
+    </div>
     <div id="runProgress" class="run-progress" hidden><span class="txt"></span></div>
     <div id="todoBar" class="todo-bar" hidden>
       <button id="todoToggle" class="todo-head" type="button" aria-expanded="false">
@@ -402,6 +407,6 @@
 <script src="/ref-digest.js?v=20261201p"></script>
 <script src="/quote-locator.js?v=20261204-quote-sync"></script>
 <script src="/reply-markup.js?v=20261214e"></script>
-<script src="/m.js?v=20261214e"></script>
+<script src="/m.js?v=20261214h"></script>
 </body>
 </html>

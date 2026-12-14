@@ -92,6 +92,32 @@ public class DownloadsBridge {
         return new File(dir, safe + ".json");
     }
 
+    /** 只返回当前工作台已知会话的引用键，不扫描草稿内容或暴露其他工作台的会话列表。 */
+    @JavascriptInterface
+    public String listQuoteBuckets(String ownerIds) {
+        try {
+            JSONArray ids = new JSONArray(ownerIds);
+            Set<String> owners = new HashSet<>();
+            for (int i = 0; i < ids.length(); i++) owners.add(ids.getString(i));
+            File dir = new File(activity.getFilesDir(), "drafts");
+            if (!dir.exists()) return "[]";
+            String[] names = dir.list();
+            if (names == null) return "";
+            JSONArray keys = new JSONArray();
+            String prefix = "quote-links.";
+            for (String name : names) {
+                if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
+                String key = name.substring(0, name.length() - 5);
+                int dot = key.lastIndexOf('.');
+                if (dot > prefix.length() && dot == key.length() - 2
+                        && owners.contains(key.substring(prefix.length(), dot))) keys.put(key);
+            }
+            return keys.toString();
+        } catch (JSONException | SecurityException e) {
+            return ""; // 让网页沿用旧版逐键查询
+        }
+    }
+
     @JavascriptInterface
     public String loadDraft(String id) {
         File f = draftFile(id);

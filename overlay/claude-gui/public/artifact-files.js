@@ -272,3 +272,119 @@ export function createArtifactFiles({ listFiles, replaceImages, mobilePaths = fa
   return { artifactPath, artifactDirPath, artifactSplit, extractArtifactPaths,
     verifyArtifactFiles, artifactDirCache };
 }
+
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+
+function splitLines(s) {
+  s = String(s == null ? '' : s).replace(/\r\n?/g, '\n');
+  if (!s) return [];
+  const a = s.split('\n');
+  if (a[a.length - 1] === '') a.pop();
+  return a;
+}
+
+/** 去掉相同的前缀/后缀行后，计算真正增删的行数 */
+function editRange(oldS, newS) {
+  const a = splitLines(oldS);
+  const b = splitLines(newS);
+  let p = 0;
+  while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  let s = 0;
+  while (s < a.length - p && s < b.length - p &&
+    a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  return { a, b, pre: p, suf: s, removed: a.length - p - s, added: b.length - p - s };
+}
+
+export function editToolPath(name, input) {
+  if (!EDIT_TOOLS.has(name) || !input || typeof input !== 'object') return '';
+  const path = name === 'NotebookEdit' ? input.notebook_path || input.file_path : input.file_path;
+  return typeof path === 'string' ? path : '';
+}
+
+export function editToolInfo(name, input) {
+  const path = editToolPath(name, input);
+  if (!path) return null;
+
+  if (name === 'Edit') {
+    const d = editRange(input.old_string, input.new_string);
+    return { path, added: d.added, removed: d.removed };
+  }
+  if (name === 'MultiEdit') {
+    let added = 0;
+    let removed = 0;
+    for (const e of Array.isArray(input.edits) ? input.edits : []) {
+      const d = editRange(e && e.old_string, e && e.new_string);
+      added += d.added;
+      removed += d.removed;
+    }
+    return { path, added, removed };
+  }
+  if (name === 'Write') {
+    return { path, added: splitLines(input.content).length, removed: 0 };
+  }
+  if (name === 'NotebookEdit') {
+    if (input.edit_mode === 'delete') return { path, added: 0, removed: 0 };
+    return { path, added: splitLines(input.new_source).length, removed: 0 };
+  }
+  return null;
+}
+
+export function editChanges(name, input) {
+  const out = [];
+  if (!input || typeof input !== 'object') return out;
+  if (name === 'Edit' && typeof input.old_string === 'string' && typeof input.new_string === 'string') {
+    out.push({ oldText: input.old_string, newText: input.new_string });
+  } else if (name === 'MultiEdit' && Array.isArray(input.edits)) {
+    for (const e of input.edits) {
+      if (e && typeof e.old_string === 'string' && typeof e.new_string === 'string') {
+        out.push({ oldText: e.old_string, newText: e.new_string });
+      }
+    }
+  } else if (name === 'Write' && typeof input.content === 'string') {
+    out.push({ oldText: '', newText: input.content });
+  } else if (name === 'NotebookEdit' && typeof input.new_source === 'string' && input.edit_mode !== 'delete') {
+    out.push({ oldText: '', newText: input.new_source });
+  }
+  return out;
+}
+
+// 大段相同前文不应挤掉真正的修改。短片段仍然原样显示，长片段只保留相邻上下文。
+export function fileDiffRows(oldText, newText, limit) {
+  const { a, b, pre, suf, removed: n, added: m } = editRange(oldText, newText);
+  const mid = [];
+  const del = i => mid.push({ type: 'del', text: a[pre + i], oldNo: pre + i + 1, newNo: null });
+  const add = j => mid.push({ type: 'add', text: b[pre + j], oldNo: null, newNo: pre + j + 1 });
+  const same = (i, j) => ({ type: 'same', text: a[i], oldNo: i + 1, newNo: j + 1 });
+  let omitted = false;
+  if (!n || !m || n * m > 160000 || n + m > 4000) {
+    // 大文件沿用整段替换，控制时间与内存，同时给新增、删除两侧都留出位置。
+    const before = Math.min(n, Math.max(Math.floor(limit / 2), limit - m));
+    const after = Math.min(m, limit - before);
+    for (let i = 0; i < before; i++) del(i);
+    for (let j = 0; j < after; j++) add(j);
+    omitted = before < n || after < m;
+  } else {
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = a[pre + i] === b[pre + j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && a[pre + i] === b[pre + j]) mid.push(same(pre + i++, pre + j++));
+      else if (j === m || (i < n && dp[i + 1][j] >= dp[i][j + 1])) del(i++);
+      else add(j++);
+    }
+  }
+  const truncated = omitted || pre + mid.length + suf > limit;
+  const rows = [];
+  const context = truncated ? 3 : limit;
+  const leading = Math.min(pre, context, Math.max(0, limit - mid.length));
+  for (let i = pre - leading; i < pre; i++) rows.push(same(i, i));
+  for (let i = 0; i < mid.length && rows.length < limit; i++) rows.push(mid[i]);
+  for (let i = 0; i < Math.min(suf, context) && rows.length < limit; i++) {
+    rows.push(same(a.length - suf + i, b.length - suf + i));
+  }
+  return { rows, truncated };
+}

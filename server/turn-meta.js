@@ -178,4 +178,45 @@ function createTurnMeta(file) {
   return { read, record, remove, close: () => flush(false) };
 }
 
-module.exports = { createTurnMeta, isPeakTime };
+// 单轮诊断只保留时间和计数，不写转录、turn-meta 或日志。流式延迟从写入 CLI 后开始算。
+// 工具耗时统计从收到完整调用到返回结果的等待，并行等待只计一次，含可能的权限确认。
+function createTurnTiming(clientMs, now = () => performance.now()) {
+  const start = now();
+  const stats = { clientPrepMs: Number.isSafeInteger(clientMs) && clientMs >= 0 ? clientMs : null,
+    firstThinkingMs: null, firstTextMs: null, messages: 0, tools: 0, toolWaitMs: 0 };
+  let sent, toolStart = 0, toolWait = 0;
+  const pending = new Set();
+  return {
+    ready(reused) {
+      stats.cliPrepMs = Math.round(now() - start);
+      stats.reused = reused;
+    },
+    observe(ev) {
+      if (ev.t === 'user_echo' || ev.t === 'run_start') {
+        // 写入后先回显用户的原图，再广播 run_start。后续插话不重置首段计时。
+        sent ??= now();
+      } else if (ev.t === 'msg_start') {
+        stats.messages++;
+      } else if (ev.t === 'delta') {
+        if (ev.kind === 'text' && stats.firstTextMs === null && /\S/.test(ev.text || ''))
+          stats.firstTextMs = Math.round(now() - sent);
+        if (ev.kind === 'thinking' && stats.firstThinkingMs === null && /\S/.test(ev.text || ''))
+          stats.firstThinkingMs = Math.round(now() - sent);
+      } else if (ev.t === 'block_set' && ev.block?.type === 'tool_use' && ev.block.id && !pending.has(ev.block.id)) {
+        if (!pending.size) toolStart = now();
+        pending.add(ev.block.id);
+        stats.tools++;
+      } else if (ev.t === 'tool_result' && pending.delete(ev.toolUseId) && !pending.size) {
+        toolWait += now() - toolStart;
+      } else if (ev.t === 'run_end' || ev.t === 'error') {
+        const end = now();
+        stats.toolWaitMs = Math.round(toolWait + (pending.size ? end - toolStart : 0));
+        stats.totalMs = Math.round(end - start);
+        stats.outcome = ev.stopped ? 'stopped' : (ev.t === 'error' || ev.isError || ev.error ? 'failed' : 'completed');
+        return stats;
+      }
+    }
+  };
+}
+
+module.exports = { createTurnMeta, isPeakTime, createTurnTiming };

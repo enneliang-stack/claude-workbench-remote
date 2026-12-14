@@ -5,7 +5,8 @@
  * 实际任务仍由本机的 claude 进程执行。复用 server.js 的 /api/* 接口。
  */
 (async () => {
-  const { createArtifactFiles, inlineDestination } = await import('/artifact-files.js?v=20261214e');
+  const { createArtifactFiles, inlineDestination, editToolPath, editToolInfo, editChanges, fileDiffRows } =
+    await import('/artifact-files.js?v=20261214f');
   const markup = window.ReplyMarkup;
   const replaceMarkdownTargets = markup?.replaceMarkdownTargets || fallbackMarkdownTargets;
   const { artifactPath, artifactDirPath, artifactSplit, extractArtifactPaths,
@@ -400,6 +401,7 @@
     if (top.id === 'imgViewer') closeImageViewer();
     else if (top.id === 'diffSheet') closeDiffSheet();
     else if (top.id === 'folderSheet') closeFolderPicker();
+    else if (top.id === 'newFolderSheet') closeNewFolderDialog();
     else if (top.id === 'agentSheet') closeAgentSheet();
     else if (top.id === 'statusSheet') closeStatusSheet();
     else if (top.id === 'mobileQuoteNote') closeMobileQuoteNote();
@@ -1014,6 +1016,7 @@
   function showChat(on) {
     $('#listScreen').hidden = on;
     $('#chatScreen').hidden = !on;
+    $('#scrollDown').hidden = true;
     if (!on) {
       const collapseBtn = document.getElementById('processCollapseBtn');
       if (collapseBtn) collapseBtn.hidden = true;
@@ -1303,6 +1306,7 @@
     currentSettings = {};
     deferredRefresh = null;
     deferredBlocks = null;
+    finishingTail = null;
     S.needsHistoryRender = false;
     clearTimeout(olderPumpTimer);
     olderPumpTimer = 0;
@@ -1376,6 +1380,7 @@
     S.conv = null;
     S.live = null;
     deferredBlocks = null;
+    finishingTail = null;
     S.liveEls.clear();
     resetLiveProcess();
     S.running = false;
@@ -1413,6 +1418,7 @@
 
   function renderConversation(data, keepScroll = false) {
     const prevConvId = S.conv && S.conv.id;
+    if (snapshotIncludesTail(data)) finishingTail = null;
     S.conv = data;
     S.convId = data.id;
     if (!prevConvId || prevConvId !== data.id) resetSubagentDataMobile();
@@ -1427,7 +1433,10 @@
     S.todos = extractTodosFromMessages(data.messages || []);
     renderTodoBar();
     // 任务已经结束：历史里已经有这条用户消息，本地乐观回声不能再画一次
-    if (!S.running) S.pendingEcho = null;
+    if (!S.running || (S.pendingEcho && S.live?.users?.some(u =>
+        (u.id && u.id === S.pendingEcho.id) || (S.pendingEcho.optimistic && sameUserPayload(u, S.pendingEcho))))) {
+      S.pendingEcho = null;
+    }
     if (S.running) notifyPageTask(true);
     S.conv.start = Number.isFinite(data.start) ? data.start : 0;
     S.conv.hasMore = !!data.hasMore;
@@ -1640,22 +1649,101 @@
 
   // ---------------------------------------------------------------- 渲染消息
 
+  // 收尾快照尚未返回就收到下一条输入。保留已完成的实际节点（包括停止提示、
+  // 编辑卡和未刷新的末段文字），不把临时消息拼进分页数据。正式快照整体接管。
+  let finishingTail = null;
+  function separateFinishedTurn() {
+    if (S.running || !S.live || !S.conv) return;
+    if (S.needsHistoryRender) renderMessages();
+    const box = $('#liveTurn');
+    if (box?.childElementCount) {
+      if (!finishingTail) {
+        const prefix = historyForRender().length;
+        finishingTail = { start: S.conv.start + prefix, nodes: [], minRows: 0 };
+        // 长任务的首条输入可能还在更早一页。补入时也要剔除实时区已有的同轮内容。
+        if (!prefix && S.conv.start > 0) {
+          finishingTail.boundary = { users: S.live.users, blocks: S.live.blocks?.map(b => ({ key: b.key })) };
+        }
+      }
+      finishingTail.nodes.push(box);
+      finishingTail.minRows += S.live.users?.length && S.live.blocks?.length ? 2 : 1;
+      finishingTail.stopped ||= !!S.live.stopMeta;
+      for (const b of S.live.blocks || []) {
+        if (b.type === 'text' && b.text?.trim()) {
+          finishingTail.answer = b.text.trim();
+          finishingTail.answerId = b.key?.match(/^(.+):\d+$/)?.[1];
+        }
+      }
+      box.removeAttribute('id');
+      const next = el('div', 'live-turn');
+      next.id = 'liveTurn';
+      box.after(next);
+    }
+    S.live = null;
+    S.liveEls.clear();
+    resetLiveProcess();
+  }
+
+  // 下一轮已开始，但快照里的上一轮可能只写入了用户输入。此时等下次完整
+  // 刷新再接管。切换轮次、窗口已越过旧消息或任务结束时，以最新历史为准。
+  function snapshotIncludesTail(data) {
+    if (!finishingTail || !data.running || (data.start || 0) > finishingTail.start ||
+        (S.live?.turnId && data.live?.turnId !== S.live.turnId)) return true;
+    const saved = historyBeforeTurn(data.messages, data.live).slice(finishingTail.start - (data.start || 0));
+    return saved.length >= finishingTail.minRows &&
+      (!finishingTail.stopped || saved.some(m => m.meta?.stopped)) &&
+      (!finishingTail.answer || saved.some(m => (!finishingTail.answerId || m.id === finishingTail.answerId) && m.blocks?.some(b =>
+        b.type === 'text' && b.text?.trim() === finishingTail.answer)));
+  }
+
   /** 运行中的这一轮交给实时快照渲染，避免和转录里已落盘的消息重复 */
   function historyForRender() {
-    const arr = ((S.conv && S.conv.messages) || []).slice();
-    const live = S.live;
-    if (!live) return arr;
-    const started = live.startedAt || 0;
-    while (arr.length) {
-      const m = arr[arr.length - 1];
-      const t = m.ts ? Date.parse(m.ts) : 0;
-      const sameText = m.role === 'user' &&
-        (live.users || []).some(u => (u.text || '') === (m.text || ''));
-      if (m.role === 'assistant' && t && t >= started - 2000) { arr.pop(); continue; }
-      if (sameText && t && t >= started - 15000) { arr.pop(); continue; }
-      break;
+    const arr = S.conv?.messages || [];
+    if (finishingTail) {
+      const prefix = arr.slice(0, Math.max(0, finishingTail.start - S.conv.start));
+      return finishingTail.boundary ? historyBeforeTurn(prefix, finishingTail.boundary) : prefix;
     }
-    return arr;
+    return historyBeforeTurn(arr, S.live);
+  }
+
+  function sameLiveUser(m, user) {
+    if (user.id && m.id === user.id) return true;
+    // 部分 CLI 会另分配 UUID，落盘时间不会早于这次输入。
+    const delay = Date.parse(m.ts) - Date.parse(user.ts);
+    return delay >= 0 && delay < 15000 && sameUserPayload(m, user);
+  }
+
+  function historyBeforeTurn(arr, live) {
+    if (!live) return arr.slice();
+    const anchor = live.users?.[0];
+    // 新一轮可能紧跟上一条结论。只截到本轮用户消息，不跨过它向前猜测。
+    if (anchor) {
+      for (let i = arr.length - 1; i >= 0; i--) {
+        const m = arr[i];
+        if (m.role !== 'user') continue;
+        if (sameLiveUser(m, anchor)) return arr.slice(0, i);
+        if (!m.steer) break;
+      }
+    }
+    // 自动续跑、首条输入已在上一页或尚未落盘时，只剔除实时区已包含的消息。
+    const keys = new Set((live.blocks || []).map(b => b.key));
+    let end = arr.length;
+    let userIndex = (live.users?.length || 0) - 1;
+    while (end) {
+      const m = arr[end - 1];
+      if (m.role === 'user' && m.steer) {
+        // 长任务的首条输入可能在上页。只跳过能按顺序与实时插话一一对应的记录。
+        while (userIndex >= 0 && !(live.users[userIndex].steer && sameLiveUser(m, live.users[userIndex]))) userIndex--;
+        if (userIndex < 0) break;
+        userIndex--;
+        end--;
+        continue;
+      }
+      if (m.role !== 'assistant' || !m.blocks?.length || !m.blocks.every((b, i) =>
+        keys.has(b.type === 'tool_use' ? 'tool:' + b.id : m.id + ':' + i))) break;
+      end--;
+    }
+    return arr.slice(0, end);
   }
 
   // ---------------------------------------------------------------- 消息时间分隔条
@@ -1713,16 +1801,13 @@
 
   /** 最后一条用户/插话的时间，实时区和本地回声用它判断间隔。 */
   function lastChatActivity(list) {
-    let ts = 0;
-    let day = '';
-    for (const m of list || []) {
+    for (let i = (list?.length || 0) - 1; i >= 0; i--) {
+      const m = list[i];
       if (!m || m.role === 'assistant' || isCompactSummaryMessage(m)) continue;
       const at = parseChatTime(m.ts);
-      if (!at) continue;
-      ts = at.t;
-      day = at.day;
+      if (at) return { ts: at.t, day: at.day };
     }
-    return { ts, day };
+    return { ts: 0, day: '' };
   }
 
   function chatTimeDividerNode(label) {
@@ -1741,6 +1826,11 @@
 
   /** 本地回声/实时消息直接追加时，按它之前最后一条用户输入判断是否显示时间。 */
   function appendUserNodeWithTime(box, m) {
+    if (box._historyRows) {
+      const list = box.parentElement;
+      // user_echo 与 run_start 可能在同一帧交付，新气泡此时还没来得及贴底。
+      box._wasAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight <= 2;
+    }
     let label = '';
     const at = parseChatTime(m.ts);
     if (at && !m.steer) {
@@ -1752,10 +1842,12 @@
   }
 
   function lastRenderedLiveActivity(box) {
-    const nodes = box.querySelectorAll(':scope > .msg.user');
-    for (let i = nodes.length - 1; i >= 0; i--) {
-      const t = Number(nodes[i].dataset.chatTs || 0);
-      if (t > 0) return { ts: t, day: chatDayKey(new Date(t)) };
+    for (let turn = box; turn?.classList.contains('live-turn'); turn = turn.previousElementSibling) {
+      const nodes = turn.querySelectorAll(':scope > .msg.user');
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const t = Number(nodes[i].dataset.chatTs || 0);
+        if (t > 0) return { ts: t, day: chatDayKey(new Date(t)) };
+      }
     }
     return lastChatActivity(historyForRender());
   }
@@ -2306,29 +2398,26 @@
     deferredBlocks = S.live ? new Map((S.live.blocks || []).map(b => [b.key, b])) : null;
   }
 
+  const NEAR_BOTTOM_PX = 100;
+
   function renderMessages(forceBottom = false, anchor = null) {
     S.needsHistoryRender = false;
     deferredBlocks = null;
     const box = $('#messages');
     // 历史 DOM 重建后旧卡片已不存在，重新按 toolUseId / prompt 认领子代理
     S.subagentClaimed = new Map();
-    // 重建 DOM 前记住位置：用户正在往回翻时，不要被新过程块强行拽到底部
-    const wasNear = isNearBottom();
-    const oldTop = box.scrollTop;
-    // 离底部的距离：用户正在看流式结论时，按这个距离跟住最终结论
-    const oldGap = box.scrollHeight - box.scrollTop - box.clientHeight;
-    const liveEl = box.querySelector('#liveTurn');
-    let liveVisible = false;
-    if (liveEl) {
-      const lr = liveEl.getBoundingClientRect();
-      const br = box.getBoundingClientRect();
-      liveVisible = lr.bottom > br.top + 1 && lr.top < br.bottom - 1;
-    }
-    // 用户正在阅读时，记下视口里第一条消息及它的屏幕位置；
-    // 回合结束时整段 DOM 会重建，只恢复 scrollTop 会因上方高度变化而跳位
-    let scrollAnchor = null;
-    if (!anchor && !forceBottom && !wasNear) {
-      const boxTop = box.getBoundingClientRect().top;
+    // 强制贴底或按补页锚点定位时，不需要测量即将移除的旧消息。
+    const keepPosition = !forceBottom && !anchor;
+    const oldTop = keepPosition ? box.scrollTop : 0;
+    const oldGap = keepPosition ? box.scrollHeight - oldTop - box.clientHeight : 0;
+    const wasNear = oldGap < NEAR_BOTTOM_PX;
+    let liveVisible = false, scrollAnchor = null;
+    if (keepPosition && !wasNear) {
+      const bounds = box.getBoundingClientRect();
+      const boxTop = bounds.top;
+      const live = box.querySelector('#liveTurn')?.getBoundingClientRect();
+      liveVisible = !!live && live.bottom > boxTop + 1 && live.top < bounds.bottom - 1;
+      // 记录第一条可见消息的位置，避免它上方的内容变化导致跳动。
       const nodes = box.querySelectorAll('[data-mi]');
       for (const node of nodes) {
         const r = node.getBoundingClientRect();
@@ -2340,7 +2429,7 @@
     }
     box.innerHTML = '';
     const historyMsgs = (S.conv && S.conv.messages) || [];
-    if (!historyMsgs.length && !S.live && !S.running && !S.pendingEcho) {
+    if (!historyMsgs.length && !finishingTail && !S.live && !S.running && !S.pendingEcho) {
       box.appendChild(chatEmptyNode());
     }
 
@@ -2383,8 +2472,13 @@
     // 图片卡片只保留最近两次已完成任务的图，更早的保留标题、清空缩略图
     clearOldImageCards(box, Math.max(1, turnOrdinal - 1));
     syncChatTimeDividers(box, chatTimes);
+    if (finishingTail) box.append(...finishingTail.nodes);
     const live = el('div', 'live-turn');
     live.id = 'liveTurn';
+    if (historyList.length && !S.live && !S.pendingEcho && !finishingTail) {
+      live._historyRows = historyList;
+      live._historyDay = chatDayKey(new Date());
+    }
     box.appendChild(live);
     if (S.live) renderLiveTurn();
     else {
@@ -2406,7 +2500,7 @@
           const et = echo.ts ? Date.parse(echo.ts) : 0;
           dup = !lt || !et || Math.abs(lt - et) < 120000;
         }
-        if (!dup) appendUserNodeWithTime(live, echo);
+        if (finishingTail || !dup) appendUserNodeWithTime(live, echo);
       }
     }
 
@@ -2473,7 +2567,7 @@
 
   /** 只重建新一页和跨页那一轮，其余旧消息节点、展开状态和滚动惯性都保留。 */
   function prependOlderMessages(box, older, anchor) {
-    const msgs = (S.conv && S.conv.messages) || [];
+    const msgs = historyForRender();
     const chatTimes = chatTimeLabelsFor(msgs);
     const base = older.length;
     // 页边界经常落在一轮任务中间：这一轮的编辑/统计卡片需要连同新页一起重算，
@@ -2497,7 +2591,7 @@
     }
     for (const node of replaced) node.remove();
     const live = document.getElementById('liveTurn');
-    box.insertBefore(frag, firstKept || live || null);
+    box.insertBefore(frag, firstKept || finishingTail?.nodes[0] || live || null);
 
     // 插入后重新编号：data-mi 供滚动锚点使用，data-turnSeq 决定哪些旧图被清理。
     let mi = 0;
@@ -2517,6 +2611,10 @@
     clearOldImageCards(box, Math.max(1, turnOrdinal - 1));
     // 补页后旧的第一条用户消息可能不再是第一段，重新对齐时间条。
     syncChatTimeDividers(box, chatTimes);
+    // 仅在原有部分仍逐条一致时，才把补页后的整段登记为可复用历史。
+    if (live?._historyRows && !S.live && !S.pendingEcho && !finishingTail) {
+      live._historyRows = sameHistoryRows(live._historyRows, msgs, base) ? msgs : null;
+    }
 
     // 浏览器可能已经按滚动锚定补齐了位置；已对齐时不再写 scrollTop，避免打断正在进行的惯性。
     const expected = anchor.top + (box.scrollHeight - anchor.h);
@@ -2898,77 +2996,6 @@
     return d;
   }
 
-  function splitLines(s) {
-    s = String(s == null ? '' : s).replace(/\r\n?/g, '\n');
-    if (!s) return [];
-    const a = s.split('\n');
-    if (a[a.length - 1] === '') a.pop();
-    return a;
-  }
-
-  function lineDelta(oldS, newS) {
-    const a = splitLines(oldS);
-    const b = splitLines(newS);
-    let p = 0;
-    while (p < a.length && p < b.length && a[p] === b[p]) p++;
-    let s = 0;
-    while (s < a.length - p && s < b.length - p &&
-      a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
-    return { removed: a.length - p - s, added: b.length - p - s };
-  }
-
-  function editToolPath(name, input) {
-    if (toolKindOf(name) !== 'edit' || !input || typeof input !== 'object') return '';
-    const path = name === 'NotebookEdit' ? input.notebook_path || input.file_path : input.file_path;
-    return typeof path === 'string' ? path : '';
-  }
-
-  function editToolInfo(name, input) {
-    const path = editToolPath(name, input);
-    if (!path) return null;
-    if (name === 'Edit') {
-      const d = lineDelta(input.old_string, input.new_string);
-      return { path, added: d.added, removed: d.removed };
-    }
-    if (name === 'MultiEdit') {
-      let added = 0;
-      let removed = 0;
-      for (const e of Array.isArray(input.edits) ? input.edits : []) {
-        const d = lineDelta(e && e.old_string, e && e.new_string);
-        added += d.added;
-        removed += d.removed;
-      }
-      return { path, added, removed };
-    }
-    if (name === 'Write') {
-      return { path, added: splitLines(input.content).length, removed: 0 };
-    }
-    if (name === 'NotebookEdit') {
-      if (input.edit_mode === 'delete') return { path, added: 0, removed: 0 };
-      return { path, added: splitLines(input.new_source).length, removed: 0 };
-    }
-    return null;
-  }
-
-  function editChanges(name, input) {
-    const out = [];
-    if (!input || typeof input !== 'object') return out;
-    if (name === 'Edit' && typeof input.old_string === 'string' && typeof input.new_string === 'string') {
-      out.push({ oldText: input.old_string, newText: input.new_string });
-    } else if (name === 'MultiEdit' && Array.isArray(input.edits)) {
-      for (const e of input.edits) {
-        if (e && typeof e.old_string === 'string' && typeof e.new_string === 'string') {
-          out.push({ oldText: e.old_string, newText: e.new_string });
-        }
-      }
-    } else if (name === 'Write' && typeof input.content === 'string') {
-      out.push({ oldText: '', newText: input.content });
-    } else if (name === 'NotebookEdit' && typeof input.new_source === 'string' && input.edit_mode !== 'delete') {
-      out.push({ oldText: '', newText: input.new_source });
-    }
-    return out;
-  }
-
   function toolPathKey(p) {
     return /^(?:[a-z]:|\\\\|\/\/)/i.test(p) ? normPath(p) : p;
   }
@@ -3003,60 +3030,6 @@
       }
     }
     return [...map.values()];
-  }
-
-  function diffRows(oldText, newText, limit) {
-    const a = splitLines(oldText);
-    const b = splitLines(newText);
-    let pre = 0;
-    while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
-    let suf = 0;
-    while (suf < a.length - pre && suf < b.length - pre &&
-      a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
-    const aa = a.slice(pre, a.length - suf);
-    const bb = b.slice(pre, b.length - suf);
-    const rows = [];
-    for (let i = 0; i < Math.min(pre, limit); i++) rows.push({ type: 'same', text: a[i], oldNo: i + 1, newNo: i + 1 });
-    if (rows.length >= limit) return rows;
-    const mid = [];
-    if (aa.length * bb.length > 160000 || aa.length + bb.length > 4000) {
-      for (let i = 0; i < aa.length && rows.length + mid.length < limit; i++) mid.push({ type: 'del', text: aa[i], oldNo: pre + i + 1, newNo: null });
-      for (let j = 0; j < bb.length && rows.length + mid.length < limit; j++) mid.push({ type: 'add', text: bb[j], oldNo: null, newNo: pre + j + 1 });
-    } else {
-      const n = aa.length;
-      const m = bb.length;
-      const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
-      for (let i = n - 1; i >= 0; i--) {
-        for (let j = m - 1; j >= 0; j--) {
-          dp[i][j] = aa[i] === bb[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-        }
-      }
-      let i = 0;
-      let j = 0;
-      while (i < n && j < m) {
-        if (aa[i] === bb[j]) {
-          mid.push({ type: 'same', text: aa[i], oldNo: pre + i + 1, newNo: pre + j + 1 });
-          i++;
-          j++;
-        } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-          mid.push({ type: 'del', text: aa[i], oldNo: pre + i + 1, newNo: null });
-          i++;
-        } else {
-          mid.push({ type: 'add', text: bb[j], oldNo: null, newNo: pre + j + 1 });
-          j++;
-        }
-      }
-      while (i < n) mid.push({ type: 'del', text: aa[i], oldNo: pre + i + 1, newNo: null }), i++;
-      while (j < m) mid.push({ type: 'add', text: bb[j], oldNo: null, newNo: pre + j + 1 }), j++;
-    }
-    rows.push(...mid);
-    for (let k = 0; k < suf && rows.length < limit; k++) {
-      rows.push({
-        type: 'same', text: a[a.length - suf + k],
-        oldNo: a.length - suf + k + 1, newNo: b.length - suf + k + 1
-      });
-    }
-    return rows;
   }
 
   const editDetailCache = new Map();
@@ -3105,8 +3078,8 @@
         if (left <= 0) { truncated = true; break; }
         const head = el('div', 'diff-hunk', changes.length > 1 ? `第 ${idx + 1} 次修改` : '改动');
         body.appendChild(head);
-        const rows = diffRows(c.oldText, c.newText, left + 1);
-        const shown = rows.slice(0, left);
+        const { rows: shown, truncated: partial } = fileDiffRows(c.oldText, c.newText, left);
+        if (partial) truncated = true;
         left -= shown.length;
         const html = shown.map(r => {
           const sign = r.type === 'add' ? '+' : r.type === 'del' ? '-' : ' ';
@@ -3117,10 +3090,6 @@
             `<span class="diff-text">${escapeHtml(r.text)}</span></div>`;
         }).join('');
         body.insertAdjacentHTML('beforeend', html);
-        if (rows.length > shown.length) {
-          truncated = true;
-          left = 0;
-        }
       }
     }
     if (truncated) body.appendChild(el('div', 'diff-more', '改动较长，当前显示部分内容'));
@@ -6084,6 +6053,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     };
     const blocks = [];
     const push = (html, key) => blocks.push({ html, key: keyFor(key) });
+    const startsBlock = line => openingFence(line) || /^#{1,6}\s+|^\s*>|^\s*---+\s*$/.test(line) || listItemRe.test(line);
     const tableHead = n => {
       if (n + 1 >= lines.length || !lines[n].includes('|')) return null;
       const sep = splitTableRow(lines[n + 1]);
@@ -6136,7 +6106,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         const start = i;
         i += 2;
         const rows = [];
-        while (i < lines.length && lines[i].includes('|')) {
+        while (i < lines.length && lines[i].includes('|') && !startsBlock(lines[i])) {
           const cells = splitTableRow(lines[i]);
           if (!cells) break;
           rows.push(cells);
@@ -6182,8 +6152,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       while (i < lines.length) {
         const l = lines[i];
         if (!l.trim()) break;
-        if (openingFence(l) || /^(#{1,6})\s+/.test(l) || /^\s*>\s?/.test(l) ||
-            listItemRe.test(l) || /^\s*---+\s*$/.test(l)) break;
+        if (startsBlock(l)) break;
         if (tableHead(i)) break;
         para.push(l);
         i++;
@@ -6289,12 +6258,17 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function scheduleMarkdownRender(ref) {
     if (!ref || ref._mdTimer) return;
-    ref._mdTimer = setTimeout(() => {
+    // 首段等到下一帧就显示，后续分片仍合并处理。只有空白时不占用首次绘制。
+    const first = !ref.textEl.firstChild && !ref._mdStarted;
+    if (first && !/\S/.test(ref.text)) return;
+    const paint = () => {
       ref._mdTimer = 0;
       if (!ref.textEl || !ref.textEl.isConnected) return;
+      ref._mdStarted = true;
       renderMarkdown(ref.textEl, ref.text, { streaming: true, cache: ref });
       maybeScroll();
-    }, 60);
+    };
+    ref._mdTimer = first && !document.hidden ? requestAnimationFrame(paint) : setTimeout(paint, 60);
   }
 
   async function copyText(text) {
@@ -6727,9 +6701,26 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     else if (b.type === 'tool_use') setLiveProcessState(toolRunningText(toolKindOf(b.name)));
   }
 
+  function sameHistoryRows(rows, next, offset = 0) {
+    return rows.length + offset === next.length && rows.every((m, i) => m === next[i + offset]);
+  }
+
+  // 只在静止的完整历史上接普通新输入。即便首条 ID 与总数没变，
+  // 尾部也可能被快照替换，必须逐条核对渲染时的对象。
+  function canReuseHistory(pending) {
+    const box = $('#liveTurn');
+    const rows = box?._historyRows;
+    if (!rows || !box._wasAtBottom || !S.live.turnId || !pending?.id || pending.steer || pending.optimistic ||
+        document.hidden || readingHistory || Date.now() < scrollHoldUntil ||
+        finishingTail || S.needsHistoryRender || S.needsResumeSync || olderUiBusy() ||
+        openingRequest || snapshotRequest || box._historyDay !== chatDayKey(new Date())) return false;
+    return sameHistoryRows(rows, historyForRender());
+  }
+
   function renderLiveTurn() {
     const box = $('#liveTurn');
     if (!box || !S.live) return;
+    box._historyRows = null;
     const avatarState = liveAvatarAnims(box);
     box.innerHTML = '';
     S.liveEls.clear();
@@ -6738,7 +6729,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const users = S.live.users || [];
     const blocks = S.live.blocks || [];
     // 实时轮次接在历史后面：从历史最后一条用户输入开始算间隔。
-    const prevActivity = lastChatActivity(historyForRender());
+    const prevActivity = lastRenderedLiveActivity(box);
     let lastTs = prevActivity.ts;
     let lastDay = prevActivity.day;
     const byPos = new Map();
@@ -6796,19 +6787,27 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     syncLiveSubagentSummaryMobile();
     syncLiveCursor(box);
     restoreLiveAvatarAnims(box, avatarState);
+    if (!S.running) showFinishedLiveTurn();
     // 过程框刚出现时也要贴底，否则只有等下一段白字总结才会被顶上来。
     maybeScroll();
   }
 
   /** 任务结束先用内存里的编辑摘要补出卡片，不等 700ms 后的历史刷新；
       刷新完成后由历史里的同位置卡片接替。 */
-  function showFinalLiveEdits() {
+  function showFinishedLiveTurn() {
     const box = $('#liveTurn');
     if (!box || !S.live) return;
+    if (S.liveProcessBody) {
+      box.querySelectorAll(':scope > .image-view').forEach(card => S.liveProcessBody.appendChild(card));
+    }
     const files = aggregateEdits((S.live.blocks || []).filter(b => b.done || b.result != null));
-    if (!files.length) return;
-    box.querySelectorAll(':scope > .edit-card').forEach(n => n.remove());
-    box.appendChild(editCardNode(files));
+    if (files.length) {
+      box.querySelectorAll(':scope > .edit-card').forEach(n => n.remove());
+      box.appendChild(editCardNode(files));
+    }
+    if (S.live.stopMeta && !box.querySelector(':scope > .turn-meta')) {
+      box.appendChild(turnMetaNode(S.live.stopMeta, null));
+    }
   }
 
   // 只在「最新一段白字阶段总结」末尾显示闪烁光标；后面接着工具/思考时也保留。
@@ -6839,9 +6838,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (b.type === 'text') {
       const d = el('div', 'msg assistant');
       const t = el('div', 'txt');
-      t.textContent = '';
       tagMobileQuoteScope(t, b);
-      renderMarkdown(t, b.text || '', { streaming: true });
+      if (b.text) renderMarkdown(t, b.text, { streaming: true });
       d.appendChild(t);
       return { node: d, ref: { textEl: t, text: b.text || '', block: b } };
     }
@@ -6867,7 +6865,6 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const row = appendLiveThinkingToProcess(b);
       S.liveEls.set(ev.key, { thinkingRow: row, textEl: row._textEl, text: b.text || '' });
       bumpLiveProcess(b);
-      setRunProgress(progressForThinking(b), 'thinking');
       // 思考通常是第一个 block：这里不贴底，过程框就只会在屏幕下沿露一条边。
       maybeScroll();
       return;
@@ -6918,7 +6915,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (Array.isArray(ev.images) && ev.images.length) {
       // 连续读图会合并到同一张卡（imageCardKey 可能是更早的工具调用）
       const cardKey = ev.imageCardKey || ev.toolUseId;
-      const cardBlock = (S.live && S.live.blocks || []).find(b => b.key === 'tool:' + cardKey);
+      const cardBlock = cardKey === ev.toolUseId ? liveBlock :
+        S.live?.blocks?.find(b => b.key === 'tool:' + cardKey);
       if (cardBlock) cardBlock.images = ev.images;
       upsertLiveImageCard(cardKey, ev.images);
     }
@@ -6927,8 +6925,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   // ---------------------------------------------------------------- 运行状态行
 
-  function progressForThinking(b) {
-    const t = thinkingSnippet(b, 50);
+  function progressForThinking(t) {
     return t ? '正在思考：' + t : '正在思考…';
   }
 
@@ -6952,11 +6949,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   function setRunProgress(text, kind) {
     const box = $('#runProgress');
     if (!box) return;
-    if (!text) {
-      box.hidden = true;
-      return;
-    }
-    box.hidden = false;
+    if (box.hidden !== !text) box.hidden = !text;
+    if (!text) return;
     const cls = 'run-progress' + (kind ? ' ' + kind : '');
     // 轮询会频繁刷新同一句进度；class 不变时不要重设，避免闪烁光标动画被重置
     if (box.className !== cls) box.className = cls;
@@ -6974,7 +6968,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const blocks = (S.live && S.live.blocks) || [];
     const last = blocks[blocks.length - 1];
     if (last && last.type === 'tool_use') setRunProgress(progressForTool(last), 'tool');
-    else if (last && last.type === 'thinking') setRunProgress(progressForThinking(last), 'thinking');
+    else if (last && last.type === 'thinking') setRunProgress(progressForThinking(thinkingSnippet(last)), 'thinking');
     else setRunProgress('正在思考…', 'thinking');
   }
 
@@ -7007,6 +7001,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       return;
     }
 
+    // HTTP 已在显示新任务时，上一轮迟到的结束事件不能把新任务再次标为已结束。
+    if (t === 'run_end' && ev.convId === S.convId && S.running &&
+        Number.isFinite(ev.seq) && ev.seq <= S.live?.seq) return;
     // 任务状态是本机引擎的全局快照。即使前台切到另一对话，也要把结束原因交给通知栏。
     if ((t === 'run_start' || t === 'run_end') && ev.taskSnapshot) {
       notifyPageTask(t === 'run_start', ev.taskSnapshot);
@@ -7045,6 +7042,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
     switch (t) {
       case 'run_start': {
+        separateFinishedTurn();
         S.running = true;
         if (S.todos && S.todos.every(t => t.status === 'completed')) {
           S.todos = null;
@@ -7064,7 +7062,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         S.pendingAsk = null;
         S.askSel = null;
         S.askOther = null;
-        renderMessages();
+        if (canReuseHistory(pending)) renderLiveTurn();
+        else renderMessages();
         renderPanels();
         updateHeader();
         updateComposer();
@@ -7077,6 +7076,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
       case 'user_echo': {
         const msg = ev.message || {};
+        if (!msg.steer) separateFinishedTurn();
         let alreadyShown = false;
         if (S.running && S.live) {
           const users = S.live.users || (S.live.users = []);
@@ -7108,7 +7108,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       case 'block_start': {
         onBlockStart(ev);
         const b = ev.block || {};
-        if (b.type === 'thinking') setRunProgress(progressForThinking(b), 'thinking');
+        if (b.type === 'thinking') setRunProgress(progressForThinking(thinkingSnippet(b)), 'thinking');
         else if (b.type === 'tool_use') setRunProgress(progressForTool(b), 'tool');
         else if (b.type === 'text') setRunProgress('', '');
         break;
@@ -7127,8 +7127,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         if (!ref || !ref.textEl) break;
         if (ref.thinkingRow) {
           ref.text = (ref.text + (ev.text || '')).slice(0, 160);
-          if (ref.textEl) ref.textEl.textContent = thinkingSnippet({ text: ref.text });
-          setRunProgress(progressForThinking({ text: ref.text }), 'thinking');
+          const preview = thinkingSnippet(ref);
+          if (ref.textEl.textContent !== preview) ref.textEl.textContent = preview;
+          setRunProgress(progressForThinking(preview), 'thinking');
           break;
         }
         if (ev.kind === 'text' && ref.text != null) {
@@ -7140,7 +7141,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         }
         if (ev.kind === 'text') setRunProgress('', '');
         else if (ev.kind === 'thinking') {
-          setRunProgress(progressForThinking({ text: ref.textEl.textContent }), 'thinking');
+          setRunProgress(progressForThinking(thinkingSnippet({ text: ref.textEl.textContent })), 'thinking');
         }
         maybeScroll();
         break;
@@ -7202,14 +7203,15 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           (msgBox.scrollHeight - msgBox.scrollTop - msgBox.clientHeight) < msgBox.clientHeight;
         S.running = false;
         S.pendingEcho = null;
-        {
-          // 结束后把过程图片卡片收回「过程」里；随后刷新历史时会按 images 重新渲染
-          const box = $('#liveTurn');
-          if (box && S.liveProcessBody) {
-            box.querySelectorAll(':scope > .image-view').forEach(card => S.liveProcessBody.appendChild(card));
+        if (ev.stopped) {
+          const meta = { stopped: true };
+          if (Number.isFinite(ev.duration)) meta.duration = ev.duration;
+          for (const k of ['usage', 'usagePeak', 'usageOffpeak', 'model', 'effort']) {
+            if (ev[k]) meta[k] = ev[k];
           }
+          ensureLive().stopMeta = meta;
         }
-        showFinalLiveEdits();
+        showFinishedLiveTurn();
         if (!ev.taskSnapshot) notifyPageTask(false, null, ev.stopped ? 'stopped' :
           (ev.error || ev.isError ? 'failed' : ev.subtype === 'success' ? 'completed' : undefined));
         stopLivePolling();
@@ -7219,20 +7221,6 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         updateHeader();
         updateComposer();
         if (followLatest) maybeScroll();
-        // 历史刷新前先把「已停止」补在实时区底部，和 PC 立即出现的表现一致。
-        if (ev.stopped) {
-          const box = $('#liveTurn');
-          if (box && !box.querySelector(':scope > .turn-meta')) {
-            const meta = { stopped: true };
-            if (Number.isFinite(ev.duration)) meta.duration = ev.duration;
-            if (ev.usage) meta.usage = ev.usage;
-            if (ev.usagePeak) meta.usagePeak = ev.usagePeak;
-            if (ev.usageOffpeak) meta.usageOffpeak = ev.usageOffpeak;
-            if (ev.model) meta.model = ev.model;
-            if (ev.effort) meta.effort = ev.effort;
-            box.appendChild(turnMetaNode(meta, null));
-          }
-        }
         if (ev.stopped) toast('已停止');
         else if (ev.error) toast(ev.error, 'err');
         scheduleTailRefresh();
@@ -7524,9 +7512,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         if (S.running) {
           S.running = false;
           notifyPageTask(false);
-          S.live = null;
           stopLivePolling();
           syncLiveCursor();
+          showFinishedLiveTurn();
           closeStopConfirm();
           setRunProgress('', '');
           updateHeader();
@@ -7601,13 +7589,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   function resetOlderButton(box, hasMore) {
     const btn = box.querySelector('.load-older');
     if (!btn) return;
-    const before = box.scrollHeight;
+    const before = box.scrollHeight, top = box.scrollTop;
     btn.disabled = false;
     btn.classList.remove('loading');
     btn.textContent = '↑ 加载更早消息';
     if (!hasMore) btn.remove();
     const shrink = before - box.scrollHeight;
-    if (shrink > 0) box.scrollTop = Math.max(0, box.scrollTop - shrink);
+    // 移除按钮后浏览器可能已把 scrollTop 限制到新底部，用原位置避免重复扣减。
+    if (shrink > 0) box.scrollTop = Math.max(0, top - shrink);
   }
 
   /** 上滑接近顶部时，按 before 游标补更早的一页；提前一屏开始取，快速滑动时不至于停在顶部等。 */
@@ -7645,7 +7634,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       olderBoundaryHit = older.some(m => m && m.role === 'user' && !m.steer);
       const oldMessages = S.conv.messages || [];
       // DOM 和消息数组对不上（后台同步只换了数组）时退回整段重建，避免增量插入后错位。
-      const domReady = renderedBase === oldMessages.length
+      const domReady = !S.needsHistoryRender && renderedBase === oldMessages.length
         && renderedFirstId === messageKey(oldMessages[0]);
       S.conv.messages = older.concat(oldMessages);
       S.conv.start = Number.isFinite(data.start)
@@ -7658,11 +7647,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       // 用“现在”的滚动位置做锚点，而不是请求发出时的位置：
       // 加载期间用户可能继续上滑，用旧位置会把页面往下拽一小段。
       const anchor = { h: box.scrollHeight, top: box.scrollTop };
+      const following = !readingHistory && anchor.h - anchor.top - box.clientHeight <= 2;
       if (domReady && box.querySelector(':scope > .msg, :scope > .compact-divider')) {
         prependOlderMessages(box, older, anchor);
       } else {
         renderMessages(false, anchor);
       }
+      // 补页请求期间可能已返回底部，不能重新锁定为阅读历史。
+      if (following) readingHistory = false;
       // 仍然停在顶部就继续补下一页，直到可以正常往上滚。
       // 续页期间按钮保持“正在加载”，等整条补页链结束再恢复文案，避免两页之间闪一下。
       const willPump = S.conv.hasMore && !olderBoundaryHit
@@ -7915,6 +7907,13 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     else setRunProgress('正在继续…', 'thinking');
   }
 
+  function confirmPromptReply(reply) {
+    if (reply?.ok === true) return;
+    // 请求可能已在另一端处理；按服务端现场核对，不重发或丢掉尚未提交的答案。
+    void refreshConversation();
+    throw new Error('未收到有效确认，正在核对对话状态');
+  }
+
   async function respondPermission(allow, message) {
     const ev = S.pendingPerm;
     const id = S.convId;
@@ -7923,13 +7922,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const buttons = [...$('#panels').querySelectorAll('button')];
     buttons.forEach(b => { b.disabled = true; });
     try {
-      await api('/api/permission', {
+      const reply = await api('/api/permission', {
         method: 'POST',
         body: JSON.stringify({
           id, requestId: ev.requestId, allow, message
         })
       });
       if (!isCurrent()) return;
+      confirmPromptReply(reply);
       finishPrompt(false);
     } catch (e) {
       if (!isCurrent()) return;
@@ -7964,13 +7964,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const buttons = [...$('#panels').querySelectorAll('button')];
     buttons.forEach(b => { b.disabled = true; });
     try {
-      await api('/api/ask', {
+      const reply = await api('/api/ask', {
         method: 'POST',
         body: JSON.stringify({
           id, requestId: ev.requestId, answers, cancel: !!cancel
         })
       });
       if (!isCurrent()) return;
+      confirmPromptReply(reply);
       finishPrompt(true);
       if (cancel) toast('问题已取消');
     } catch (e) {
@@ -8105,16 +8106,28 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function scanMobileQuotePositions(owners) {
     if (mobileQuoteScan) return;
+    const pending = [...owners].filter(owner => !scannedMobileQuoteOwners.has(owner));
+    if (!pending.length) return;
     mobileQuoteScan = (async () => {
-      // 旧 APK 的草稿桥没有枚举键的接口。按已知会话分片读桶，不读取草稿正文或附件。
+      // 新 APK 一次列出已有的引用键。旧桥或目录读取失败时仍分片探测，不能漏掉旧引用。
       const native = nativeDraftStore();
-      const webKeys = native ? null : Object.keys(localStorage).filter(key => key.startsWith(DRAFT_LS_PREFIX + 'quote-links.'));
-      for (const owner of owners) {
-        if (scannedMobileQuoteOwners.has(owner)) continue;
+      let existing;
+      if (native && typeof AndroidDownloads.listQuoteBuckets === 'function') {
+        try {
+          const keys = JSON.parse(AndroidDownloads.listQuoteBuckets(JSON.stringify(pending)));
+          if (Array.isArray(keys) && keys.every(key => typeof key === 'string')) existing = new Set(keys);
+        } catch { /* 兼容暂时不可用的原生桥 */ }
+      } else if (!native) {
+        existing = new Set(Object.keys(localStorage).filter(k => k.startsWith(DRAFT_LS_PREFIX + 'quote-links.'))
+          .map(k => k.slice(DRAFT_LS_PREFIX.length)));
+      }
+      for (const owner of pending) {
         const prefix = 'quote-links.' + owner + '.';
-        const keys = native ? Array.from(mobileQuoteBuckets, bucket => prefix + bucket)
-          : webKeys.filter(key => key.startsWith(DRAFT_LS_PREFIX + prefix)).map(key => key.slice(DRAFT_LS_PREFIX.length));
-        for (const key of keys) {
+        let read = false;
+        for (const bucket of mobileQuoteBuckets) {
+          const key = prefix + bucket;
+          if (existing && !existing.has(key) && !mobilePositionFallback.has(key)) continue;
+          read = true;
           for (const [linkId, item] of Object.entries(localMobileQuoteLinks(key))) {
             if (owners.has(item?.sourceId) && (item.anchor || item.loc)) {
               queueMobileQuotePosition({ owner, sourceId: item.sourceId, linkId, anchor: item.anchor, loc: item.loc,
@@ -8123,7 +8136,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           }
         }
         scannedMobileQuoteOwners.add(owner);
-        if (native) await new Promise(resolve => setTimeout(resolve, 0));
+        if (native && read) await new Promise(resolve => setTimeout(resolve, 0));
       }
     })().catch(() => {}).finally(() => { mobileQuoteScan = null; });
   }
@@ -8487,7 +8500,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   function mobileQuoteTurn(scope) {
-    const users = $('#messages').querySelectorAll(':scope > .msg.user, #liveTurn > .msg.user');
+    const users = $('#messages').querySelectorAll(':scope > .msg.user, .live-turn > .msg.user');
     for (let i = users.length - 1; i >= 0; i--) {
       const row = users[i];
       if (row.querySelector(':scope > .steer-tag')) continue;
@@ -9196,18 +9209,20 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   async function quoteToConversation(id) {
     const q = S.quoteTarget;
-    closeQuoteTarget();
     if (!q) return;
     const view = S.loadSeq;
+    await dismissSheetBeforeNavigation('quoteTargetSheet', closeQuoteTarget);
+    if (S.loadSeq !== view) return;
     if (!id) {
       const cwd = S.conv?.cwd;
       if (!cwd) { toast('当前对话缺少工作文件夹', 'err'); return; }
       try {
-        const data = await api('/api/conversation', { method: 'POST', body: JSON.stringify({ cwd }) });
-        id = data.id;
-        await loadBoot();
-        if (!id || S.loadSeq !== view) return;
-      } catch (error) { toast(error.message || '新建对话失败', 'err'); return; }
+        id = await createConversationId(cwd);
+        if (S.loadSeq !== view) return;
+      } catch (error) {
+        if (S.loadSeq === view) toast(error.message || '新建对话失败', 'err');
+        return;
+      }
     }
     if (S.convId !== id) {
       await openConv(id, true);
@@ -9473,7 +9488,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   async function composeWithRefs(text, refs) {
     // handoff=1 只取最近一次压缩摘要 + 最近几十条，避免把整份长转录拉过来；多个引用并行拉取。
     const packs = await Promise.all(refs.map(async r => {
-      const c = await api('/api/conversation?id=' + encodeURIComponent(r.id) + '&handoff=1', { timeout: 30000 });
+      const c = await api('/api/conversation?id=' + encodeURIComponent(r.id) + '&handoff=1&handoffOnly=1', { timeout: 30000 });
       return {
         id: r.id,
         title: c.title || r.title,
@@ -9565,6 +9580,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   async function sendMessage() {
+    const sentAt = performance.now();
     const sendConvId = S.convId;
     if (!sendConvId || S.sending) return;
     const sent = composerDraft();
@@ -9638,7 +9654,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const body = JSON.stringify(payload);
       send.posting = true;
       const post = async route => {
-        const reply = await api(route, { method: 'POST', body, timeout: 120000 });
+        const headers = route === '/api/chat' ? { 'x-client-prep-ms': String(Math.round(performance.now() - sentAt)) } : undefined;
+        const reply = await api(route, { method: 'POST', body, headers, timeout: 120000 });
         if (reply?.ok !== true) {
           // 代理可能返回 HTML 或截断的 200。保留草稿并核对状态，不能自动重发。
           if (sameView()) void refreshConversation(true);
@@ -9665,7 +9682,6 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           await resumeSync(true);
           if (!sameView()) return;
           S.running = false;
-          S.live = null;
           S.needsResumeSync = false;
           renderMessages(true);
           send.ended = false;
@@ -9675,6 +9691,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
       accepted = true;
       if (!sameView() || send.ended) return;
+      if (!sentSteer) separateFinishedTurn();
       S.running = true;
       updateComposer();
       notifyPageTask(true);
@@ -9759,7 +9776,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function isNearBottom(box) {
     const m = box || $('#messages');
-    return m.scrollHeight - m.scrollTop - m.clientHeight < 100;
+    return m.scrollHeight - m.scrollTop - m.clientHeight < NEAR_BOTTOM_PX;
   }
 
   /** 预取和自动补页的目标距离统一按 1.4 屏算。 */
@@ -9872,7 +9889,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   // ---------------------------------------------------------------- 新对话
 
+  let pendingCreation = null;
+
   function openSheet() {
+    pendingCreation = null;
     const box = $('#folderList');
     box.innerHTML = '';
     const seen = new Set();
@@ -9935,6 +9955,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   let moveTarget = null;
   let folderReadSeq = 0;
+  let creatingFolder = null;
 
   function chooseMoveFolder(id, cwd, running) {
     if (!id) return;
@@ -9944,26 +9965,17 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function openFolderPicker(target = null) {
     moveTarget = target;
-    S.pickPath = '';
-    S.pickParent = null;
-    S.pickEntries = [];
     S.pickQuick = [];
-    $('#folderPath').textContent = '读取中…';
-    $('#folderUp').disabled = true;
-    $('#folderNew').disabled = true;
-    $('#folderUse').disabled = true;
     $('#folderUse').textContent = target ? '选择此文件夹' : '在此新建对话';
     $('#folderDrives').textContent = IS_PHONE_LOCAL ? '位置' : '磁盘';
-    $('#folderBrowser').innerHTML = '<div class="pc-empty">读取中…</div>';
     $('#folderSheet').hidden = false;
     const start = target?.cwd || S.conv?.cwd || '';
     loadFolderPickerDir(start).catch(async e => {
+      if (!start) return toast('读取目录失败：' + e.message, 'err');
       try {
         if (await loadFolderPickerDir('')) toast('原文件夹不可用，已切到位置列表', 'err');
-      } catch {
-        $('#folderBrowser').innerHTML = '';
-        renderFolderPicker();
-        toast('读取目录失败：' + e.message, 'err');
+      } catch (err) {
+        toast('读取目录失败：' + err.message, 'err');
       }
     });
   }
@@ -9988,11 +10000,12 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   function closeNewFolderDialog() {
+    creatingFolder = null;
     $('#newFolderSheet').hidden = true;
   }
 
   function updateNewFolderButton() {
-    $('#newFolderCreate').disabled = !$('#newFolderName').value.trim();
+    $('#newFolderCreate').disabled = !!creatingFolder || !$('#newFolderName').value.trim();
   }
 
   async function createNewFolder() {
@@ -10007,43 +10020,71 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
     const btn = $('#newFolderCreate');
     if (btn.disabled) return;
+    const request = creatingFolder = {};
+    const view = folderReadSeq;
     btn.disabled = true;
+    let data;
     try {
-      const data = await api('/api/fs/mkdir', {
+      data = await api('/api/fs/mkdir', {
         method: 'POST',
         body: JSON.stringify({ path: S.pickPath, name })
       });
-      closeNewFolderDialog();
-      await loadFolderPickerDir(data.path || S.pickPath);
-      toast('文件夹已创建');
+      if (!data.ok || !data.path) throw new Error('未确认新建的文件夹');
     } catch (e) {
-      toast(e.message, 'err');
+      if (request !== creatingFolder) return;
+      creatingFolder = null;
       updateNewFolderButton();
+      toast(e.message, 'err');
+      return;
     }
+    if (request !== creatingFolder || view !== folderReadSeq || $('#newFolderSheet').hidden) return;
+    closeNewFolderDialog();
+    loadFolderPickerDir(data.path).then(ok => { if (ok) toast('文件夹已创建'); })
+      .catch(e => toast('读取失败：' + e.message, 'err'));
   }
 
   async function loadFolderPickerDir(p) {
     const seq = ++folderReadSeq;
-    let data;
-    try { data = await api('/api/fs?path=' + encodeURIComponent(p || '')); }
-    catch (e) { if (seq === folderReadSeq && !$('#folderSheet').hidden) throw e; return false; }
-    if (seq !== folderReadSeq || $('#folderSheet').hidden) return false;
-    S.pickPath = data.path || '';
-    S.pickParent = data.parent || null;
-    S.pickEntries = (data.entries || []).filter(e => e.isDir && !e.hidden);
-    S.pickQuick = data.quick || [];
+    const current = () => seq === folderReadSeq && !$('#folderSheet').hidden;
+    // 请求一发出就撤掉上个目录的操作，只有本次读取成功才能新建或移动。
+    S.pickPath = '';
+    S.pickParent = null;
+    S.pickEntries = [];
+    $('#folderPath').textContent = p || '读取中…';
+    $('#folderUp').disabled = $('#folderNew').disabled = $('#folderUse').disabled = true;
+    $('#folderBrowser').innerHTML = '<div class="pc-empty">读取中…</div>';
+    try {
+      const data = await api('/api/fs?path=' + encodeURIComponent(p || ''));
+      if (!current()) return false;
+      if (data.error || typeof data.path !== 'string' || !Array.isArray(data.entries)
+          || (p && !sameFolder(p, data.path))) throw new Error(data.error || '未确认目标目录');
+      S.pickEntries = data.entries.filter(e => e?.isDir && e.path && !e.hidden);
+      S.pickQuick = Array.isArray(data.quick) ? data.quick : [];
+      S.pickParent = data.parent || null;
+      S.pickPath = data.path;
+    } catch (e) {
+      if (!current()) return false;
+      renderFolderPicker(p);
+      throw e;
+    }
     renderFolderPicker();
     return true;
   }
 
-  function renderFolderPicker() {
-    $('#folderPath').textContent = S.pickPath || (IS_PHONE_LOCAL ? '手机存储位置' : '此电脑（选择磁盘）');
+  function renderFolderPicker(failedPath = null) {
+    $('#folderPath').textContent = failedPath || S.pickPath || (IS_PHONE_LOCAL ? '手机存储位置' : '此电脑（选择磁盘）');
     $('#folderUp').disabled = folderPickerParent() === null;
     $('#folderNew').disabled = !S.pickPath;
     $('#folderUse').disabled = !S.pickPath;
 
     const box = $('#folderBrowser');
     box.innerHTML = '';
+    if (failedPath !== null) {
+      const retry = el('button', 'pc-row', '读取失败，点此重试');
+      retry.type = 'button';
+      retry.onclick = () => loadFolderPickerDir(failedPath).catch(e => toast('读取失败：' + e.message, 'err'));
+      box.appendChild(retry);
+    }
 
     if (moveTarget) {
       const folders = (S.boot?.folders || []).filter(f => f?.path && f.exists !== false);
@@ -10072,6 +10113,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
     }
 
+    if (failedPath !== null) return;
     if (S.pickPath) box.appendChild(el('div', 'pc-group', '文件夹'));
     if (!S.pickEntries.length) {
       box.appendChild(el('div', 'pc-empty', '这个文件夹里没有子文件夹'));
@@ -10108,6 +10150,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       cancelPress();
       timer = setTimeout(() => {
         timer = 0;
+        if (!row.isConnected || $('#folderSheet').hidden) return;
         longPressed = true;
         askDeleteFolder(targetPath, name, created);
       }, 650);
@@ -10139,11 +10182,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
     const label = name ? `${name}\n${targetPath}` : targetPath;
     if (!window.confirm(`删除文件夹？\n\n${label}\n\n里面的文件、子文件夹和相关对话会一起删除，无法恢复。`)) return;
+    const view = folderReadSeq;
     try {
       const data = await api('/api/fs/delete', {
         method: 'POST',
         body: JSON.stringify({ path: targetPath })
       });
+      if (view !== folderReadSeq) return;
+      if (!data.ok) throw new Error('未确认文件夹删除结果');
       const n = Number(data && data.removedConversations) || 0;
       toast(n ? `文件夹和 ${n} 个对话已删除` : '文件夹已删除');
       await loadFolderPickerDir(S.pickPath);
@@ -10159,8 +10205,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
     const target = moveTarget;
     if (!target) {
-      if (await newConversation(cwd)) closeFolderPicker();
-      return;
+      return newConversation(cwd);
     }
     if (target.saving) return;
     if (sameFolder(cwd, target.cwd)) { closeFolderPicker(); return; }
@@ -10185,24 +10230,47 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
   }
 
+  async function createConversationId(cwd) {
+    const data = await api('/api/conversation', { method: 'POST', body: JSON.stringify({ cwd }) });
+    // 直接打开已确认的会话，列表与 conv_created 共用后台刷新，不让慢列表阻塞新对话。
+    scheduleBootRefresh();
+    if (typeof data.id !== 'string' || !data.id.trim() || data.ok === false) {
+      throw new Error('新建结果未确认，请先核对对话列表');
+    }
+    return data.id;
+  }
+
+  function dismissSheetBeforeNavigation(id, close) {
+    // 弹层关闭会自动 history.back()。先等它退栈，以免把刚打开的对话退掉。
+    const done = history.state?.sheet === id
+      ? new Promise(resolve => window.addEventListener('popstate', resolve, { once: true })) : null;
+    close();
+    return done;
+  }
+
   async function newConversation(cwd) {
+    if (pendingCreation || $('#sheet').hidden) return;
     cwd = String(cwd || '').trim();
     if (!cwd) {
       toast('请选择一个工作文件夹', 'err');
-      return false;
+      return;
     }
+    const request = pendingCreation = {};
+    const view = S.loadSeq;
+    const picker = !$('#folderSheet').hidden;
+    const folder = folderReadSeq;
+    const current = () => pendingCreation === request && view === S.loadSeq;
     try {
-      const data = await api('/api/conversation', {
-        method: 'POST',
-        body: JSON.stringify({ cwd })
-      });
-      closeSheet();
-      await loadBoot();
-      openConv(data.id);
-      return true;
+      const id = await createConversationId(cwd);
+      if (!current() || $('#sheet').hidden || folderReadSeq !== folder) return;
+      if (picker) await dismissSheetBeforeNavigation('folderSheet', closeFolderPicker);
+      if (!current() || $('#sheet').hidden) return;
+      await dismissSheetBeforeNavigation('sheet', closeSheet);
+      if (current()) void openConv(id);
     } catch (e) {
-      toast(e.message, 'err');
-      return false;
+      if (current() && !$('#sheet').hidden) toast(e.message, 'err');
+    } finally {
+      if (pendingCreation === request) pendingCreation = null;
     }
   }
 
@@ -10607,9 +10675,13 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (!id) return;
     closeDeleteConfirm();
     try {
-      await api('/api/conversation?id=' + encodeURIComponent(id), { method: 'DELETE' });
+      const reply = await api('/api/conversation?id=' + encodeURIComponent(id), { method: 'DELETE' });
+      if (reply?.ok !== true) {
+        scheduleBootRefresh();
+        throw new Error('删除结果未确认，已保留草稿，请先核对对话列表');
+      }
       const wasCurrent = S.convId === id;
-      S.deleteId = null;
+      if (S.deleteId === id) S.deleteId = null;
       if (wasCurrent) {
         closeChatSettings();
         closeChat(false);
@@ -11040,6 +11112,27 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
     });
 
+    const scrollDown = $('#scrollDown');
+    const messages = $('#messages');
+    function updateScrollDown(gap = messages.scrollHeight - messages.scrollTop - messages.clientHeight) {
+      const hide = !S.conv || messages.clientHeight < 54 || gap <= 2;
+      if (scrollDown.hidden !== hide) scrollDown.hidden = hide;
+    }
+    // 保留输入框焦点，避免键盘收起后再次改变消息区高度。
+    scrollDown.addEventListener('mousedown', e => e.preventDefault());
+    scrollDown.addEventListener('click', () => {
+      if (!S.conv || mobileQuoteNote?.mode === 'edit') return;
+      scrollDown.hidden = true;
+      lastUserScrollAt = 0;
+      scrollVelocity = 0;
+      scrollHoldUntil = 0;
+      if (S.needsHistoryRender) renderMessages(true);
+      else forceScrollBottom();
+    });
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(() => updateScrollDown()).observe(messages);
+    }
+
     $('#messages').addEventListener('touchstart', () => {
       holdAutoScroll();
       markUserScroll();
@@ -11065,7 +11158,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const recentUserScroll = Date.now() - lastUserScrollAt < 1200;
       const movedUp = top < lastScrollTop;
       // 小幅上滑也表示用户在看过程；只有真正滑回底部才恢复跟随。
-      const atBottom = m.scrollHeight - top - m.clientHeight <= 2;
+      const bottomGap = m.scrollHeight - top - m.clientHeight;
+      const atBottom = bottomGap <= 2;
+      updateScrollDown(bottomGap);
       if (recentUserScroll && movedUp && !atBottom) readingHistory = true;
       if (atBottom) {
         readingHistory = false;
@@ -11371,6 +11466,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const el = open[open.length - 1];
       if (el.id === 'imgViewer') closeImageViewer();
       else if (el.id === 'diffSheet') closeDiffSheet();
+      else if (el.id === 'newFolderSheet') closeNewFolderDialog();
+      else if (el.id === 'folderSheet') closeFolderPicker();
       else if (el.id === 'agentSheet') closeAgentSheet();
       else if (el.id === 'statusSheet') closeStatusSheet();
       else if (el.id === 'mobileQuoteNote') closeMobileQuoteNote();

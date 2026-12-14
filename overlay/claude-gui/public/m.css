@@ -305,6 +305,23 @@ html[data-theme="light"] .sheet.conv-actions { background: transparent; }
   -webkit-overflow-scrolling: touch;
 }
 
+/* 锚定在消息区下沿，键盘、任务栏和多行输入框改变高度时一起移动。 */
+.scroll-down-anchor { position: relative; flex: 0 0 0; z-index: 4; }
+#scrollDown {
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: 10px;
+  width: 36px; height: 36px; padding: 0; display: grid; place-items: center;
+  border-radius: 50%; border: 1px solid var(--line);
+  color: var(--text); background: var(--panel); box-shadow: 0 2px 8px rgba(0, 0, 0, .2);
+  touch-action: manipulation;
+}
+#scrollDown::before { content: ""; position: absolute; inset: -4px; border-radius: 50%; }
+#scrollDown:active { background: var(--panel-2); }
+#scrollDown:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#scrollDown svg {
+  width: 18px; height: 18px; fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+
 /* 新对话空状态：和客户端一致，展示图标、说明与当前文件夹 */
 .chat-empty {
   flex: 1 0 auto;
