@@ -5009,6 +5009,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       return;
     }
     panel._viewId = agentId;
+    const view = S.loadSeq;
     const seq = (panel._timelineSeq || 0) + 1;
     panel._timelineSeq = seq;
     panel._timelineLoading = true;
@@ -5016,12 +5017,17 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     try {
       const data = await api('/api/subagent-timeline?conv=' + encodeURIComponent(S.convId) +
         '&agent=' + encodeURIComponent(agentId));
-      if (seq !== panel._timelineSeq) return;
+      if (seq !== panel._timelineSeq || view !== S.loadSeq || !panel._open) return;
+      if (!Array.isArray(data.steps) || (data.agentId && data.agentId !== agentId)) {
+        throw new Error('子代理记录不完整');
+      }
       panel._timeline = data;
       renderSubagentTimelineMobile(panel);
     } catch (e) {
-      if (seq !== panel._timelineSeq || !panel._open) return;
+      if (seq !== panel._timelineSeq || view !== S.loadSeq || !panel._open) return;
       if (e.status === 404 && e.message === '未知接口') S.subagentTimelineApi = false;
+      if (S.subagentTimelineApi && panel._timeline && panel._renderedAgent === agentId) return;
+      panel._renderedAgent = null;
       panel._body.textContent = S.subagentTimelineApi ? '读取子代理记录失败：' + e.message : '当前服务仅提供子代理摘要';
     } finally {
       if (seq === panel._timelineSeq) panel._timelineLoading = false;
@@ -5110,7 +5116,42 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       body.textContent = '读取中…';
       return;
     }
-    const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 48;
+    const data = panel._timeline;
+    const agent = data.agent || S.subagentById.get(data.agentId);
+    const title = agent ? subagentDisplayNameMobile(agent) : '';
+    const steps = data.steps;
+    const children = steps.filter(s => s.type === 'tool' && s.id).map(s => {
+      const child = S.subagentByToolId.get(s.id);
+      return child && [child.agentId, child.description, child.agentType];
+    });
+    const signature = JSON.stringify([title, data.prompt, data.dropped, steps, children]);
+    const sameAgent = !panel._startAtTop && panel._renderedAgent === panel._viewId;
+    if (sameAgent && signature === panel._renderedSignature) {
+      if (panel._agentSheet) updateAgentSheetHeaderMobile();
+      return;
+    }
+    const top = body.scrollTop;
+    const nearBottom = body.scrollHeight - top - body.clientHeight < 48;
+    const expanded = new Map();
+    const standalone = new Set();
+    if (sameAgent) {
+      for (const det of body.querySelectorAll('details[open]')) {
+        expanded.set(det._foldKey, det.querySelector(':scope > pre')?.scrollTop || 0);
+        if (det.parentElement.classList.contains('sa-thinking') && !det.closest('.sa-group')) {
+          standalone.add(det._foldKey);
+        }
+      }
+    }
+    // 工具按调用 ID 对齐，其它步骤用包含已截去前缀的序号。追加结果不会挤错后面的展开项。
+    const stepKeys = new Map(steps.map((step, i) => [step,
+      step.type === 'tool' && step.id ? 'tool:' + step.id :
+        step.type + ':' + ((Number(data.dropped) || 0) + i) + ':' + (step.ts || '')]));
+    const stepNode = step => {
+      const node = subagentStepNodeMobile(step, panel);
+      const fold = node.querySelector('details.sa-fold');
+      if (fold) fold._foldKey = stepKeys.get(step);
+      return node;
+    };
     body.innerHTML = '';
     if (panel._back && panel._back.length) {
       const prev = panel._back[panel._back.length - 1];
@@ -5126,20 +5167,19 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       };
       body.appendChild(back);
     }
-    const data = panel._timeline;
-    const agent = data.agent || S.subagentById.get(data.agentId);
-    const title = agent ? subagentDisplayNameMobile(agent) : '';
     if (title) body.appendChild(el('div', 'sa-note', title));
-    if (data.prompt) appendSubagentFoldMobile(body, '任务说明 · ' + String(data.prompt).length + ' 字', String(data.prompt));
+    if (data.prompt) {
+      appendSubagentFoldMobile(body, '任务说明 · ' + String(data.prompt).length + ' 字', String(data.prompt));
+      body.lastElementChild._foldKey = 'prompt';
+    }
     if (data.dropped) {
       body.appendChild(el('div', 'sa-empty', panel._summaryOnly
         ? '记录过长，已省略更早的 ' + data.dropped + ' 步（含工具调用）'
         : '已省略更早的 ' + data.dropped + ' 步'));
     }
-    const steps = Array.isArray(data.steps) ? data.steps : [];
     if (!panel._summaryOnly) {
       if (!steps.length) body.appendChild(el('div', 'sa-empty', '还没有可显示的步骤（子代理可能刚开始运行）'));
-      for (const step of steps) body.appendChild(subagentStepNodeMobile(step, panel));
+      for (const step of steps) body.appendChild(stepNode(step));
     } else {
       // 详情页把工具合并成「运行了命令」；正文和思考保持可见
       const hasContent = steps.some(step => step && (step.type === 'text' || step.type === 'thinking' ||
@@ -5150,14 +5190,17 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const flush = () => {
         if (pending.length) {
           if (pending.length === 1) {
-            body.appendChild(subagentStepNodeMobile(pending[0], panel));
+            body.appendChild(stepNode(pending[0]));
           } else {
             const det = el('details', 'sa-group');
             const sm = el('summary');
             const chars = pending.reduce((n, s) => n + (Number(s.chars) || String(s.text || '').length), 0);
             sm.textContent = '思考过程 · ' + pending.length + ' 步 · ' + chars + ' 字';
             const box = el('div', 'sa-group-body');
-            for (const s of pending) box.appendChild(subagentStepNodeMobile(s, panel));
+            det._foldKey = 'group:' + stepKeys.get(pending[0]);
+            // 已展开的单步思考随后变成一组，保持可见；用户手动关掉的组不会被重新打开。
+            if (pending.some(s => standalone.has(stepKeys.get(s)))) det.open = true;
+            for (const s of pending) box.appendChild(stepNode(s));
             det.append(sm, box);
             body.appendChild(det);
           }
@@ -5169,7 +5212,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           const sm = el('summary');
           sm.textContent = toolTitle;
           const box = el('div', 'sa-group-body');
-          for (const s of pendingTools) box.appendChild(subagentStepNodeMobile(s, panel));
+          det._foldKey = 'group:' + stepKeys.get(pendingTools[0]);
+          for (const s of pendingTools) box.appendChild(stepNode(s));
           det.append(sm, box);
           body.appendChild(det);
         }
@@ -5179,7 +5223,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       for (const step of steps) {
         if (step.type === 'text' || step.type === 'image') {
           flush();
-          body.appendChild(subagentStepNodeMobile(step, panel));
+          body.appendChild(stepNode(step));
         } else if (step.type === 'thinking') {
           pending.push(step);
         } else if (step.type === 'tool') {
@@ -5188,12 +5232,20 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
       flush();
     }
+    for (const det of body.querySelectorAll('details')) {
+      if (!expanded.has(det._foldKey)) continue;
+      det.open = true;
+      const pre = det.querySelector(':scope > pre');
+      if (pre) pre.scrollTop = expanded.get(det._foldKey);
+    }
+    panel._renderedAgent = panel._viewId;
+    panel._renderedSignature = signature;
     if (panel._startAtTop) {
       body.scrollTop = 0;
       panel._startAtTop = false;
     } else if (nearBottom) {
       body.scrollTop = body.scrollHeight;
-    }
+    } else body.scrollTop = top;
     if (panel._agentSheet) updateAgentSheetHeaderMobile();
   }
 
@@ -5228,20 +5280,27 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (force) S.subagentRefreshQueued = true;
       return;
     }
-    S.subagentFetching = true;
+    const request = S.subagentFetching = {};
     const id = S.convId;
+    const view = S.loadSeq;
     try {
       const data = await api('/api/subagents?conv=' + encodeURIComponent(id));
-      if (S.convId !== id) return;
+      if (S.convId !== id || S.loadSeq !== view || !Array.isArray(data.agents)) return;
       S.subagentEnabled = true;
+      // 普通单智能体任务仍照常探测。新旧都为空时无需重写所有历史轮次的用量。
+      if (!force && !S.agentSheetOpen && !S.status.open && !data.agents.length && !S.subagents.length &&
+          !Object.keys(S.subagentUsageByTool).length && !Object.keys(data.usageByTool || {}).length &&
+          !Object.keys(data.usageByAgent || {}).length) return;
       ingestSubagentDataMobile(data);
     } catch (e) {
-      if (e.status === 404 && e.message === '未知接口') S.subagentSummaryApi = false;
+      if (S.loadSeq === view && e.status === 404 && e.message === '未知接口') S.subagentSummaryApi = false;
     } finally {
-      S.subagentFetching = false;
-      if (S.subagentRefreshQueued) {
-        S.subagentRefreshQueued = false;
-        scheduleSubagentPollMobile(200);
+      if (S.subagentFetching === request) {
+        S.subagentFetching = false;
+        if (S.subagentRefreshQueued) {
+          S.subagentRefreshQueued = false;
+          scheduleSubagentPollMobile(200);
+        }
       }
     }
   }
@@ -7369,6 +7428,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   // HTTP 历史和 SSE 并行到达。仅把快照之后的变化补进数据，避免重复派发通知或操作 DOM。
   function rebaseSnapshot(request, data) {
     if (data.id !== S.convId || !Array.isArray(data.messages)) throw new Error('对话数据不完整，请重试');
+    rememberLiveSnapshot(data.live);
     if (request.folder !== currentFolderEvent && currentFolderEvent) data.cwd = currentFolderEvent.cwd;
     for (const field of settingFields) {
       const event = currentSettings[field];
@@ -7464,13 +7524,25 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   let statePollRequest = null;
   let currentFolderEvent = null;
 
+  // 只有实际收到过的完整快照可用于条件轮询；SSE 局部合并不能充当一次完整读取。
+  const liveSnapshotSequences = new WeakMap();
+  function rememberLiveSnapshot(live, current = live) {
+    if (typeof live?.turnId === 'string' && live.turnId && Number.isSafeInteger(live.seq) && live.seq >= 0 &&
+        Array.isArray(live.users) && Array.isArray(live.blocks)) liveSnapshotSequences.set(current, live.seq);
+  }
+
   async function readPolledState(stateOnly = false) {
     if (statePollRequest) return;
     const conversation = S.conv;
     const stream = S.es;
     const eventRevision = currentEventRevision;
+    const live = S.live;
+    const known = !stateOnly && S.running && !S.needsResumeSync && !snapshotRequest?.resuming &&
+      conversation?.id === S.convId && live && liveSnapshotSequences.has(live) &&
+      liveSnapshotSequences.get(live) === live.seq
+      ? '&knownTurnId=' + encodeURIComponent(live.turnId) + '&knownSeq=' + live.seq : '';
     const request = api('/api/conversation?id=' + encodeURIComponent(S.convId) +
-      '&limit=1&light=1' + MOBILE_COMPACT + (stateOnly ? '&stateOnly=1' : '&liveOnly=1'), { timeout: 8000 });
+      '&limit=1&light=1' + MOBILE_COMPACT + (stateOnly ? '&stateOnly=1' : '&liveOnly=1' + known), { timeout: 8000 });
     statePollRequest = request;
     try {
       const data = await request;
@@ -7577,14 +7649,19 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const live = data.live;
       if (!live) return;
       const seq = Number.isFinite(live.seq) ? live.seq : -1;
-      if (seq >= 0 && ((seq === lastLiveSeq && live.turnId === lastLiveTurn) ||
-          (seq === S.live?.seq && live.turnId === S.live.turnId))) return;
+      if (seq >= 0 && seq === S.live?.seq && live.turnId === S.live.turnId) {
+        // SSE 已合并到同一序号，首次用完整响应核对后才允许后续省略。
+        rememberLiveSnapshot(live, S.live);
+        return;
+      }
+      if (seq >= 0 && seq === lastLiveSeq && live.turnId === lastLiveTurn) return;
       lastLiveSeq = seq;
       lastLiveTurn = live.turnId;
 
       const oldPerm = S.pendingPerm;
       const oldAsk = S.pendingAsk;
       S.running = true;
+      rememberLiveSnapshot(live);
       S.live = live;
       S.pendingPerm = live.permission || null;
       S.pendingAsk = live.ask || null;
@@ -9487,10 +9564,26 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     });
   }
 
+  // 同一对话可以连续选图；发送只等待点击前已开始的批次。
+  const imageBatches = new Map();
   async function addImageFiles(files) {
     const convId = S.convId;
     const list = [...(files || [])].filter(f => f && /^image\//.test(f.type));
     if (!convId || !list.length) return;
+    const batches = imageBatches.get(convId) || new Set();
+    imageBatches.set(convId, batches);
+    const batch = { items: [], failed: false };
+    batches.add(batch);
+    try {
+      batch.done = prepareImageBatch(convId, list, batch);
+      await batch.done;
+    } finally {
+      batches.delete(batch);
+      if (!batches.size) imageBatches.delete(convId);
+    }
+  }
+
+  async function prepareImageBatch(convId, list, batch) {
     let skipped = 0;
     for (const file of list) {
       try {
@@ -9508,11 +9601,13 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           { text: '', images: [], refs: [], files: [], quotes: [] });
         const target = long ? draft.files : draft.images;
         if (target.length >= (long ? MAX_PENDING_FILES : MAX_PENDING_IMAGES)) {
+          batch.failed = true;
           if (long && visible) toast(`最多 ${MAX_PENDING_FILES} 个文件`, 'err');
           if (!long) skipped++;
           continue;
         }
         target.push(item);
+        batch.items.push(item);
         storeDraft(convId, draft);
         if (visible) {
           if (long) {
@@ -9526,9 +9621,11 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           updateSendState();
         }
       } catch (e) {
+        batch.failed = true;
         if (S.convId === convId) toast('图片读取失败：' + (file.name || '未知文件'), 'err');
       }
     }
+    if (skipped) batch.failed = true;
     if (skipped && S.convId === convId) toast(`最多 ${MAX_PENDING_IMAGES} 张图片，多余的已忽略`, 'err');
     if (S.convId === convId) storeDraft(convId, composerDraft());
     persistDraftNow(convId, true);
@@ -9635,10 +9732,11 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const sendConvId = S.convId;
     if (!sendConvId || S.sending) return;
     const sent = composerDraft();
-    const { refs, files, quotes } = sent;
+    const batches = [...(imageBatches.get(sendConvId) || [])];
+    const { refs, quotes } = sent;
+    let files = sent.files;
     const text = sent.text.trim();
-    const images = sent.images.map(x => ({ media_type: x.media_type, data: x.data }));
-    if (!text && !images.length && !refs.length && !files.length && !quotes.length) return;
+    if (!text && !sent.images.length && !refs.length && !files.length && !quotes.length && !batches.length) return;
     const seq = S.loadSeq;
     const sameView = () => S.convId === sendConvId && S.loadSeq === seq;
     const sentPreview = composerSpace ? imgView : null;
@@ -9651,6 +9749,16 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     S.sends.set(sendConvId, send);
     updateSendState();
     try {
+      if (batches.length) {
+        await Promise.all(batches.map(batch => batch.done));
+        if (!sameView()) return;
+        if (batches.some(batch => batch.failed)) throw new Error('有图片未能加入，消息未发送，请核对附件');
+        // 长截图走文件通道。按引用匹配，既不重复首张，也不带上等待期间新选的内容。
+        const selected = new Set([...sent.images, ...files, ...batches.flatMap(batch => batch.items)]);
+        sent.images = S.pendingImages.filter(item => selected.has(item));
+        files = sent.files = S.pendingFiles.filter(item => selected.has(item));
+      }
+      const images = sent.images.map(x => ({ media_type: x.media_type, data: x.data }));
       if (S.needsResumeSync) await resumeSync(true);
       if (!sameView()) return;
       if (S.needsHistoryRender) renderMessages(true);
@@ -10494,6 +10602,15 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       ['low', 'medium', 'high', 'xhigh', 'max'];
   }
 
+  // 已有对话未指定模型时跟随 CLI。旧版没有 envModel，沿用桌面端的角色回退。
+  function conversationModelMobile() {
+    const settings = S.boot?.settings || {};
+    if (S.conv?.model) return S.conv.model;
+    if (settings.envModel != null) return settings.envModel;
+    return settings.availableModels?.find(m => m.roles?.includes('默认'))?.id ||
+      (!settings.defaultModelChoice && settings.defaultModel) || '';
+  }
+
   function currentEffortValue() {
     const settings = S.boot?.settings || {};
     return (S.conv ? S.conv.effort : settings.defaultEffort) || settings.envEffort || '';
@@ -10625,7 +10742,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
     const model = $('#setModel');
     if (values.model === chatSettingsBase.model) {
-      const id = S.conv.model || settings.defaultModel || model.options[0]?.value || '';
+      const id = conversationModelMobile();
       if (id && ![...model.options].some(o => o.value === id)) model.add(new Option(id, id));
       chatSettingsBase.model = model.value = id;
       updateModelDisplay();
@@ -10658,7 +10775,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       value: m.id,
       label: m.id
     }));
-    const modelVal = S.conv.model || settings.defaultModel || (models[0] && models[0].value) || '';
+    const modelVal = conversationModelMobile();
     if (modelVal && !models.some(m => m.value === modelVal)) {
       models.unshift({ value: modelVal, label: modelVal });
     }

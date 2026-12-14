@@ -65,7 +65,7 @@ public final class LocalEngine {
             "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/" + ROOTFS_NAME
     };
     private static final int SERVER_PORT = 4712;
-    private static final int ASSET_VERSION = 230;
+    private static final int ASSET_VERSION = 231;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
     private static final String FALLBACK_CLAUDE_VERSION = "2.1.346";
@@ -97,7 +97,8 @@ public final class LocalEngine {
     private static Thread watchThread;
     private static Process tsProxyProcess;
     private static Thread tsWatchThread;
-    private static boolean tsProxyRunning;
+    private static volatile boolean tsProxyRunning;
+    static final TailscaleActions tsSettings = new TailscaleActions();
     private static volatile String tsProxyEffectiveDerp;
     private static final Object TS_LOCK = new Object();
     private static volatile boolean installing;
@@ -1642,11 +1643,18 @@ public final class LocalEngine {
 
     /** 启动内置 tsnet 代理，等它真正连上 tailnet 再返回。 */
     public static void startTailscaleProxy(Context c, Listener listener) throws Exception {
-        startTailscaleProxy(c, listener, 1);
+        startTailscaleProxy(c, listener, 1, tsSettings.lastStop());
     }
 
-    private static void startTailscaleProxy(Context c, Listener listener, int attempt) throws Exception {
+    private static void checkTsStart(Context c, long lastStop) throws IOException {
+        // 预热可能在锁外已排队。停用后不再启动或重试，新的启用使用新的序号。
+        if (lastStop != tsSettings.lastStop() || !LocalConfig.tsEnabled(c))
+            throw new IOException("内置 Tailscale 启动已取消");
+    }
+
+    private static void startTailscaleProxy(Context c, Listener listener, int attempt, long lastStop) throws Exception {
         synchronized (TS_LOCK) {
+            checkTsStart(c, lastStop);
             if (!isInstalled(c)) throw new IOException("手机端环境尚未安装");
             String pcUrl = LocalConfig.tsPcUrl(c);
             String target = LocalConfig.tsTargetUrl(c);
@@ -1667,6 +1675,7 @@ public final class LocalEngine {
             // 否则用户改了电脑地址后仍在连旧目标。
             String derp = desiredDerp(c);
             JSONObject existing = tsStatus();
+            checkTsStart(c, lastStop);
             boolean canReuse = existing != null && existing.optBoolean("up", false)
                 && target.equals(existing.optString("target", ""));
             boolean policyChanged = canReuse && tsDerpPolicyChanged(c);
@@ -1722,6 +1731,7 @@ public final class LocalEngine {
             pb.redirectErrorStream(true);
             prepareProcess(pb, c);
             pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile(c)));
+            checkTsStart(c, lastStop);
             tsProxyProcess = pb.start();
             try {
                 tsProxyProcess.getOutputStream().close();
@@ -1734,6 +1744,7 @@ public final class LocalEngine {
             String last = "";
             while (System.currentTimeMillis() < deadline) {
                 JSONObject st = tsStatus();
+                checkTsStart(c, lastStop);
                 if (st != null) {
                     if (st.optBoolean("up", false)) {
                         tsProxyRunning = true;
@@ -1755,7 +1766,7 @@ public final class LocalEngine {
                             log(c, "内置 Tailscale 连接失败，自动重试一次：" + err);
                             progress(listener, "内置 Tailscale 连接失败，正在自动重试…");
                             sleepBeforeTsRetry(c);
-                            startTailscaleProxy(c, listener, attempt + 1);
+                            startTailscaleProxy(c, listener, attempt + 1, lastStop);
                             return;
                         }
                         throw new IOException("内置 Tailscale 连接失败：" + err);
@@ -1769,7 +1780,7 @@ public final class LocalEngine {
                         log(c, "内置 Tailscale 进程退出，自动重试一次");
                         progress(listener, "内置 Tailscale 启动失败，正在自动重试…");
                         sleepBeforeTsRetry(c);
-                        startTailscaleProxy(c, listener, attempt + 1);
+                        startTailscaleProxy(c, listener, attempt + 1, lastStop);
                         return;
                     }
                     throw new IOException(msg);
@@ -1781,7 +1792,7 @@ public final class LocalEngine {
                 log(c, "内置 Tailscale 连接超时（" + (timeout / 1000) + "s），自动重试一次");
                 progress(listener, "内置 Tailscale 连接超时，正在自动重试…");
                 sleepBeforeTsRetry(c);
-                startTailscaleProxy(c, listener, attempt + 1);
+                startTailscaleProxy(c, listener, attempt + 1, lastStop);
                 return;
             }
             throw new IOException("内置 Tailscale 连接超时（" + (timeout / 1000) + "s）" + (last.isEmpty() ? "" : "：" + last));
@@ -1873,13 +1884,17 @@ public final class LocalEngine {
                     // 用本地状态接口判断它是否还活着。
                     JSONObject st = tsStatus();
                     if (st == null || !st.optBoolean("up", false)) {
-                        tsProxyRunning = false;
+                        synchronized (TS_LOCK) {
+                            if (tsWatchThread == Thread.currentThread()) tsProxyRunning = false;
+                        }
                         return;
                     }
                     continue;
                 }
                 if (!p.isAlive()) {
-                    tsProxyRunning = false;
+                    synchronized (TS_LOCK) {
+                        if (tsWatchThread == Thread.currentThread()) tsProxyRunning = false;
+                    }
                     return;
                 }
             }

@@ -2880,37 +2880,41 @@ public class MainActivity extends Activity {
                 LocalConfig.setTsDerp(this, newDerp);
                 LocalConfig.setTsEnabled(this, true);
                 Toast.makeText(this, "正在启动内置 Tailscale…", Toast.LENGTH_SHORT).show();
-                new Thread(() -> {
-                    try {
-                        if (derpChanged && LocalEngine.isTailscaleProxyRunning()) {
-                            LocalEngine.stopTailscaleProxy(MainActivity.this);
-                        }
-                        LocalEngine.startTailscaleProxy(MainActivity.this,
-                            line -> LocalEngine.log(MainActivity.this, line));
-                        runOnUiThread(() -> {
-                            Toast.makeText(MainActivity.this,
-                                "内置 Tailscale 已连接", Toast.LENGTH_SHORT).show();
-                            refreshHomeStatus();
-                            refreshSettingsDialogStatus();
-                        });
-                    } catch (Exception e) {
-                        LocalConfig.setTsEnabled(MainActivity.this, false);
-                        runOnUiThread(() -> {
-                            Toast.makeText(MainActivity.this,
-                                "内置 Tailscale 启动失败：" + e.getMessage(),
-                                Toast.LENGTH_LONG).show();
-                            refreshSettingsDialogStatus();
-                            showLogDialog();
-                        });
+                LocalEngine.tsSettings.submit(true, () -> {
+                    if (derpChanged && LocalEngine.isTailscaleProxyRunning()) {
+                        LocalEngine.stopTailscaleProxy(this);
                     }
-                }, "tsnet-start").start();
+                    LocalEngine.startTailscaleProxy(this, line -> LocalEngine.log(this, line));
+                }, this::runOnUiThread, failure -> {
+                    if (failure != null) LocalConfig.setTsEnabled(this, false);
+                    if (isFinishing() || isDestroyed()) return;
+                    if (failure == null) {
+                        Toast.makeText(this, "内置 Tailscale 已连接", Toast.LENGTH_SHORT).show();
+                        refreshHomeStatus();
+                        refreshSettingsDialogStatus();
+                    } else {
+                        Toast.makeText(this, "内置 Tailscale 启动失败：" + failure.getMessage(),
+                            Toast.LENGTH_LONG).show();
+                        refreshSettingsDialogStatus();
+                        showLogDialog();
+                    }
+                });
                 return true;
             },
             "停止", d -> {
                 LocalConfig.setTsEnabled(this, false);
-                LocalEngine.stopTailscaleProxy(this);
-                Toast.makeText(this, "内置 Tailscale 已停止", Toast.LENGTH_SHORT).show();
-                refreshHomeStatus();
+                LocalEngine.tsSettings.submit(false, () -> LocalEngine.stopTailscaleProxy(this),
+                    this::runOnUiThread, failure -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (failure == null) {
+                            Toast.makeText(this, "内置 Tailscale 已停止", Toast.LENGTH_SHORT).show();
+                        } else {
+                            Toast.makeText(this, "内置 Tailscale 停止失败：" + failure.getMessage(),
+                                Toast.LENGTH_LONG).show();
+                        }
+                        refreshHomeStatus();
+                        refreshSettingsDialogStatus();
+                    });
                 return true;
             },
             "取消", d -> true, MUTED, false, 0);

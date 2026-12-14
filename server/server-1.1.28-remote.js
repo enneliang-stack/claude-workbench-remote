@@ -3454,6 +3454,8 @@ class Runner {
       this.clearProcessWork();
       this.permMeta.clear();
       this.clearAsks();
+      // 手动停止只结束本轮。旧进程退出后再检查磁盘任务，不能回放用户消息或临时唤醒。
+      if (this.stopping && this.scheduleWatcher && !shuttingDown) retryScheduleStart(this.id, 1000);
       this.stopping = false;
       this.lastAssistantId = null;
       this.runUsage = null;
@@ -4502,14 +4504,16 @@ async function scanBootstrap(nextIndex) {
     return a.name.localeCompare(b.name, 'zh-CN');
   });
 
+  const cliModel = envModel();
   return {
     folders,
     stateSaveStatus,
     settings: {
       ...state.settings,
-      // defaultModel 是“实际生效”的默认模型；Choice 是用户显式选过的全局默认（可能为空）
-      defaultModel: state.settings.defaultModel || envModel(),
+      // 新建对话用工作台默认值，已有对话的空选择跟随 CLI。
+      defaultModel: state.settings.defaultModel || cliModel,
       defaultModelChoice: state.settings.defaultModel || '',
+      envModel: cliModel,
       availableModels: localModels(),
       envEffort: envEffort(),
       effortLevels: EFFORT_LEVELS
@@ -4693,7 +4697,9 @@ function retryScheduleStart(id, delay = 2000) {
   const timer = setTimeout(() => {
     scheduleRetries.delete(id);
     const conv = lookupConv(id);
-    if (!conv || !scheduledTasksIn(conv.cwd).some(t => registeredScheduledTask(t, id))) return;
+    if (shuttingDown || !conv || deletingConversations.has(id) || movingConversations.has(id) ||
+        state.conversations[id]?.pendingMove || folderBeingDeleted(conv.cwd) ||
+        !scheduledTasksIn(conv.cwd).some(t => isActiveScheduledTask(t, id))) return;
     activateSchedule(conv).catch(() => retryScheduleStart(id, 30000));
   }, delay);
   timer.unref?.();
@@ -5427,6 +5433,13 @@ async function handleApi(req, res, url) {
     if (stateOnly) return json(res, { id, cwd: conv.cwd, running: !!runners.get(id)?.busy, total });
     // 弱网补帧仍需准确的历史条数和上下文用量，无需整理最后一条历史消息或子代理。
     if (polling && compact && url.searchParams.get('liveOnly') === '1') {
+      // 只在客户端持有同一轮的完整快照时省去重复数据。结束、换轮和旧客户端仍返回原响应。
+      const current = runners.get(id);
+      if (current?.busy && current.live?.turnId && url.searchParams.get('knownTurnId') === current.live.turnId &&
+          url.searchParams.get('knownSeq') === String(current.seq)) {
+        return json(res, { id, cwd: conv.cwd, total, contextTokens, running: true,
+          streamSeq: current.seq, unchanged: true, live: null });
+      }
       return json(res, { id, cwd: conv.cwd, total, contextTokens, ...conversationLiveState(id, compact, lazyEdits) });
     }
     let start = 0;
