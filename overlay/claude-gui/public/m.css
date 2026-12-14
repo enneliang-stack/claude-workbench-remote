@@ -1640,18 +1640,20 @@ body { line-height: 1.58; }
   border: 1px solid var(--line); border-radius: 11px; background: var(--panel-2);
   scrollbar-width: none; -ms-overflow-style: none; outline: none;
   --table-fade-l: 0px; --table-fade-r: 0px;
+  --table-fade-l-soft: 0px; --table-fade-r-soft: 0px;
 }
 .table-scroll::-webkit-scrollbar { display: none; }
 .table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .table-wrap[data-scroll="right"] .table-scroll,
-.table-wrap[data-scroll="both"] .table-scroll { --table-fade-r: 44px; }
+.table-wrap[data-scroll="both"] .table-scroll { --table-fade-r: 54px; --table-fade-r-soft: 25px; }
 .table-wrap[data-scroll="left"] .table-scroll,
-.table-wrap[data-scroll="both"] .table-scroll { --table-fade-l: 44px; }
+.table-wrap[data-scroll="both"] .table-scroll { --table-fade-l: 54px; --table-fade-l-soft: 25px; }
 /* 自动轻弹只是从起点向右掀一下，不要跟着亮起左侧渐隐 */
-.table-wrap.is-hinting[data-scroll="both"] .table-scroll { --table-fade-l: 0px; }
+.table-wrap.is-hinting[data-scroll="both"] .table-scroll { --table-fade-l: 0px; --table-fade-l-soft: 0px; }
+/* 最外侧 25px 先淡到接近透明，给箭头留出浅色区域；其余 29px 再平滑过渡到正文 */
 .table-wrap[data-scroll] .table-scroll {
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--table-fade-l), #000 calc(100% - var(--table-fade-r)), transparent 100%);
-  mask-image: linear-gradient(to right, transparent 0, #000 var(--table-fade-l), #000 calc(100% - var(--table-fade-r)), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0, rgba(0, 0, 0, .14) var(--table-fade-l-soft), #000 var(--table-fade-l), #000 calc(100% - var(--table-fade-r)), rgba(0, 0, 0, .14) calc(100% - var(--table-fade-r-soft)), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, rgba(0, 0, 0, .14) var(--table-fade-l-soft), #000 var(--table-fade-l), #000 calc(100% - var(--table-fade-r)), rgba(0, 0, 0, .14) calc(100% - var(--table-fade-r-soft)), transparent 100%);
 }
 .table-wrap table { border-collapse: collapse; min-width: 100%; font-size: .88em; }
 .table-wrap th, .table-wrap td {
@@ -1676,8 +1678,8 @@ body { line-height: 1.58; }
   width: 18px; height: 18px; display: block; fill: none; stroke: currentColor;
   stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round;
 }
-.table-nav.next { right: 8px; }
-.table-nav.prev { left: 8px; }
+.table-nav.next { right: 2px; }
+.table-nav.prev { left: 2px; }
 .table-nav:active { transform: translateY(-50%) scale(.92); }
 .table-nav:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .table-wrap[data-scroll="right"] .table-nav.next,
