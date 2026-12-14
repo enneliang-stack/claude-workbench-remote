@@ -1,12 +1,12 @@
 {
-  "versionCode": 264,
-  "versionName": "2.4.223",
-  "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
-  "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
-  "fullVersionCode": 237,
-  "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.223/ClaudeWorkbench-slim.apk",
-  "slimSha256": "f9166d3b7a52b57e6a572c92a445462da000b0eb165b08c1d74307ebefe8b0c2",
+  "versionCode": 265,
+  "versionName": "2.4.224",
+  "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.224/ClaudeWorkbench-full.apk",
+  "sha256": "17efe2d6f46d9259f866961b51557d20cc558b6d830fbd0e3cf061a6d80b308d",
+  "fullVersionCode": 265,
+  "fullVersionName": "2.4.224",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.224/ClaudeWorkbench-slim.apk",
+  "slimSha256": "cf98cf9c365efc26f0f9ba717489815ae1e3d92a7ec5ce1c94c06c0446081074",
   "important": true,
-  "notes": "Android 2.4.223（重要更新）\n\n- 翻阅历史时可点下箭头回到底部。快速追问时保留上一轮的结论、停止提示和文件改动，改善长任务跨页和重连时的显示。\n- 打开对话、加载更早消息和回到底部时跳过不必要的旧页面测量。\n- 首段正文更早显示。停在底部且历史未变化时，减少长对话重绘，保留代码换行状态。\n- 减少引用会话、图片校验和历史查找的开销。避免迟到的进度让已结束的后台任务再次显示为运行中。\n- 连接电脑时请同时更新电脑客户端至 1.2.152。"
+  "notes": "Android 2.4.224（重要更新）\n\n- 完整包已内置 Claude Code 2.1.346。新用户安装后，进入「手机端」即可离线准备本机环境。\n- 已装环境的用户可直接升级精简包。已有 CLI 保持原版本，可在「设置与日志 → Claude Code CLI」单独更新。\n- 包含 2.4.223 的会话改进。上滑后可一键回到底部，连续追问保留上轮结论，长会话减少重复绘制。\n- 连接电脑时请同时更新电脑客户端至 1.2.152。"
 }

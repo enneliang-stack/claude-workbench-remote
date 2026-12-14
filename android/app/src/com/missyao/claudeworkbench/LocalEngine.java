@@ -66,13 +66,13 @@ public final class LocalEngine {
                     + ALPINE_VERSION + "-aarch64.tar.gz"
     };
     private static final int SERVER_PORT = 4712;
-    private static final int ASSET_VERSION = 227;
+    private static final int ASSET_VERSION = 228;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
-    private static final String FALLBACK_CLAUDE_VERSION = "2.1.332";
-    private static final long FALLBACK_CLAUDE_SIZE = 373170864L;
+    private static final String FALLBACK_CLAUDE_VERSION = "2.1.346";
+    private static final long FALLBACK_CLAUDE_SIZE = 323383592L;
     private static final String FALLBACK_CLAUDE_SHA256 =
-            "122dd3751257a9e769d8c08b19d16e45f3e86c43a09e18d7182fc01c81143246";
+            "316c7820a6f841eb7cffb2613ac39fe37d921d8e440a47d4b8f9c003c67ccbb5";
     private static final Object LOCK = new Object();
     private static final Object GUI_TOKEN_LOCK = new Object();
     private static String cachedGuiToken = "";
@@ -409,7 +409,7 @@ public final class LocalEngine {
         }
     }
 
-    /** 安装成功后删掉已经用不到的离线包副本，给手机省 180 MB 左右。 */
+    /** 安装成功后删掉已经用不到的离线包副本。 */
     private static void cleanupBundledAssets(Context c) {
         try {
             deleteTree(new File(activeAssets(c), "apk"));
@@ -693,7 +693,7 @@ public final class LocalEngine {
     /**
      * APK 内置的 Claude Code 原生包。放在 assets/phone/claude-musl.tgz，
      * 安装时复制到 /opt/workbench，再用 proot 里的 tar 解出 package/claude。
-     * 这样首次安装不需要从 GCS 下 356 MB，国内也不用挂 VPN。
+     * 首次安装时直接使用内置的离线包。
      */
     private static boolean installBundledClaude(Context c, Listener listener, File bin) throws IOException {
         File tgz = new File(activeAssets(c), "claude-musl.tgz");
@@ -715,7 +715,7 @@ public final class LocalEngine {
                 try {
                     writeFile(cliVersionFile(c), installed);
                 } catch (IOException ignored) { /* ignore */ }
-                // 安装完成后删掉 144 MB 压缩包；APK 里仍有，重装时会重新复制。
+                // 安装完成后删掉压缩包；APK 里仍有，重装时会重新复制。
                 tgz.delete();
                 log(c, "内置 Claude Code 已安装：" + out.trim());
                 progress(listener, "内置 Claude Code 已安装");
