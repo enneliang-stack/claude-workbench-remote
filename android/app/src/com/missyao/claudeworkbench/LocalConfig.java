@@ -26,6 +26,9 @@ import java.nio.charset.StandardCharsets;
  */
 public final class LocalConfig {
     private static final String PREFS = "local";
+    // 新进程启动时 startServer 总会同步。热进入只处理本进程里尚未落到 CLI 的设置。
+    private static volatile long settingsRevision;
+    private static volatile long appliedRevision;
 
     public static final String DEFAULT_BASE_URL = "https://api.deepseek.com/anthropic";
     public static final String DEFAULT_MODEL = "deepseek-flash[1m]";
@@ -71,13 +74,18 @@ public final class LocalConfig {
         return !apiKey(c).isEmpty();
     }
 
-    public static void save(Context c, String apiKey, String baseUrl, String model, String effort) {
+    public static synchronized void save(Context c, String apiKey, String baseUrl, String model, String effort) {
         prefs(c).edit()
             .putString("api_key", apiKey == null ? "" : apiKey.trim())
             .putString("base_url", baseUrl == null ? DEFAULT_BASE_URL : baseUrl.trim())
             .putString("model", model == null ? DEFAULT_MODEL : model.trim())
             .putString("effort", effort == null ? "" : effort.trim())
             .apply();
+        settingsRevision++;
+    }
+
+    static boolean settingsChanged() {
+        return appliedRevision != settingsRevision;
     }
 
     public static boolean tsEnabled(Context c) {
@@ -264,6 +272,21 @@ public final class LocalConfig {
 
     /** 写入 proot 里的 ~/.claude/settings.json，Claude Code 和本地服务端都读这一份。 */
     public static void writeClaudeSettings(Context c, File alpineDir) throws IOException, JSONException {
+        long revision;
+        String key, base, model, effort;
+        synchronized (LocalConfig.class) {
+            revision = settingsRevision;
+            key = apiKey(c);
+            base = baseUrl(c);
+            model = model(c);
+            effort = effort(c);
+        }
+        writeSettings(alpineDir, key, base, model, effort);
+        appliedRevision = revision;
+    }
+
+    static void writeSettings(File alpineDir, String key, String base, String model, String effort)
+            throws IOException, JSONException {
         File file = new File(new File(alpineDir, "root/.claude"), "settings.json");
         updateJson(file, root -> {
             JSONObject env = root.optJSONObject("env");
@@ -271,9 +294,8 @@ public final class LocalConfig {
                 env = new JSONObject();
                 root.put("env", env);
             }
-            String model = model(c);
-            env.put("ANTHROPIC_BASE_URL", baseUrl(c));
-            env.put("ANTHROPIC_AUTH_TOKEN", apiKey(c));
+            env.put("ANTHROPIC_BASE_URL", base);
+            env.put("ANTHROPIC_AUTH_TOKEN", key);
             env.put("ANTHROPIC_MODEL", model);
             env.put("ANTHROPIC_DEFAULT_OPUS_MODEL", model);
             env.put("ANTHROPIC_DEFAULT_SONNET_MODEL", model);
@@ -286,7 +308,6 @@ public final class LocalConfig {
             env.put("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
             // Alpine 用系统 ripgrep（musl），避免官方内置 ripgrep 的 glibc 依赖
             env.put("USE_BUILTIN_RIPGREP", "0");
-            String effort = effort(c);
             if (effort.isEmpty()) env.remove("CLAUDE_CODE_EFFORT_LEVEL");
             else env.put("CLAUDE_CODE_EFFORT_LEVEL", effort);
         });

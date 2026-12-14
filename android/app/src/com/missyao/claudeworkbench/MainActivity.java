@@ -220,6 +220,7 @@ public class MainActivity extends Activity {
     URL currentDownloadOrigin() { return downloadOrigin; }
     private int phonePort = 0;
     private boolean phoneStarting = false;
+    private boolean cliVersionChecking;
     private String pendingPhoneConvId = "";
     private boolean setupShowing = false;
     private Dialog installDialog;
@@ -1261,45 +1262,10 @@ public class MainActivity extends Activity {
             if (skipPrivateLan && isPrivateLanUrl(u)) continue;
             list.add(u);
         }
-        if (list.isEmpty()) return null;
-        if (list.size() == 1) {
-            String only = list.get(0);
-            boolean lan = isPrivateLanUrl(only);
-            long ms = PcPageProbe.latency(only, lan ? 800 : 2000, lan ? 1500 : 2000);
-            return ms >= 0 ? only : null;
-        }
-        final Object lock = new Object();
-        final String[] best = {null};
-        final long[] bestMs = {Long.MAX_VALUE};
-        final java.util.concurrent.CountDownLatch first =
-            new java.util.concurrent.CountDownLatch(1);
-        for (String u : list) {
-            final boolean lan = isPrivateLanUrl(u);
-            Thread t = new Thread(() -> {
-                // LAN 正常几十毫秒就返回；给它更短的超时，公网 Wi-Fi 下不再白等 3-7 秒。
-                long ms = PcPageProbe.latency(u, lan ? 800 : 2000, lan ? 1500 : 2000);
-                synchronized (lock) {
-                    if (ms >= 0 && ms < bestMs[0]) {
-                        bestMs[0] = ms;
-                        best[0] = u;
-                    }
-                }
-                if (ms >= 0) first.countDown();
-            }, "pc-probe");
-            t.setDaemon(true);
-            t.start();
-        }
-        try {
-            // 第一个成功后只等 350ms 收尾，不陪慢候选耗满超时；一个都不成功则最多等 4 秒。
-            if (first.await(4, java.util.concurrent.TimeUnit.SECONDS)) {
-                Thread.sleep(350);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        synchronized (lock) {
-            return best[0];
-        }
+        return PcPageProbe.fastest(list, url -> {
+            boolean lan = isPrivateLanUrl(url);
+            return PcPageProbe.latency(url, lan ? 800 : 2000, lan ? 1500 : 2000);
+        });
     }
 
     private void promotePcUrl(String url) {
@@ -1537,6 +1503,18 @@ public class MainActivity extends Activity {
     /** 后台校验手机端页面，成功后再切 WebView；避免主线程网络异常。 */
     private void checkPhonePageThenShow(final int port) {
         new Thread(() -> {
+            try {
+                LocalEngine.refreshPhoneSettings(this, port);
+            } catch (Exception e) {
+                LocalEngine.log(this, "手机端配置同步失败：" + e.getClass().getSimpleName());
+                runOnUiThread(() -> {
+                    phoneStarting = false;
+                    if (isFinishing() || isDestroyed() || !"phone".equals(mode)) return;
+                    showLoadError();
+                    errorNote.setText("手机端配置未能生效，原配置和正在执行的任务已保留。请检查配置后重试。");
+                });
+                return;
+            }
             final boolean ok = LocalEngine.phonePageOk(MainActivity.this, port);
             final String probe = ok ? "" : LocalEngine.phonePageProbe(MainActivity.this, port);
             runOnUiThread(() -> {
@@ -2066,6 +2044,11 @@ public class MainActivity extends Activity {
     // ---------------------------------------------------------------- CLI 版本
 
     private void showCliVersionDialog() {
+        if (LocalEngine.isUpdatingCli() || cliVersionChecking) {
+            Toast.makeText(this, LocalEngine.isUpdatingCli() ? "CLI 正在后台更新…" : "正在检查 CLI 版本…",
+                Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (!LocalEngine.isInstalled(this)) {
             showDarkMessage("Claude Code CLI", "手机端环境未安装",
                 "先安装手机端环境；安装时会自动下载最新版 Claude Code。",
@@ -2077,6 +2060,7 @@ public class MainActivity extends Activity {
                 "关闭", d -> true, null, null, MUTED, false);
             return;
         }
+        cliVersionChecking = true;
         Toast.makeText(this, "正在检查 CLI 版本…", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             String current = LocalEngine.installedClaudeVersion(this);
@@ -2090,7 +2074,11 @@ public class MainActivity extends Activity {
             final String cur = current;
             final String lat = latest;
             final String err = error;
-            runOnUiThread(() -> showCliVersionResult(cur, lat, err));
+            runOnUiThread(() -> {
+                cliVersionChecking = false;
+                if (!isFinishing() && !isDestroyed() && !LocalEngine.isUpdatingCli())
+                    showCliVersionResult(cur, lat, err);
+            });
         }, "cli-version-check").start();
     }
 
@@ -2175,6 +2163,7 @@ public class MainActivity extends Activity {
                     }
                 }));
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     if (pd.isShowing()) pd.dismiss();
                     refreshSettingsDialogStatus();
                     refreshHomeStatus();
@@ -2185,6 +2174,7 @@ public class MainActivity extends Activity {
                 final String message = e.getMessage() == null || e.getMessage().isEmpty()
                     ? e.toString() : e.getMessage();
                 runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     if (pd.isShowing()) pd.dismiss();
                     showDarkMessage("更新 Claude Code CLI", "更新失败", message,
                         "关闭", d -> true, null, null, null, null, MUTED, false);

@@ -58,6 +58,18 @@ public class PhoneRecoveryTest {
             root.put("managed", 1);
         });
         check(new JSONObject(PhoneAssets.text(f)).getInt("external") == 1, "external update lost");
+
+        File settings = tmp.resolve("root/.claude/settings.json").toFile();
+        LocalConfig.updateJson(settings, root -> root.put("env", new JSONObject().put("other", 33)));
+        LocalConfig.writeSettings(tmp.toFile(), "old", "https://old.invalid", "first", "max");
+        LocalConfig.writeSettings(tmp.toFile(), "new", "https://new.invalid", "second[1m]", "");
+        JSONObject env = new JSONObject(PhoneAssets.text(settings)).getJSONObject("env");
+        check("new".equals(env.getString("ANTHROPIC_AUTH_TOKEN"))
+                && "https://new.invalid".equals(env.getString("ANTHROPIC_BASE_URL"))
+                && "second[1m]".equals(env.getString("ANTHROPIC_MODEL"))
+                && "second".equals(env.getString("ANTHROPIC_DEFAULT_HAIKU_MODEL"))
+                && !env.has("CLAUDE_CODE_EFFORT_LEVEL") && env.getInt("other") == 33,
+            "refresh did not replace defaults while preserving custom settings");
     }
 
     private static void probe() throws Exception {
@@ -91,6 +103,109 @@ public class PhoneRecoveryTest {
             }
         };
         check(PcPageProbe.readPage(stalled, System.nanoTime(), 100, aborted::countDown) == -1, "late marker");
+
+        List<String> urls = Arrays.asList("first", "faster");
+        long before = System.nanoTime();
+        check(PcPageProbe.fastest(urls, url -> -1) == null, "failed URLs");
+        check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before) < 1500, "waited after all failed");
+        CountDownLatch first = new CountDownLatch(1);
+        before = System.nanoTime();
+        String winner = PcPageProbe.fastest(urls, url -> {
+            if (url.equals("first")) {
+                first.countDown();
+                return 60;
+            }
+            try {
+                check(first.await(1, TimeUnit.SECONDS), "missing first probe");
+                Thread.sleep(30);
+            } catch (InterruptedException e) { throw new AssertionError(e); }
+            return 5;
+        });
+        check("faster".equals(winner), "discarded better TTFB");
+        check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before) < 320, "waited after all completed");
+        CountDownLatch release = new CountDownLatch(1);
+        before = System.nanoTime();
+        try {
+            check("first".equals(PcPageProbe.fastest(urls, url -> {
+                if (url.equals("first")) return 6;
+                try { release.await(3, TimeUnit.SECONDS); }
+                catch (InterruptedException e) { throw new AssertionError(e); }
+                return 1;
+            })), "unbounded slow candidate");
+            long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before);
+            check(elapsed >= 300 && elapsed < 2000, "lost 350ms comparison window");
+        } finally { release.countDown(); }
+    }
+
+    private static void reinstall(Path tmp) throws Exception {
+        Path root = tmp.resolve("reinstall"), home = root.resolve("alpine/root"), data = root.resolve("phone/data");
+        Path history = home.resolve(".claude/projects/conversation.jsonl");
+        Path backup = root.resolve("reset-backup");
+        File base = root.toFile();
+        PhoneMaintenance.prepareReinstall(base);
+        check(!PhoneMaintenance.pending(base), "fresh install has a pending restore");
+        Files.createDirectories(history.getParent());
+        Files.createDirectories(data.resolve("uploads"));
+        Files.write(history, new byte[]{11});
+        Files.write(home.resolve(".claude.json"), new byte[]{12});
+        String[] state = {"state.json", "turn-meta.json", "turn-meta.json.pending", "quote-positions.json", "uploads/a"};
+        for (String name : state) Files.write(data.resolve(name), new byte[]{13});
+        Files.write(root.resolve("phone/legacy-cli"), new byte[]{1});
+        PhoneMaintenance.prepareReinstall(base);
+        check(PhoneMaintenance.pending(base) && !Files.exists(history), "missing backup");
+        check(!Files.exists(root.resolve("phone/legacy-cli")), "stale CLI marker");
+        Files.delete(home);
+        PhoneMaintenance.prepareReinstall(base); // Retry with no installed root.
+        check(Files.exists(backup.resolve(".claude.json")), "lost the only remaining copy");
+        Files.createDirectories(home);
+        Files.move(backup.resolve(".claude"), home.resolve(".claude")); // Interrupted restore.
+        PhoneMaintenance.prepareReinstall(base);
+        PhoneMaintenance.restoreHistory(base);
+        PhoneMaintenance.restoreHistory(base);
+        check(!PhoneMaintenance.pending(base), "restore still pending");
+        check(Arrays.equals(Files.readAllBytes(history), new byte[]{11}), "lost CLI history");
+        check(Arrays.equals(Files.readAllBytes(home.resolve(".claude.json")), new byte[]{12}), "lost project info");
+        for (String name : state)
+            check(Arrays.equals(Files.readAllBytes(data.resolve(name)), new byte[]{13}), "lost " + name);
+        // A previous app version could leave a partially restored project tree.
+        Path partial = backup.resolve(".claude/projects");
+        Files.createDirectories(partial);
+        Files.write(partial.resolve("conversation.jsonl"), new byte[]{99});
+        Files.write(partial.resolve("missing.jsonl"), new byte[]{15});
+        PhoneMaintenance.restoreHistory(base);
+        check(Arrays.equals(Files.readAllBytes(history), new byte[]{11}), "overwrote current history");
+        check(Files.exists(history.resolveSibling("missing.jsonl")), "did not merge old backup");
+        try (Stream<Path> files = Files.list(root)) {
+            check(files.anyMatch(p -> Files.exists(p.resolve(".claude/projects/conversation.jsonl"))),
+                "discarded old conflicting copy");
+        }
+    }
+
+    private static void cli(Path tmp) throws Exception {
+        Path bin = tmp.resolve("bin/claude"), download = tmp.resolve("cli.part");
+        Files.createDirectories(bin.getParent());
+        Path candidate = bin.resolveSibling("claude.update-new");
+        Files.write(bin, new byte[]{1});
+        for (boolean failVerify : new boolean[]{true, false}) {
+            Files.write(download, new byte[]{2});
+            AtomicBoolean ran = new AtomicBoolean();
+            try {
+                PhoneMaintenance.publishCli(download.toFile(), bin.toFile(), () -> {
+                    ran.set(true);
+                    check(Arrays.equals(Files.readAllBytes(bin), new byte[]{1}), "removed live CLI too early");
+                    if (failVerify) throw new IOException("not executable");
+                    Files.delete(candidate); // Simulate failure between validation and rename.
+                    return "ok";
+                });
+                throw new AssertionError("accepted bad CLI");
+            } catch (IOException expected) { }
+            check(ran.get(), "CLI did not reach validation");
+            check(Arrays.equals(Files.readAllBytes(bin), new byte[]{1}), "lost old CLI");
+            check(!Files.exists(download) && !Files.exists(candidate), "left temporary binary");
+        }
+        Files.write(download, new byte[]{3});
+        PhoneMaintenance.publishCli(download.toFile(), bin.toFile(), () -> "ok");
+        check(Arrays.equals(Files.readAllBytes(bin), new byte[]{3}), "failed to publish verified CLI");
     }
 
     private static void unpack(File apk, File dir) throws IOException {
@@ -143,14 +258,19 @@ public class PhoneRecoveryTest {
             check(mounts.stream().noneMatch(m -> m.endsWith(":/opt/workbench/data")), "data rebound");
             check(new File(root, "start.sh").isFile(), "start.sh guest mount");
         }
-        try {
-            PhoneAssets.install(slots, first, next -> {
-                unpack(slim, next);
-                Files.delete(new File(next, "public/quote-locator.js").toPath());
-            });
-            throw new AssertionError("published a package with a missing dependency");
-        } catch (IOException expected) { }
-        check(PhoneAssets.active(slots, legacy).equals(first), "bad package became active");
+        for (String missing : new String[]{"quote-locator.js", "katex.min.css"}) {
+            if (missing.startsWith("katex.") && !new File(first, "public/reply-markup.js").isFile()) continue;
+            try {
+                PhoneAssets.install(slots, first, next -> {
+                    unpack(slim, next);
+                    Files.delete(new File(next, "public/" + missing).toPath());
+                });
+                throw new AssertionError("published a package missing " + missing);
+            } catch (IOException expected) {
+                check(expected.getMessage().contains(missing), "unexpected validation error: " + expected);
+            }
+            check(PhoneAssets.active(slots, legacy).equals(first), "bad package became active");
+        }
         PhoneAssets.validate(first);
         PhoneAssets.install(slots, first, next -> unpack(slim, next));
         check(!PhoneAssets.active(slots, legacy).equals(first), "second activation");
@@ -163,8 +283,10 @@ public class PhoneRecoveryTest {
         try {
             config(tmp);
             probe();
+            reinstall(tmp);
+            cli(tmp);
             assets(tmp, new File(args[0]), new File(args[1]));
-            System.out.println("PASS config, probe, full/slim asset upgrade and rollback");
+            System.out.println("PASS config, probe, reinstall, CLI replacement, full/slim asset upgrade and rollback");
         } finally {
             try (Stream<Path> paths = Files.walk(tmp)) {
                 for (Path path : (Iterable<Path>) paths.sorted(Comparator.reverseOrder())::iterator)

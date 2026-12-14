@@ -1841,7 +1841,6 @@ function createTranscriptParser() {
     if (o.type === 'user' && !o.isMeta) {
       const c = o.message && o.message.content;
       let textPart = '';
-      let sawToolResult = false;
       const images = [];
 
       if (typeof c === 'string') {
@@ -1850,7 +1849,6 @@ function createTranscriptParser() {
         for (const b of c) {
           if (!b) continue;
           if (b.type === 'tool_result') {
-            sawToolResult = true;
             const blk = toolBlocks.get(b.tool_use_id);
             if (blk) {
               blk.result = truncate(toolResultText(b.content), 20000);
@@ -1923,7 +1921,6 @@ function createTranscriptParser() {
         }
       }
 
-      if (sawToolResult && !textPart.trim() && !images.length) return;
       if (!textPart.trim() && !images.length) return;
       if (/^<(system-reminder|command-name|local-command)/.test(textPart.trim())) return;
       if (o.origin && o.origin.kind && o.origin.kind !== 'human') {
@@ -2720,7 +2717,7 @@ async function addFolderIfNeeded(p) {
 
 // ---------------------------------------------------------------- 流式运行器
 
-// res -> { compact, thinking: Map<key, chars> }
+// res -> { compact, thinking: Map<convId, Map<key, chars>> }
 const sseClients = new Map();
 let runners = new Map(); // convId -> Runner
 // 手机通知的网页回调与后台轮询共享同一版本。只保留设备内最近的结束状态，不传对话内容。
@@ -2840,27 +2837,34 @@ function compactMessages(messages, lazyEdits) {
   });
 }
 
+function thinkingCounts(state, convId) {
+  let counts = state.thinking.get(convId);
+  if (!counts) state.thinking.set(convId, counts = new Map());
+  return counts;
+}
+
 function compactEvent(ev, state) {
   if (!ev) return ev;
   const t = ev.t;
-  if (t === 'run_start' || t === 'run_end') state.thinking.clear();
+  if (t === 'run_start' || t === 'run_end') state.thinking.delete(ev.convId);
   if (t === 'delta') {
     if (state.lazyEdits && ev.kind === 'input_json') return null;
     if (ev.kind !== 'thinking') return ev;
     const key = ev.key || '';
-    const seen = state.thinking.get(key) || 0;
+    const counts = thinkingCounts(state, ev.convId);
+    const seen = counts.get(key) || 0;
     if (seen >= COMPACT_THINK_CHARS) return null;
     const text = String(ev.text || '');
     const room = COMPACT_THINK_CHARS - seen;
     const short = text.slice(0, room);
-    state.thinking.set(key, seen + short.length);
+    counts.set(key, seen + short.length);
     return { ...ev, text: short };
   }
   if (t === 'block_start') {
     const b = ev.block;
     if (b && b.type === 'thinking') {
       const text = String(b.thinking || b.text || '').slice(0, COMPACT_THINK_CHARS);
-      state.thinking.set(ev.key || '', text.length);
+      thinkingCounts(state, ev.convId).set(ev.key || '', text.length);
       return { ...ev, block: { type: 'thinking', thinking: text, text } };
     }
     if (b && b.type === 'tool_use') return { ...ev, block: compactToolBlock(b, state.lazyEdits) };
@@ -2874,6 +2878,17 @@ function compactEvent(ev, state) {
     return { ...ev, content: '' };
   }
   return ev;
+}
+
+function conversationLiveState(id, compact, lazyEdits) {
+  const runner = runners.get(id);
+  const running = !!runner?.busy;
+  const live = running ? runner.liveSnapshot() : null;
+  return {
+    running,
+    streamSeq: runner?.seq || 0,
+    live: compact && live ? compactLive(live, lazyEdits) : live
+  };
 }
 
 function compactLive(live, lazyEdits) {
@@ -3074,6 +3089,16 @@ function cronToolTaskId(result) {
   return String(result || '').match(/\b(?:job|one-shot task)\s+([A-Za-z0-9_-]{4,})/i)?.[1] || '';
 }
 
+// 热启动时安卓可能更新了本机配置。只记录与启动有关的摘要，不保留或输出密钥。
+function phoneSettingsRevision() {
+  if (!IS_PHONE) return '';
+  const env = readClaudeSettings()?.env || {};
+  return crypto.createHash('sha256').update(JSON.stringify([
+    env.ANTHROPIC_AUTH_TOKEN, env.ANTHROPIC_API_KEY, env.ANTHROPIC_BASE_URL,
+    env.ANTHROPIC_MODEL, env.CLAUDE_CODE_EFFORT_LEVEL
+  ])).digest('hex');
+}
+
 class Runner {
   constructor(conv) {
     this.id = conv.id;
@@ -3269,7 +3294,7 @@ class Runner {
   }
 
   async ensure(conv) {
-    if (this.launching) return this.launching;
+    if (this.launching) await this.launching;
     const job = this.ensureProcess(conv);
     this.launching = job;
     try { await job; } finally { if (this.launching === job) this.launching = null; }
@@ -3277,8 +3302,15 @@ class Runner {
 
   async ensureProcess(conv) {
     if (this.child && !this.child.killed) {
-      if (!this.matches(conv)) this.kill();
-      else return;
+      const changed = this.settingsRevision !== phoneSettingsRevision();
+      if (!changed && this.matches(conv)) return;
+      if (this.busy) throw new Error('上一条消息还在处理中');
+      // 正在后台执行的工具和仅存于进程的唤醒任务不能随配置切换一起丢弃。
+      if (changed && (this.activeCliTasks.size || this.pendingWake.size || this.pendingCron.size ||
+          this.wakeAt > Date.now() || [...this.sessionCronIds.values()].some(t => t.expiresAt > Date.now()))) {
+        throw new Error('本机配置已更改，请等待当前会话的后台任务结束后再发送，或新建会话。');
+      }
+      this.kill();
     }
 
     const file = await findResumeTranscript(this.id, conv.cwd);
@@ -3320,6 +3352,7 @@ class Runner {
     this.stderr = '';
     this.stopping = false;
 
+    this.settingsRevision = phoneSettingsRevision();
     const child = spawnClaude(args, this.cwd);
     this.child = child;
     this.activeCliTasks.clear();
@@ -3961,6 +3994,7 @@ class Runner {
   async start(conv, text, images = []) {
     if (this.busy) throw new Error('上一条消息还在处理中');
     await this.ensure(conv);
+    if (this.busy) throw new Error('上一条消息还在处理中');
     if (!this.child) throw new Error('Claude 进程启动失败');
 
     this.busy = true;
@@ -5321,6 +5355,10 @@ async function handleApi(req, res, url) {
     // 先按原始条数切片，再只压缩当前页；否则 limit=1 的轮询也会为整份历史建对象。
     const total = messages.length;
     if (stateOnly) return json(res, { id, cwd: conv.cwd, running: !!runners.get(id)?.busy, total });
+    // 弱网补帧仍需准确的历史条数和上下文用量，无需整理最后一条历史消息或子代理。
+    if (polling && compact && url.searchParams.get('liveOnly') === '1') {
+      return json(res, { id, cwd: conv.cwd, total, contextTokens, ...conversationLiveState(id, compact, lazyEdits) });
+    }
     let start = 0;
     let end = total;
     let hasMore = false;
@@ -5339,8 +5377,6 @@ async function handleApi(req, res, url) {
     else if (light) messages = lightenMessages(messages);
 
     const s = state.conversations[id];
-    const liveRunner = runners.get(id);
-    const running = !!(liveRunner && liveRunner.busy);
     return json(res, {
       id,
       cwd: conv.cwd,
@@ -5357,10 +5393,7 @@ async function handleApi(req, res, url) {
       hasMore,
       contextTokens,
       compacted,
-      running,
-      live: running && liveRunner
-        ? (compact ? compactLive(liveRunner.liveSnapshot(), lazyEdits) : liveRunner.liveSnapshot())
-        : null,
+      ...conversationLiveState(id, compact, lazyEdits),
       file
     });
   }

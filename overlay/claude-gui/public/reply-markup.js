@@ -1,0 +1,381 @@
+// Shared by the desktop, mobile web and local Android renderer.
+(() => {
+  'use strict';
+
+  /**
+   * 扫描 Markdown 图片或链接，支持路径里的成对括号（如 Screenshot (1).png）。
+   * cb(alt, path, whole) 返回替换文本。
+   */
+  function replaceMarkdownTargets(s, cb, images = true) {
+    if (!s.includes('](') || (images && !s.includes('!['))) return s;
+    let out = '';
+    let copied = 0;
+    const brackets = [];
+    const tokens = /\\[\\!\[\]]|!?\[|\]|\n/g;
+    let match;
+    while ((match = tokens.exec(s))) {
+      const token = match[0];
+      if (token === '\n') { brackets.length = 0; continue; }
+      if (token === '[' || token === '![') { brackets.push(match.index); continue; }
+      if (token !== ']') continue;
+      const start = brackets.pop();
+      if (start === undefined || start < copied || s[tokens.lastIndex] !== '(' || images !== (s[start] === '!')) continue;
+      const dest = tokens.lastIndex + 1;
+      let depth = 1;
+      let j = dest;
+      for (; j < s.length; j++) {
+        const ch = s[j];
+        if (images && ch === '\\') { j++; continue; }
+        if (ch === '\n') break;
+        if (ch === '(') depth++;
+        else if (ch === ')') { depth--; if (depth === 0) break; }
+      }
+      if (depth !== 0) continue;
+      const label = s.slice(start + (images ? 2 : 1), match.index);
+      out += s.slice(copied, start) + cb(label, s.slice(dest, j), s.slice(start, j + 1), start);
+      copied = tokens.lastIndex = j + 1;
+    }
+    return out + s.slice(copied);
+  }
+
+  function replaceCodeSpans(text, render) {
+    if (!text.includes('`')) return text;
+    const runs = [];
+    for (const match of text.matchAll(/`+/g)) {
+      let prefix = match.index;
+      while (prefix > 0 && text[prefix - 1] === '\\') prefix--;
+      runs.push({ start: match.index, length: match[0].length, slashes: match.index - prefix });
+    }
+    // 每个起始串找下一个等长的结束串。预先索引，避免未闭合的长回复反复扫到末尾。
+    const next = new Map();
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const run = runs[i];
+      run.close = next.get(run.length - run.slashes % 2);
+      next.set(run.length, i);
+    }
+    let out = '', cursor = 0;
+    for (let i = 0; i < runs.length; i++) {
+      const run = runs[i];
+      out += text.slice(cursor, run.start - run.slashes) + '\\'.repeat(Math.floor(run.slashes / 2));
+      cursor = run.start + run.length;
+      if (run.close === undefined) { out += '`'.repeat(run.length); continue; }
+      if (run.slashes % 2) out += '`'; // 正文中的反斜杠只转义第一个反引号。
+      i = run.close;
+      const end = runs[i];
+      // 代码内部的反斜杠是字面字符，路径末尾的 \ 不会转义结束串。
+      let code = text.slice(cursor, end.start).replace(/\r\n?|\n/g, ' ');
+      if (code.startsWith(' ') && code.endsWith(' ') && /[^ ]/.test(code)) code = code.slice(1, -1);
+      out += render(code, run.start, end.start + end.length);
+      cursor = end.start + end.length;
+    }
+    return out + text.slice(cursor);
+  }
+
+  // Only examine prose. Literal code, image syntax and URL destinations must round-trip untouched.
+  function protectedRanges(text) {
+    const ranges = [];
+    if (text.includes('`')) replaceCodeSpans(text, (_, start, end) => {
+      ranges.push([start, end]);
+      return '';
+    });
+    if (text.includes('](')) {
+      for (const image of [true, false]) {
+        replaceMarkdownTargets(text, (label, dest, whole, at) => {
+          ranges.push([image ? at : at + label.length + 2, at + whole.length]);
+          return whole;
+        }, image);
+      }
+    }
+    return ranges.sort((a, b) => a[0] - b[0]);
+  }
+
+  // CommonMark escaped pipes and pipes in code/links are content, not column boundaries.
+  function splitRow(line) {
+    const s = line.trim();
+    if (!s.includes('|')) return null;
+    const ranges = protectedRanges(s);
+    const cells = [];
+    let cell = '', next = 0, cut = 0;
+    for (let i = 0; i < s.length; i++) {
+      while (ranges[next]?.[1] <= i) next++;
+      if (ranges[next]?.[0] <= i) {
+        const end = ranges[next][1];
+        cell += s.slice(i, end);
+        i = end - 1;
+      } else if (s[i] === '\\' && s[i + 1] === '|') {
+        cell += '|';
+        i++;
+      } else if (s[i] === '\\' && s[i + 1] === '\\') {
+        cell += '\\\\';
+        i++;
+      } else if (s[i] === '|') {
+        if (i) cells.push(cell.trim());
+        cut = i + 1;
+        cell = '';
+      } else cell += s[i];
+    }
+    if (!cut) return null;
+    if (cut < s.length) cells.push(cell.trim());
+    return cells;
+  }
+
+  const escapeText = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const closeFor = { '\\(': '\\)', '\\[': '\\]', '$': '$', '$$': '$$' };
+  const pass = s => s;
+  const maxSource = 8192;
+
+  // 只合并同一段中的短算式和句尾量词。保留原空白，避免复制与引用偏移变化。
+  const unitTail = /^[ \t]*(?:\n[ \t]*)?(?:种|个|次|组|人|项|件|元|倍|天|年|米|秒|小时|分钟|厘米|千米|千克|平方米)(?:[。，、；！？]|(?=[ \t]*(?:\*\*)?(?:\n|$)))/;
+
+  const detached = { lead: '', tail: '' };
+
+  function attachUnit(before, body, after, display) {
+    if (body.length > 48 || /[\n&%]|\\\\|\\(?:begin|end|tag|displaystyle|sum|prod|int|lim)\b/.test(body)) return detached;
+    const tail = unitTail.exec(after)?.[0];
+    if (!tail) return detached;
+    // 只收起“共有 / 为 / 等于”等字样和短式之间的软换行，保留显式换段和块边界。
+    const lead = /(?:[有得为是共计需占约剩]|等于)([ \t]?\n[ \t]*)$/.exec(before)?.[1] || '';
+    if (lead || tail.includes('\n')) {
+      const end = before.length - lead.length;
+      const line = before.slice(before.lastIndexOf('\n', end - 1) + 1, end);
+      if (/^\s*[>#]|\|/.test(line) || /(?:  |\\)\n/.test(tail)) return detached;
+    }
+    if (!lead && (display || tail.includes('\n')) && !/[^ \t\n>][ \t]*$/.test(before)) return detached;
+    return { lead, tail };
+  }
+
+  function tableStyles(cells) {
+    return cells.map(cell => !cell.endsWith(':') ? '' :
+      cell.startsWith(':') ? ' style="text-align:center"' : ' style="text-align:right"');
+  }
+
+  function prepare(src) {
+    const plain = { text: src, key: pass, replace: pass };
+    if (!/\\[([]|\$/.test(src)) return plain;
+    const formulas = [];
+    // Choose a sentinel absent from this reply. Never interpret text from a user as an index.
+    let marker = '\uE000';
+    while (src.includes(marker)) marker += '\uE001';
+    // 占位符末位区分行内和独立公式，避免流式表头复用上一帧的整行排版。
+    const token = new RegExp(marker + '(\\d+)[\uE002\uE003]', 'g');
+
+    function mask(s) {
+      if (!/\\[([]|\$/.test(s)) return s;
+      const ranges = protectedRanges(s);
+      // A named folder such as C:\notes\(old\)\ should stay a file path.
+      for (const path of s.matchAll(/(?:^|[\s"'“‘（(，。；：、])(?:[A-Za-z]:[\\/]|\\\\[\w.-]+\\|https?:\/\/)[^\s，。；！？、<>"`]+/g)) {
+        ranges.push([path.index, path.index + path[0].length, true]);
+      }
+      ranges.sort((a, b) => a[0] - b[0]);
+      const marks = /\\[\\()[\]$]|\${1,2}/g;
+      let match, next = 0, pending, out = '', cursor = 0;
+      while ((match = marks.exec(s))) {
+        const part = match[0], at = match.index;
+        while (ranges[next]?.[1] <= at) next++;
+        if (ranges[next]?.[0] <= at && !(pending && ranges[next][2] && pending.part !== '$')) {
+          marks.lastIndex = ranges[next][1];
+          pending = null;
+          continue;
+        }
+        if (part === '\\\\' || part === '\\$') continue;
+        if (pending && part === closeFor[pending.part]) {
+          const { start, from } = pending;
+          pending = null;
+          const body = s.slice(from, at);
+          const compact = body.trim();
+          if (!compact || body.length > maxSource) continue;
+          // Single dollars also mark amounts, environment variables and shell prompts.
+          if (part === '$' && (/\s$|\n/.test(body) || /[\w]/.test(s[at + 1] || '') ||
+              /[\u3400-\u9fff]/.test(body) && !body.includes('\\text') ||
+              /^\d[\d.,]*\s+[A-Za-z]/.test(body))) {
+            if (!/\s/.test(s[at + 1] || ' ')) pending = { start: at, from: marks.lastIndex, part };
+            continue;
+          }
+          let source = s.slice(start, marks.lastIndex);
+          let display = false;
+          if (part === '$$' || part === '\\]' || body.includes('\n')) {
+            const prefix = s.slice(s.lastIndexOf('\n', start) + 1, start);
+            // Remove only actual Markdown quote prefixes. In normal math a leading > is an inequality.
+            if (/^[ \t]*>/.test(prefix)) source = source.replace(/\n[ \t]*>[ \t]?/g, '\n');
+            display = (part === '$$' || part === '\\]') && (body.includes('\n') ||
+              (/^[ \t>]*$/.test(prefix) && /^[ \t]*(?:\n|$)/.test(s.slice(marks.lastIndex))));
+          }
+          const before = s.slice(cursor, start);
+          const { lead, tail } = attachUnit(before, compact, s.slice(marks.lastIndex), display);
+          display = display && !tail;
+          out += before.slice(0, before.length - lead.length) + marker + formulas.length + (display ? '\uE003' : '\uE002');
+          formulas.push({ source, display, lead, tail });
+          marks.lastIndex += tail.length;
+          cursor = marks.lastIndex;
+        } else if (closeFor[part] && !(part === '$' && /\s/.test(s[at + 1] || ' '))) {
+          pending = { start: at, from: marks.lastIndex, part };
+        }
+      }
+      return out + s.slice(cursor);
+    }
+
+    // Fence length matters. A triple backtick inside a longer fence is literal text.
+    const lines = src.split('\n');
+    let fence, start = 0;
+    const parts = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].replace(/^(?:[ \t]*>[ \t]?)+/, '');
+      if (fence) {
+        if (fence.test(line)) { fence = null; start = i + 1; }
+        parts.push(lines[i]);
+        continue;
+      }
+      const opening = line.match(/^\s*(`{3,}[^`]*|~{3,}.*)$/);
+      if (!opening && line.trim()) continue;
+      if (i > start) parts.push(mask(lines.slice(start, i).join('\n')));
+      parts.push(lines[i]);
+      start = i + 1;
+      if (opening) {
+        const run = opening[1].match(/^`+|^~+/)[0];
+        fence = new RegExp('^\\s*' + run[0] + '{' + run.length + ',}\\s*$');
+      }
+    }
+    if (!fence && lines.length > start) parts.push(mask(lines.slice(start).join('\n')));
+    if (!formulas.length) return plain;
+    return {
+      text: parts.join('\n'),
+      key: s => s.replace(token, (_, n) => {
+        const { source, lead, tail } = formulas[n];
+        return lead + source + tail;
+      }),
+      replace: (s, put) => s.replace(token, (_, n) => {
+        const { source, display, lead, tail } = formulas[n];
+        const math = '<wb-math' + (display ? ' display' : '') + '>' + escapeText(source) + '</wb-math>';
+        return put(tail ? lead + '<span style="display:inline-block;width:max-content;max-width:100%;white-space:normal">' +
+          math + escapeText(tail) + '</span>' : math);
+      })
+    };
+  }
+
+  window.ReplyMarkup = { prepare, splitRow, tableStyles, replaceCodeSpans, replaceMarkdownTargets };
+  if (!window.customElements || customElements.get('wb-math')) return;
+
+  // Local KaTeX 0.19.1 (see katex-LICENSE.txt). Load once, only when a formula is actually shown.
+  // WOFF2 fonts are embedded in the CSS so even Android's local server needs no new routes.
+  const mathStyle = `
+    :host { display:inline-block; position:relative; max-width:100%; vertical-align:middle;
+      line-height:normal; overflow:auto hidden; scrollbar-width:thin; box-sizing:border-box; }
+    :host([display]) { width:100%; margin:.25em 0; }
+    .katex { font-size:1.08em; }
+    .katex-display { margin:0; }
+    /* KaTeX 的 2px 对齐占位可能伸出公式。内层限于实际排版宽度，长公式仍由外层横滑。 */
+    .visual { display:block; width:max-content; margin:auto; padding:.12em .06em;
+      overflow:hidden; overflow:clip visible;
+      pointer-events:none; user-select:none; -webkit-user-select:none; }
+    .source { position:absolute; inset:0; color:transparent; overflow:hidden;
+      white-space:pre; font-size:1px; user-select:all; -webkit-user-select:all; }
+    .source::selection { color:transparent; }
+  `;
+  let engine, sheet, css, layoutFrame;
+  const cache = new Map();
+
+  async function loadMath() {
+    const script = new Promise((resolve, reject) => {
+      const el = document.createElement('script');
+      el.onload = resolve;
+      el.onerror = reject;
+      el.src = '/katex.min.js?v=20261214b';
+      document.head.appendChild(el);
+    });
+    const [style] = await Promise.all([fetch('/katex.min.css?v=20261214b').then(r => {
+      if (!r.ok) throw Error('Missing math styles');
+      return r.text();
+    }), script]);
+    if (!style.includes('.katex') || !window.katex?.renderToString) throw Error('Missing math resources');
+    const fonts = document.createElement('style');
+    fonts.textContent = style.match(/@font-face\{[^}]*\}/g).join('');
+    document.head.appendChild(fonts);
+    css = style.replace(/@font-face\{[^}]*\}/g, '') + mathStyle;
+    if (window.CSSStyleSheet?.prototype.replaceSync && 'adoptedStyleSheets' in ShadowRoot.prototype) {
+      sheet = new CSSStyleSheet();
+      sheet.replaceSync(css);
+    }
+    return true;
+  }
+
+  // 仅整理逐行书写的连续推导，不接管作者指定的环境、换行或跨行分组。
+  function alignCalculation(tex) {
+    if (!tex.includes('\n') || /[&%]|\\\\|\\(?:begin|end|tag|newline|cr|def|gdef|newcommand)\b/.test(tex)) return tex;
+    const rows = tex.split('\n').map(line => line.trim());
+    if (!rows.slice(1).every(line => /^=(?![=>])\s*\S/.test(line))) return tex;
+    let equal = -1;
+    for (const [index, row] of rows.entries()) {
+      let depth = 0, parens = 0;
+      for (let i = 0; i < row.length; i++) {
+        const c = row[i];
+        if (c === '\\') { i++; continue; }
+        if (c === '{') depth++;
+        if (c === '}' && --depth < 0) return tex;
+        if (depth || index || equal >= 0) continue;
+        // P(X=2) 和带上下标的求和中，内部等号不是推导的对齐点。
+        if (c === '(' || c === '[') parens++;
+        if ((c === ')' || c === ']') && parens) parens--;
+        if (c === '=' && !parens) equal = i;
+      }
+      if (depth) return tex;
+    }
+    const first = rows[0];
+    if (equal >= 0 && (/[<>=:!]$/.test(first.slice(0, equal).trimEnd()) || /^\s*[=>]/.test(first.slice(equal + 1)))) return tex;
+    // 有左端项时各行等号对齐，否则把等号放到首行左侧，使每行算式的起点一致。
+    const firstRow = equal < 0 ? '&{' + first + '}' : first.slice(0, equal) + '&={' + first.slice(equal + 1) + '}';
+    const next = equal < 0 ? '={}&' : '&=';
+    const rest = rows.slice(1).map(line => next + '{' + line.slice(1) + '}');
+    return '\\begin{aligned}' + [firstRow, ...rest].join('\\\\') + '\\end{aligned}';
+  }
+
+  // Slotted original text is the only selectable content. All quote offsets stay in the light DOM.
+  function typeset(host) {
+    const raw = host.textContent, displayMode = host.hasAttribute('display');
+    const key = Number(displayMode) + raw;
+    let template = cache.get(key);
+    if (template === undefined) {
+      const n = raw.startsWith('$') && !raw.startsWith('$$') ? 1 : 2;
+      const original = raw.slice(n, -n).trim();
+      const tex = displayMode ? alignCalculation(original) : original;
+      try {
+        const render = value => window.katex.renderToString(value, {
+          displayMode, trust: false, strict: 'ignore', throwOnError: true,
+          maxSize: 12, maxExpand: 500
+        });
+        let html;
+        try { html = render(tex); }
+        catch (error) {
+          if (tex === original) throw error;
+          html = render(original);
+        }
+        if (html.length > 256 * 1024) return;
+        template = document.createElement('template');
+        template.innerHTML = '<span class="visual">' + html + '</span>' +
+          '<span class="source" aria-hidden="true"><slot></slot></span>';
+      } catch { template = null; }
+      if (cache.size >= 96) cache.delete(cache.keys().next().value);
+      cache.set(key, template);
+    }
+    if (!template) return;
+    const root = host.attachShadow({ mode: 'open' });
+    if (sheet) root.adoptedStyleSheets = [sheet];
+    else {
+      const style = document.createElement('style');
+      style.textContent = css;
+      root.appendChild(style);
+    }
+    root.appendChild(template.content.cloneNode(true));
+    if (!layoutFrame) layoutFrame = requestAnimationFrame(() => {
+      layoutFrame = 0;
+      document.dispatchEvent(new Event('wb-math-layout'));
+    });
+  }
+
+  customElements.define('wb-math', class extends HTMLElement {
+    async connectedCallback() {
+      if (this.shadowRoot) return;
+      engine ||= loadMath().catch(() => { engine = null; return false; });
+      if (await engine && this.isConnected && !this.shadowRoot) typeset(this);
+    }
+  });
+})();

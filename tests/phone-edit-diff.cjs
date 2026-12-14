@@ -49,6 +49,7 @@ test((pc ? 'PC' : 'packaged phone') + ' server sends only edit summaries until t
   ].join('\n') + '\n');
   // Inject only CLI input into this temporary copy. Production HTTP, SSE and transcript parsing stay intact.
   await fs.appendFile(serverFile, '\n(' + (function fixtureBridge() {
+    resolveClaude = async () => {};
     server.once('listening', () => process.send(server.address().port));
     process.on('message', ({ id, block }) => {
       const runner = new Runner(lookupConv(id));
@@ -59,6 +60,11 @@ test((pc ? 'PC' : 'packaged phone') + ' server sends only edit summaries until t
       runner.emit({ t: 'block_start', key, block: { ...block, input: null } });
       runner.emit({ t: 'delta', key, kind: 'input_json', text: JSON.stringify(block.input) });
       runner.emit({ t: 'block_set', key, block });
+      const think = { t: 'delta', key: 'same', kind: 'thinking', text: 'a'.repeat(80) };
+      runner.emit(think);
+      broadcast({ ...think, convId: 'B', text: 'b'.repeat(80) });
+      broadcast({ t: 'run_end', convId: 'B' });
+      runner.emit({ ...think, text: 'must remain suppressed' });
       runner.emit({ t: 'fixture_end' });
     });
   }).toString() + ')();\n');
@@ -121,10 +127,19 @@ test((pc ? 'PC' : 'packaged phone') + ' server sends only edit summaries until t
       events += Buffer.from(chunk.value).toString();
     }
     assert.match(events, /"editSummary"/);
-    assert.doesNotMatch(events, /input_json|live payload/);
+    assert.ok(events.includes('a'.repeat(80)) && events.includes('b'.repeat(80)));
+    assert.doesNotMatch(events, /input_json|live payload|must remain suppressed/);
   } finally { controller.abort(); }
   const poll = await read(historyUrl + '&lazyEdits=1&limit=1');
   assert.equal(poll.live.blocks[0].id, live.id);
+  const brief = await read(historyUrl + '&lazyEdits=1&limit=1&liveOnly=1');
+  assert.deepEqual(brief.live, poll.live);
+  assert.equal(brief.streamSeq, poll.live.seq);
+  assert.equal(poll.streamSeq, poll.live.seq);
+  assert.equal(brief.total, poll.total);
+  assert.equal(brief.contextTokens, poll.contextTokens);
+  assert.equal(brief.messages, undefined);
+  assert.equal(brief.subagents, undefined);
   assert.doesNotMatch(JSON.stringify(poll), /only after clicking|live payload/);
   assert.deepEqual(await (await getDiff([history.id, live.id])).json(), { changes: [
     { oldText: old, newText: 'new line' }, { oldText: '', newText: 'live payload' }

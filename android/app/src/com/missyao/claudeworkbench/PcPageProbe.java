@@ -5,9 +5,12 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.ToLongFunction;
 
 final class PcPageProbe {
     private static final byte[][] MARKERS = {
@@ -27,6 +30,49 @@ final class PcPageProbe {
     }
 
     private PcPageProbe() { }
+
+    static String fastest(List<String> urls, ToLongFunction<String> probe) {
+        if (urls.isEmpty()) return null;
+        if (urls.size() == 1) {
+            String url = urls.get(0);
+            return probe.applyAsLong(url) >= 0 ? url : null;
+        }
+        class Result {
+            String url;
+            long ms = Long.MAX_VALUE;
+        }
+        Result best = new Result();
+        CountDownLatch firstOrDone = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(urls.size());
+        for (String url : urls) {
+            Thread thread = new Thread(() -> {
+                long ms = -1;
+                try {
+                    ms = probe.applyAsLong(url);
+                    synchronized (best) {
+                        if (ms >= 0 && ms < best.ms) {
+                            best.ms = ms;
+                            best.url = url;
+                        }
+                    }
+                } finally {
+                    done.countDown();
+                    if (ms >= 0 || done.getCount() == 0) firstOrDone.countDown();
+                }
+            }, "pc-probe");
+            thread.setDaemon(true);
+            thread.start();
+        }
+        try {
+            // 首个成功后最多留 350ms 比较其他地址的 TTFB。全部完成（包括全失败）就立即返回。
+            if (firstOrDone.await(4, TimeUnit.SECONDS)) done.await(350, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        synchronized (best) {
+            return best.url;
+        }
+    }
 
     static long latency(String url, int connectMs, int readMs) {
         HttpURLConnection con = null;

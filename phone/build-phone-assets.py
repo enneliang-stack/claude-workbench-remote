@@ -338,6 +338,11 @@ def build_server():
 
 
 def build_public():
+    # 整包和精简包都需要离线公式资源。先检查 overlay，避免缺文件时替换原资源目录。
+    for name in ("reply-markup.js", "katex.min.js", "katex.min.css", "katex-LICENSE.txt"):
+        asset = SRC_PUBLIC / name
+        if not asset.is_file() or not asset.stat().st_size:
+            raise SystemExit(f"[public] 缺少手机页资源 {name}，请先同步手机页")
     dest = OUT / "public"
     if dest.exists():
         shutil.rmtree(dest)
@@ -377,9 +382,9 @@ def build_public():
         html = html.replace("引用电脑上的文件", "引用手机上的文件")
         html = html.replace('href="/manifest.webmanifest"', 'href="/manifest.webmanifest?token=__TOKEN__"')
         # 资源版本参数：升级后 WebView 不会继续用缓存里的旧 m.js/m.css。
-        html = re.sub(r'(href="/m\.css)(?:\?[^"]*)?(")',
+        html = re.sub(r'(href="/(?:m|katex\.min)\.css)(?:\?[^"]*)?(")',
                       rf'\1?v={ASSET_TAG}\2', html)
-        html = re.sub(r'(src="/(?:m|ref-digest|quote-locator)\.js)(?:\?[^"]*)?(")',
+        html = re.sub(r'(src="/(?:m|ref-digest|quote-locator|reply-markup|katex\.min)\.js)(?:\?[^"]*)?(")',
                       rf'\1?v={ASSET_TAG}\2', html)
         # 必须用 LF，避免 Windows 上 write_text 把整个 m.js/m.html 变成 CRLF。
         f.write_bytes(html.encode("utf-8"))

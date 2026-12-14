@@ -19,25 +19,44 @@ async function readRange(handle, start, end, visit) {
 const sameFile = (a, b) => a.ino === b.ino && a.dev === b.dev && a.birthtimeMs === b.birthtimeMs;
 const sameVersion = (a, b) => sameFile(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 
+// 侧栏索引和正文可能同时验证相同前缀。只共享同一文件版本正在进行的读取；
+// 每个调用随后复制独立的 SHA 状态，分别验证自己的历史摘要并继续解析。
+const prefixReads = new Map();
+
+async function hashPrefix(file, handle, stat, end) {
+  let job = prefixReads.get(file);
+  if (!job || job.end !== end || !sameVersion(job.stat, stat)) {
+    const hash = createHash('sha256');
+    job = { stat, end, hash };
+    job.promise = readRange(handle, 0, end, bytes => hash.update(bytes)).finally(() => {
+      if (prefixReads.get(file) === job) prefixReads.delete(file);
+    });
+    prefixReads.set(file, job);
+  }
+  await job.promise;
+  return job.hash.copy();
+}
+
 async function loadTranscript(file, cached, createParser) {
   const handle = await fs.open(file, 'r');
   try {
     const stat = await handle.stat();
-    let hash = createHash('sha256');
+    let hash;
     let parser;
     let offset = 0;
     if (cached?.terminated && sameFile(stat, cached.stat) && stat.size > cached.stat.size) {
       // A rewrite followed by growth can look like an append. Verify the prefix
       // without decoding JSON or reconstructing tool results and image cards.
-      await readRange(handle, 0, cached.stat.size, bytes => hash.update(bytes));
+      hash = await hashPrefix(file, handle, stat, cached.stat.size);
       if (hash.copy().digest('hex') === cached.digest) {
         parser = cached.parser;
         offset = cached.stat.size;
-      } else {
-        hash = createHash('sha256');
       }
     }
-    if (!parser) parser = createParser();
+    if (!parser) {
+      hash = createHash('sha256');
+      parser = createParser();
+    }
     const decoder = new StringDecoder('utf8');
     const partial = [];
     let terminated = false;

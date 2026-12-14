@@ -1,5 +1,18 @@
 'use strict';
 
+// 标题在尖括号外。预览、链接和文件卡片都按同一顺序取出路径。
+function markdownDestination(raw) {
+  const path = raw.trim().replace(/\s+(?:"[^"]*"|'[^']*')$/, '');
+  return path.startsWith('<') && path.endsWith('>') ? path.slice(1, -1).trim() : path;
+}
+
+// 行内解析收到的是已转义的正文，文件卡片直接使用原文。
+export function inlineDestination(escaped) {
+  return markdownDestination(escaped.replace(/&(amp|lt|gt|quot|#39);/g, (_, entity) => ({
+    amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'"
+  }[entity])));
+}
+
 export function createArtifactFiles({ listFiles, replaceImages, mobilePaths = false }) {
   const absolute = mobilePaths ? /^(?:[A-Za-z]:[\\/]|\\\\|\/(?:sdcard|storage\/emulated|workspace|root|tmp|opt)\/)/ : /^(?:[A-Za-z]:[\\/]|\\\\)/;
   function normPath(path) {
@@ -111,9 +124,7 @@ export function createArtifactFiles({ listFiles, replaceImages, mobilePaths = fa
       const mdRanges = [];
       if (!inFence && line.includes('![')) {
         replaceImages(line, (alt, rawPath, whole, at) => {
-          const clean = rawPath.replace(/^<|>$/g, '')
-            .replace(/\s+(?:"[^"]*"|'[^']*')$/, '').trim();
-          const p = markdownImageLocalPath(clean, baseDir);
+          const p = markdownImageLocalPath(markdownDestination(rawPath), baseDir);
           if (p) {
             add(p, lineStart + at);
             const parts = artifactSplit(p);

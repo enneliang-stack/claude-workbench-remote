@@ -36,9 +36,10 @@ test('two local runners retain their own task status and MCP conversation IDs', 
   // The fixture only replaces the model subprocess and redirects Android mount points.
   await fs.writeFile(serverFile, packaged.replaceAll("'/workspace'", JSON.stringify(workspace))
     .replaceAll("'/sdcard'", JSON.stringify(path.join(root, 'sdcard'))) + `
+    resolveClaude = scheduleAutoTitle = async () => {};
     const fixtureModels = new Map();
     spawnClaude = (args, cwd) => {
-      const id = args[args.indexOf('--session-id') + 1];
+      const id = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];
       const { PassThrough } = require('node:stream');
       const model = new (require('node:events').EventEmitter)();
       model.stdin = new PassThrough();
@@ -157,6 +158,10 @@ test('two local runners retain their own task status and MCP conversation IDs', 
     await new Promise(resolve => receiver.close(resolve));
   }
 
+  // A settings change while both tasks are running must not interrupt either process.
+  const settings = path.join(root, '.claude/settings.json');
+  await fs.writeFile(settings, JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: 'fake-changed' } }));
+  await snapshot([a, b]);
   child.send({ finish: a });
   const onlyB = await snapshot([b], both.revision);
   assert.deepEqual(onlyB.ends.map(event => [event.id, event.outcome]), [[a, 'completed']]);
@@ -168,6 +173,19 @@ test('two local runners retain their own task status and MCP conversation IDs', 
   const done = await snapshot([], onlyB.revision);
   assert.deepEqual(done.ends.map(event => [event.id, event.outcome]), [[a, 'completed'], [b, 'completed']]);
   assert.equal(done.epoch, idle.epoch);
+  const launch = path.join(root, a + '.launch.json');
+  await api('chat', { id: a, text: 'use changed settings' });
+  const refreshed = JSON.parse(await fs.readFile(launch, 'utf8'));
+  assert.equal(refreshed[refreshed.indexOf('--resume') + 1], a);
+  const again = await snapshot([a]);
+  child.send({ finish: a });
+  await snapshot([], again.revision);
+  await fs.unlink(launch);
+  await api('chat', { id: a, text: 'reuse unchanged settings' });
+  await assert.rejects(fs.stat(launch), { code: 'ENOENT' });
+  const unchanged = await snapshot([a]);
+  child.send({ finish: a });
+  await snapshot([], unchanged.revision);
   for (const partial of [false, true]) {
     const { id } = await api('conversation', { cwd: workspace });
     await api('chat', { id, text: '测试失败历史' });

@@ -1592,9 +1592,15 @@ body { line-height: 1.58; }
 .md-h4, .md-h5, .md-h6 { font-size: 1em; }
 .md-list { margin: 3px 0 9px; }
 .md-li { display: flex; gap: 7px; padding: 1px 0; }
+.md-li > span:last-child { min-width: 0; }
 .md-li.lv1 { padding-left: 16px; }
 .md-li.lv2 { padding-left: 32px; }
 .md-bullet { flex: 0 0 auto; width: 12px; color: var(--accent); }
+.md-bullet[data-number] {
+  width: calc(var(--digits) + .45em); text-align: right; white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.md-bullet[data-number]::before { content: attr(data-number); }
 .md-check {
   flex: 0 0 auto; width: 14px; height: 14px; margin-top: 3px;
   border: 1px solid var(--line); border-radius: 4px;
@@ -1646,9 +1652,9 @@ body { line-height: 1.58; }
 }
 .code-wrap pre.code.wrap { white-space: pre-wrap; word-break: break-word; }
 .code-wrap .code-copy { position: static; top: auto; right: auto; }
-.code-wrap pre.code .diff-add { display: block; background: rgba(76, 195, 138, .13); color: #9ee2bb; }
-.code-wrap pre.code .diff-del { display: block; background: rgba(224, 118, 107, .14); color: #f0b1a8; }
-.code-wrap pre.code .diff-hunk { display: block; color: #9fc2e8; }
+.code-wrap pre.code .diff-add { background: rgba(76, 195, 138, .13); color: #9ee2bb; }
+.code-wrap pre.code .diff-del { background: rgba(224, 118, 107, .14); color: #f0b1a8; }
+.code-wrap pre.code .diff-hunk { color: #9fc2e8; }
 
 /* 流式光标贴最后一块内容 */
 .msg.assistant.streaming .txt::after { content: none; }
@@ -1820,7 +1826,7 @@ html[data-theme="light"] ::highlight(quote-source-edit), html[data-theme="light"
   background: var(--panel-2); padding: 6px 0 calc(10px + var(--safe-bottom));
   font: 11.5px/1.55 ui-monospace, "Cascadia Code", Consolas, monospace;
 }
-.diff-hunk {
+.diff-body .diff-hunk {
   padding: 5px 12px; margin: 6px 0; color: #9fc2e8; font-size: 11px;
   background: #171d26; border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);

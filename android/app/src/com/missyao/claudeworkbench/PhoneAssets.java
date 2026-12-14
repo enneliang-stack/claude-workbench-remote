@@ -95,6 +95,13 @@ final class PhoneAssets {
         dependencies(dir, "server.js", MODULE);
         dependencies(ui, "m.html", SCRIPT);
         dependencies(ui, "m.js", IMPORT);
+        // KaTeX 是按需加载的，页面标签无法覆盖这些依赖。允许回退到还没有公式模块的旧版。
+        if (new File(ui, "reply-markup.js").exists()) {
+            require(ui, "reply-markup.js");
+            require(ui, "katex.min.js");
+            require(ui, "katex.min.css");
+            require(ui, "katex-LICENSE.txt");
+        }
     }
 
     static synchronized void install(File slots, File old, Prepare prepare) throws IOException {

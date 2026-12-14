@@ -5,10 +5,12 @@
  * 实际任务仍由本机的 claude 进程执行。复用 server.js 的 /api/* 接口。
  */
 (async () => {
-  const { createArtifactFiles } = await import('/artifact-files.js');
+  const { createArtifactFiles, inlineDestination } = await import('/artifact-files.js?v=20261214e');
+  const markup = window.ReplyMarkup;
+  const replaceMarkdownTargets = markup?.replaceMarkdownTargets || fallbackMarkdownTargets;
   const { artifactPath, artifactDirPath, artifactSplit, extractArtifactPaths,
     verifyArtifactFiles } = createArtifactFiles({
-    mobilePaths: true, replaceImages: replaceMarkdownImages,
+    mobilePaths: true, replaceImages: replaceMarkdownTargets,
     listFiles: dir => api('/api/fs?path=' + encodeURIComponent(dir) + '&files=1&namesOnly=1')
   });
   const TOKEN = window.__GUI_TOKEN__ || '';
@@ -1298,7 +1300,10 @@
     }
     const seq = ++S.loadSeq;
     currentFolderEvent = null;
-    currentEffortEvent = null;
+    currentSettings = {};
+    deferredRefresh = null;
+    deferredBlocks = null;
+    S.needsHistoryRender = false;
     clearTimeout(olderPumpTimer);
     olderPumpTimer = 0;
     olderChainPending = false;
@@ -1332,13 +1337,11 @@
     $('#messages').innerHTML = '';
     $('#panels').innerHTML = '';
     updateComposer();
+    const request = openingRequest = beginSnapshot();
     try {
-      const folderAtRequest = currentFolderEvent;
-      const effortAtRequest = currentEffortEvent;
       const data = await api('/api/conversation?id=' + encodeURIComponent(id) + '&limit=30&light=1' + MOBILE_COMPACT, { timeout: 30000 });
       if (seq !== S.loadSeq || S.convId !== id || S.conv) return;
-      if (folderAtRequest !== currentFolderEvent && currentFolderEvent) data.cwd = currentFolderEvent.cwd;
-      if (effortAtRequest !== currentEffortEvent && currentEffortEvent) data.effort = currentEffortEvent.effort;
+      rebaseSnapshot(request, data);
       renderConversation(data);
     } catch (e) {
       // 首屏和回前台快照可能交错，先等仍在读取这页的快照再判断打开是否失败。
@@ -1348,6 +1351,8 @@
       if (seq !== S.loadSeq || S.convId !== id || S.conv) return;
       toast('打开失败：' + e.message, 'err');
       closeChat(false);
+    } finally {
+      if (openingRequest === request) openingRequest = null;
     }
   }
 
@@ -1370,6 +1375,7 @@
     S.convId = null;
     S.conv = null;
     S.live = null;
+    deferredBlocks = null;
     S.liveEls.clear();
     resetLiveProcess();
     S.running = false;
@@ -1435,6 +1441,7 @@
     if (S.pendingAsk) syncAskDeadline();
 
     $('#chatTitle').textContent = data.title || '未命名对话';
+    syncChatSettingFields();
     try {
       if (window.AndroidDownloads && AndroidDownloads.phoneChatVisible) {
         AndroidDownloads.phoneChatVisible(data.id || '');
@@ -1455,12 +1462,8 @@
     }
     // 用户正在看历史时，不重建消息 DOM：重建后位置很难完全对上，
     // 等滚回底部（或重新打开对话）再对齐，避免结束时页面跳动
-    if (keepScroll && !isNearBottom()) {
-      S.needsHistoryRender = true;
-    } else {
-      S.needsHistoryRender = false;
-      renderMessages(!keepScroll);
-    }
+    if (keepScroll && (readingHistory || !isNearBottom())) deferHistoryRender();
+    else renderMessages(!keepScroll);
     renderPanels();
     if (S.running) { syncProgressFromLive(); startLivePolling(); }
     else { setRunProgress('', ''); stopLivePolling(); }
@@ -1571,27 +1574,41 @@
   }
 
   let quickEffortSeq = 0;
-  let currentEffortEvent = null;
+  let currentSettings = {};
+  const settingFields = ['title', 'model', 'permissionMode', 'effort'];
+
+  // 每个字段单独记录，避免旧快照或迟到的保存回执覆盖另一端刚做的选择。
+  function applyConversationMeta(values, before) {
+    for (const field of settingFields) {
+      if (values[field] === undefined || (before && before[field] !== currentSettings[field])) continue;
+      currentSettings[field] = { value: values[field] };
+      if (S.conv) S.conv[field] = values[field];
+    }
+    if (!S.conv) return;
+    $('#chatTitle').textContent = S.conv.title || '未命名对话';
+    updateQuickEffort();
+    syncChatSettingFields();
+  }
   let effortPreview = null;  // 滑条拖动中的档位，避免后台状态刷新把旋钮弹回
   async function changeQuickEffort(effort) {
     if (!S.convId || (effort && !effortLevels().includes(effort))) return;
     const id = S.convId;
     const view = S.loadSeq;
     const seq = ++quickEffortSeq;
-    const effortAtRequest = currentEffortEvent;
+    const effortAtRequest = currentSettings.effort;
     const current = () => seq === quickEffortSeq && view === S.loadSeq && S.convId === id && S.conv;
     try {
       const data = await patchConversationSettings(id, { effort });
       if (!current()) return;
       const conv = (data && data.conversation) || {};
       const saved = conv.effort ?? effort;
-      if (effortAtRequest !== currentEffortEvent && currentEffortEvent?.effort !== saved) {
+      effortPreview = null;
+      if (effortAtRequest !== currentSettings.effort && currentSettings.effort?.value !== saved) {
         void refreshConversation();
         return;
       }
-      currentEffortEvent = { effort: saved };
+      currentSettings.effort = { value: saved };
       S.conv.effort = saved;
-      effortPreview = null;
       updateHeader();
       toast('推理档位：' + (EFFORT_LABELS[saved] || saved));
     } catch (e) {
@@ -2283,7 +2300,15 @@
     if (e) e.remove();
   }
 
+  let deferredBlocks = null;
+  function deferHistoryRender() {
+    S.needsHistoryRender = true;
+    deferredBlocks = S.live ? new Map((S.live.blocks || []).map(b => [b.key, b])) : null;
+  }
+
   function renderMessages(forceBottom = false, anchor = null) {
+    S.needsHistoryRender = false;
+    deferredBlocks = null;
     const box = $('#messages');
     // 历史 DOM 重建后旧卡片已不存在，重新按 toolUseId / prompt 认领子代理
     S.subagentClaimed = new Map();
@@ -2390,10 +2415,10 @@
       box.scrollTop = Math.max(0, anchor.top + (box.scrollHeight - anchor.h));
       readingHistory = true;
       lastScrollTop = box.scrollTop;
-    } else if (forceBottom || wasNear || oldGap < box.clientHeight) {
+    } else if (forceBottom || (!readingHistory && (wasNear || oldGap < box.clientHeight))) {
       // 离底部不足一屏：说明在看当前任务/结论，直接跟到最新内容
       maybeScroll(true);
-    } else if (liveVisible) {
+    } else if (liveVisible && !readingHistory) {
       // 正在看流式结论：保持离底部的距离，跟着最终结论走，而不是按旧 scrollTop 恢复
       const maxTop = Math.max(0, box.scrollHeight - box.clientHeight);
       box.scrollTop = Math.max(0, maxTop - oldGap);
@@ -2818,7 +2843,8 @@
       wrap.appendChild(el('div', 'err-block', errorText));
     }
     const cwd = S.conv?.cwd || '';
-    const artifacts = extractArtifactPaths(finalText, cwd);
+    const fileText = markup?.prepare(finalText)?.text ?? finalText;
+    const artifacts = extractArtifactPaths(fileText, cwd);
     if (artifacts.length) {
       // 锚点不占布局，原目录没有这个文件时，移到新目录后仍可再次核对。
       const anchor = document.createComment('artifacts');
@@ -2840,8 +2866,8 @@
       };
       renderFiles(artifacts);
       // 只有相对 Markdown 图片路径依赖会话目录，绝对路径按原样保留。
-      if (finalText.includes('![')) wrap.onFolderChange = next => {
-        const paths = extractArtifactPaths(finalText, next);
+      if (fileText.includes('![')) wrap.onFolderChange = next => {
+        const paths = extractArtifactPaths(fileText, next);
         if (paths.length === artifacts.length && paths.every((p, i) => p.path === artifacts[i].path)) return;
         artifacts.splice(0, artifacts.length, ...paths);
         renderFiles(paths);
@@ -5507,15 +5533,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   function markdownImageHtml(alt, rawPath) {
-    let p = String(rawPath || '').trim();
-    if (!p) return null;
-    p = p.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"').replace(/&#39;/g, "'");
-    if (p.startsWith('<') && p.endsWith('>')) p = p.slice(1, -1).trim();
-    p = p.replace(/\s+(?:"[^"]*"|'[^']*')$/, '').trim();
+    const p = inlineDestination(rawPath);
     const safeAlt = String(alt || '').replace(/"/g, '&quot;');
     if (/^https?:/i.test(p)) {
-      return `<img class="md-image md-image-remote" src="${p.replace(/"/g, '&quot;')}" alt="${safeAlt}" loading="lazy">`;
+      return `<img class="md-image md-image-remote" src="${escapeHtml(p)}" alt="${safeAlt}" loading="lazy">`;
     }
     if (/^(data:|blob:)/i.test(p)) return null;
     const clean = p.replace(/^file:\/\//i, '').split(/[?#]/)[0];
@@ -5622,7 +5643,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         }
         if (node.nodeType !== 1) return;
         if (node.tagName === 'BR') { text += '\n'; return; }
-        if (node.tagName === 'IMG') return;
+        if (node.tagName === 'IMG' || node.tagName === 'WB-MATH') return;
         const brk = blockish(node);
         if (brk) text += '\n';
         starts.set(node, text.length);
@@ -5820,7 +5841,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
       if (node.nodeType !== 3) continue;
       const host = node.parentElement;
-      if (!host || host.closest('code, pre, a')) continue;
+      if (!host || host.closest('code, pre, a, wb-math')) continue;
       const text = node.nodeValue || '';
       if (!text || !/\.(?:png|jpe?g|webp|gif)/i.test(text)) continue;
       const block = blockOf(node) || root;
@@ -5915,74 +5936,47 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return (h >>> 0).toString(36);
   }
 
-  /** 扫描 Markdown 图片，支持路径里的括号 */
-  function replaceMarkdownImages(s, cb) {
-    let out = '';
-    let i = 0;
-    while (i < s.length) {
-      const start = s.indexOf('![', i);
-      if (start < 0) { out += s.slice(i); break; }
-      if (start > 0 && s[start - 1] === '\\') {
-        out += s.slice(i, start + 2);
-        i = start + 2;
-        continue;
-      }
-      const mid = s.indexOf('](', start + 2);
-      if (mid < 0) { out += s.slice(i); break; }
-      const alt = s.slice(start + 2, mid);
-      if (alt.includes('\n')) {
-        out += s.slice(i, start + 2);
-        i = start + 2;
-        continue;
-      }
-      let depth = 1;
-      let j = mid + 2;
-      for (; j < s.length; j++) {
-        const ch = s[j];
-        if (ch === '\\') { j++; continue; }
-        if (ch === '\n') break;
-        if (ch === '(') depth++;
-        else if (ch === ')') { depth--; if (depth === 0) break; }
-      }
-      if (depth !== 0 || j >= s.length) {
-        out += s.slice(i, mid + 2);
-        i = mid + 2;
-        continue;
-      }
-      out += s.slice(i, start);
-      out += cb(alt, s.slice(mid + 2, j), s.slice(start, j + 1), start);
-      i = j + 1;
-    }
-    return out;
+  // 共享脚本加载失败时仍显示原始公式、行内代码及基本链接。
+  function fallbackMarkdownTargets(value, cb, images = true) {
+    return value.replace(/(!?)\[([^\]\n]*)\]\(((?:[^()\n]|\([^()\n]*\))*)\)/g,
+      (whole, bang, label, dest, at) => !!bang === images && value[at - 1] !== '\\'
+        ? cb(label, dest, whole, at) : whole);
   }
 
-  /** 行内格式。输入已经 HTML 转义；行内 code / 图片先占位，避免里面的 ** / _ 被误处理。 */
-  function formatInline(escaped) {
-    const codes = [];
-    const images = [];
-    let out = String(escaped || '').replace(/`([^`\n]+)`/g, (m, code) => {
-      codes.push(`<code>${code}</code>`);
-      return `\u0001${codes.length - 1}\u0001`;
+  const replaceCodeSpans = markup?.replaceCodeSpans ||
+    ((value, render) => value.replace(/`([^`\n]+)`/g, (_, code) => render(code)));
+
+  /** 只在普通文本里处理强调，避免改写公式、代码和图片或链接的属性。 */
+  function formatInline(escaped, math) {
+    const stash = [];
+    const put = html => '\u0001' + (stash.push(html) - 1) + '\u0001';
+    const restore = value => value.replace(/\u0001(\d+)\u0001/g, (_, i) => stash[i] || '');
+    const emphasis = value => value.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^\w])__([^_\n]+)__(?!\w)/g, '$1<strong>$2</strong>')
+      .replace(/~~([^~\n]+)~~/g, '<s>$1</s>')
+      .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
+      .replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, '$1<em>$2</em>');
+    let out = replaceCodeSpans(escaped.replace(/\u0001/g, '&#1;'), code => put(`<code>${code}</code>`));
+    if (math) out = math.replace(out, put);
+    out = replaceMarkdownTargets(out, (alt, p, whole) => {
+      if (p.includes('\u0001')) return whole;
+      const label = restore(alt).replace(/<[^>]*>/g, '');
+      const html = mdAllowImages && markdownImageHtml(label, p);
+      return put(html || (label ? `[图片：${label}]` : '[图片]'));
     });
-    out = replaceMarkdownImages(out, (alt, p) => {
-      if (!mdAllowImages) return alt ? `[图片：${alt}]` : '[图片]';
-      const html = markdownImageHtml(alt, p);
-      if (!html) return alt ? `[图片：${alt}]` : '[图片]';
-      images.push(html);
-      return `\u0002${images.length - 1}\u0002`;
-    });
-    out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,
-      '<a href="$2" target="_blank" rel="noopener">$1</a>');
-    out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-    out = out.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
-    out = out.replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
-    out = out.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
-    out = out.replace(/(^|[^_])_([^_\n]+)_(?!_)/g, '$1<em>$2</em>');
-    out = out.replace(/\u0001(\d+)\u0001/g, (m, i) => codes[Number(i)] || '');
-    return out.replace(/\u0002(\d+)\u0002/g, (m, i) => images[Number(i)] || '');
+    out = replaceMarkdownTargets(out, (label, dest, whole) => {
+      const url = inlineDestination(dest);
+      if (!/^https?:\/\/[^\s\u0001]+$/i.test(url)) return whole;
+      return put(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${restore(emphasis(label))}</a>`);
+    }, false);
+    if (out.includes('_')) {
+      out = out.replace(/(?:https?:\/\/|[A-Za-z]:[\\/]|\\\\|\/(?:sdcard|storage|workspace|root|tmp|opt)\/)[^\s`'"“”‘’<>|*，。；：、（）【】《》\u0001]+/gi, put);
+    }
+    return restore(emphasis(out));
   }
 
   function splitTableRow(line) {
+    if (markup?.splitRow) return markup.splitRow(line);
     let s = String(line || '').trim();
     if (!s.includes('|')) return null;
     if (s.startsWith('|')) s = s.slice(1);
@@ -5990,15 +5984,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return s.split('|').map(x => x.trim());
   }
 
-  function isTableSep(line) {
-    const cells = splitTableRow(line);
-    return !!cells && cells.length > 0 && cells.every(c => /^:?-{3,}:?$/.test(c));
-  }
-
-  function tableHtml(head, rows) {
-    const th = head.map(c => `<th>${formatInline(escapeHtml(c))}</th>`).join('');
+  function tableHtml(head, rows, styles, inline) {
+    const th = head.map((c, i) => `<th${styles[i] || ''}>${inline(c)}</th>`).join('');
     const tb = rows.map(r => '<tr>' + head.map((_, i) =>
-      `<td>${formatInline(escapeHtml(r[i] || ''))}</td>`).join('') + '</tr>').join('');
+      `<td${styles[i] || ''}>${inline(r[i] || '')}</td>`).join('') + '</tr>').join('');
     return `<div class="table-wrap"><table><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`;
   }
 
@@ -6010,7 +5999,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         const cls = line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del'
           : line.startsWith('@@') ? 'hunk' : '';
         return cls ? `<span class="diff-${cls}">${escapeHtml(line)}</span>` : escapeHtml(line);
-      }).join('');
+      }).join('\n');
     } else {
       body = escapeHtml(code);
     }
@@ -6024,61 +6013,104 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       `<pre class="code${safeLang === 'diff' ? ' diff' : ''}" data-lang="${escapeHtml(safeLang)}"><code>${body}</code></pre></div>`;
   }
 
-  /** 流式时把最后一段未闭合的标记补上，让字从出现起就是最终样式。 */
-  function closeTrailingMarkers(segment) {
-    const src = String(segment || '');
-    // 只修最后一段普通文本：代码块和行内 code 里的标记不动
-    const parts = src.split(/(```[\s\S]*?```)/);
-    const tail = parts.length ? parts.pop() : '';
-    const inline = tail.split(/(`[^`\n]*`)/);
-    let last = inline.length ? inline.pop() : '';
-    for (const marker of ['**', '~~', '`']) {
-      const count = last.split(marker).length - 1;
-      if (count % 2) last += marker;
+  function openingFence(line) {
+    const m = /^[ \t]*(`{3,}|~{3,})/.exec(line);
+    if (!m) return null;
+    const info = line.slice(m[0].length);
+    if (m[1][0] === '`' && info.includes('`')) return null;
+    return { marker: m[1], lang: info.trim().split(/\s+/, 1)[0] };
+  }
+
+  function closesFence(line, marker) {
+    const m = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(line);
+    return !!m && m[1].startsWith(marker);
+  }
+
+  /** 流式时只修饰最后一行普通文本，代码围栏内的半截链接和星号也必须原样保留。 */
+  function finishStreamingLine(lines) {
+    const last = lines.length - 1;
+    const line = lines[last];
+    const emptyMarker = last > 0 && /^(?:#{1,6}|>|\s*(?:[-*+]|\d{1,9}\.))\s*$/.test(line);
+    if (!emptyMarker && !/`|\*\*|~~|\]\(/.test(line)) return;
+    let fence;
+    for (let n = 0; n < last; n++) {
+      if (!fence) fence = openingFence(lines[n]);
+      else if (closesFence(lines[n], fence.marker)) fence = null;
     }
-    inline.push(last);
-    parts.push(inline.join(''));
-    return parts.join('');
+    if (fence || openingFence(line)) return;
+    if (emptyMarker) { lines[last] = ''; return; }
+    const inline = line.split(/(`[^`\n]*`)/);
+    let tail = inline.pop().replace(/!?\[[^\]\n]*\]\([^)\n]*$/, '');
+    for (const marker of ['**', '~~', '`']) {
+      if ((tail.split(marker).length - 1) % 2) tail += marker;
+    }
+    lines[last] = inline.join('') + tail;
+  }
+
+  const listItemRe = /^(\s*)([-*+]|\d{1,9}\.)\s+([\s\S]*)$/;
+
+  function listRowHtml({ level, number, group, task, body }) {
+    let marker = '<span class="md-bullet">•</span>';
+    if (task) {
+      marker = task[1].toLowerCase() === 'x'
+        ? '<span class="md-check done">✓</span>'
+        : '<span class="md-check"></span>';
+    } else if (number !== null) {
+      // 保留旧版圆点的文本偏移，兼容已发送引用；序号与正文分开，不混入选区。
+      marker = `<span class="md-bullet" data-number="${number}." style="--digits:${String(group.last).length}ch"><span hidden>•</span></span>`;
+    }
+    return `<div class="md-li lv${level}">${marker}<span>${body}</span></div>`;
   }
 
   function markdownBlocks(text, streaming, opts = {}) {
+    const src = String(text || '').replace(/\r\n?/g, '\n');
+    const math = markup?.prepare(src);
     mdAllowImages = opts.images !== false && !streaming;
-    mdImageScope = imageScopeFor(text);
-    let src = String(text || '').replace(/\r\n?/g, '\n');
-    if (streaming) {
-      // 只有标记、还没有内容的末行先不显示，避免先闪一下符号
-      src = src.replace(/\n(?:#{1,6}|[-*+]|>|\d+\.)\s*$/, '\n');
-      // 半截图片/链接先藏住
-      src = src.replace(/!\[[^\]\n]*\]\([^)\n]*$/, '');
-      src = src.replace(/(^|[^!])\[[^\]\n]*\]\([^)\n]*$/, '$1');
-      // 未闭合的代码栅栏先按代码块收尾
-      const fences = (src.match(/^```/gm) || []).length;
-      if (fences % 2) src += '\n```';
-      src = closeTrailingMarkers(src);
-    }
-    const lines = src.split('\n');
+    mdImageScope = mdAllowImages ? imageScopeFor(text) : '';
+    const lines = (math?.text ?? src).split('\n');
+    if (streaming) finishStreamingLine(lines);
+    // 每次识别的占位序号可能相同，缓存和块比较都要使用原始公式。
+    const keyFor = value => math ? math.key(value) : value;
+    const cache = streaming && opts.cache;
+    const previous = cache?.inline;
+    const next = cache ? (cache.inline = new Map()) : null;
+    const inline = line => {
+      const source = cache ? keyFor(line) : line;
+      // 同一公式独占一行或置于列表里时，排版模式可能不同。
+      const key = source === line ? line : line + '\0' + source;
+      const html = previous?.get(key) ?? formatInline(escapeHtml(line), math);
+      next?.set(key, html);
+      return html;
+    };
     const blocks = [];
-    const push = (html, key) => blocks.push({ html, key });
+    const push = (html, key) => blocks.push({ html, key: keyFor(key) });
+    const tableHead = n => {
+      if (n + 1 >= lines.length || !lines[n].includes('|')) return null;
+      const sep = splitTableRow(lines[n + 1]);
+      if (!sep?.length || !sep.every(c => /^:?-+:?$/.test(c))) return null;
+      const head = splitTableRow(lines[n]);
+      return head && { head, sep };
+    };
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
       if (!line.trim()) { i++; continue; }
 
-      const fence = line.match(/^```([\w+#.-]*)\s*$/);
+      const fence = openingFence(line);
       if (fence) {
-        const lang = fence[1] || '';
+        const { lang, marker } = fence;
         const body = [];
         i++;
-        while (i < lines.length && !/^```\s*$/.test(lines[i])) { body.push(lines[i]); i++; }
+        while (i < lines.length && !closesFence(lines[i], marker)) { body.push(lines[i]); i++; }
         if (i < lines.length) i++;
         const code = body.join('\n');
         push(codeBlockHtml(lang, code), 'code\0' + lang + '\0' + code);
         continue;
       }
 
-      const h = line.match(/^(#{1,6})\s+(.*)$/);
+      const h = line.match(/^(#{1,6})\s+([\s\S]*)$/);
       if (h) {
-        push(`<div class="md-h md-h${h[1].length}">${formatInline(escapeHtml(h[2]))}</div>`,
+        push(`<div class="md-h md-h${h[1].length}">${inline(h[2])}</div>`,
           'h' + h[1].length + '\0' + h[2]);
         i++;
         continue;
@@ -6092,43 +6124,57 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           q.push(lines[i].replace(/^\s*>\s?/, ''));
           i++;
         }
-        push(`<blockquote>${q.map(x => formatInline(escapeHtml(x))).join('<br>')}</blockquote>`,
+        push(`<blockquote>${q.map(inline).join('<br>')}</blockquote>`,
           'q\0' + q.join('\n'));
         continue;
       }
 
-      if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
-        const head = splitTableRow(line);
+      const table = tableHead(i);
+      if (table) {
+        const { head, sep } = table;
+        const styles = markup?.tableStyles?.(sep) || [];
+        const start = i;
         i += 2;
         const rows = [];
-        while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
-          rows.push(splitTableRow(lines[i]));
+        while (i < lines.length && lines[i].includes('|')) {
+          const cells = splitTableRow(lines[i]);
+          if (!cells) break;
+          rows.push(cells);
           i++;
         }
-        push(tableHtml(head, rows), 'table\0' + line + '\0' + rows.map(r => r.join('|')).join('\n'));
+        push(tableHtml(head, rows, styles, inline), 'table\0' + lines.slice(start, i).join('\n'));
         continue;
       }
 
-      if (/^\s*(?:[-*+]|\d+\.)\s+/.test(line)) {
-        const items = [];
+      if (listItemRe.test(line)) {
+        const parts = [[]], groups = [];
         while (i < lines.length) {
-          const m = lines[i].match(/^(\s*)([-*+]|\d+\.)\s+(.*)$/);
-          if (!m) break;
-          const level = Math.min(2, Math.floor(m[1].length / 2));
-          let item = m[3];
-          let check = '';
-          const task = item.match(/^\[([ xX])\]\s+(.*)$/);
-          if (task) {
-            check = task[1].toLowerCase() === 'x'
-              ? '<span class="md-check done">✓</span>'
-              : '<span class="md-check"></span>';
-            item = task[2];
+          // 跨空行继续同组编号，保留原本独立的列表块、间距和流式缓存。
+          const gap = !lines[i].trim();
+          if (gap) while (i < lines.length && !lines[i].trim()) i++;
+          const m = lines[i]?.match(listItemRe);
+          if (!m || (gap && tableHead(i))) break;
+          if (gap) parts.push([]);
+          const indent = m[1].replace(/\t/g, '  ').length;
+          const level = Math.min(2, Math.floor(indent / 2));
+          const ordered = m[2].endsWith('.');
+          // 同一层从首项开始递增；返回上层继续计数，切换列表类型则重新起算。
+          while (groups.length && groups[groups.length - 1].indent > indent) groups.pop();
+          let group = groups[groups.length - 1];
+          if (group?.indent !== indent || group.ordered !== ordered) {
+            if (group?.indent === indent) groups.pop();
+            group = { indent, ordered, last: ordered ? parseInt(m[2], 10) - 1 : 0 };
+            groups.push(group);
           }
-          const bullet = check || '<span class="md-bullet">•</span>';
-          items.push(`<div class="md-li lv${level}">${bullet}<span>${formatInline(escapeHtml(item))}</span></div>`);
+          const number = ordered ? ++group.last : null;
+          const task = m[3].match(/^\[([ xX])\]\s+([\s\S]*)$/);
+          parts[parts.length - 1].push({ level, number, group, task, body: inline(task ? task[2] : m[3]) });
           i++;
         }
-        push(`<div class="md-list">${items.join('')}</div>`, 'list\0' + items.join(''));
+        for (const part of parts) {
+          const html = part.map(listRowHtml).join('');
+          push(`<div class="md-list">${html}</div>`, 'list\0' + html);
+        }
         continue;
       }
 
@@ -6136,14 +6182,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       while (i < lines.length) {
         const l = lines[i];
         if (!l.trim()) break;
-        if (/^```/.test(l) || /^(#{1,6})\s+/.test(l) || /^\s*>\s?/.test(l) ||
-            /^\s*(?:[-*+]|\d+\.)\s+/.test(l) || /^\s*---+\s*$/.test(l)) break;
-        if (l.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) break;
+        if (openingFence(l) || /^(#{1,6})\s+/.test(l) || /^\s*>\s?/.test(l) ||
+            listItemRe.test(l) || /^\s*---+\s*$/.test(l)) break;
+        if (tableHead(i)) break;
         para.push(l);
         i++;
       }
       if (!para.length) { para.push(line); i++; }
-      push(`<div class="md-p">${para.map(x => formatInline(escapeHtml(x))).join('<br>')}</div>`,
+      push(`<div class="md-p">${para.map(inline).join('<br>')}</div>`,
         'p\0' + para.join('\n'));
     }
     return blocks;
@@ -6189,26 +6235,23 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   function renderMarkdown(node, text, opts = {}) {
     if (!node) return;
     const streaming = !!opts.streaming;
-    const blocks = markdownBlocks(text, streaming);
+    const blocks = markdownBlocks(text, streaming, opts);
     const keys = blocks.map(b => b.key);
-    const prev = node._mdKeys;
-    const sameAll = prev && prev.length === keys.length && keys.every((k, i) => k === prev[i]);
-    if (sameAll) return;
-    const samePrefix = prev && prev.length === keys.length &&
-      keys.slice(0, -1).every((k, i) => k === prev[i]);
-    if (streaming && prev?.length && keys.length > prev.length && prev.every((k, i) => k === keys[i])) {
-      // 只新增完整块时保留前面的原节点，以及上面的文字选区和代码换行状态。
-      node.insertAdjacentHTML('beforeend', blocks.slice(prev.length).map(b => b.html).join(''));
-    } else if (samePrefix && node.lastElementChild && blocks.length) {
-      const holder = document.createElement('div');
-      holder.innerHTML = blocks[blocks.length - 1].html;
-      const fresh = holder.firstElementChild;
-      if (fresh) node.lastElementChild.replaceWith(fresh);
-      else node.innerHTML = blocks.map(b => b.html).join('');
+    const prev = node._mdStreaming === streaming ? node._mdKeys : null;
+    let keep = 0;
+    if (prev) {
+      while (keep < keys.length && keys[keep] === prev[keep]) keep++;
+      if (keep === keys.length && keep === prev.length) return;
+    }
+    // 一次分片可能同时补完上一段并开始下一段。未变前缀的公式、选区及代码换行状态都保留。
+    if (streaming && keep && node.childElementCount === prev.length) {
+      while (node.childElementCount > keep) node.lastElementChild.remove();
+      if (keep < keys.length) node.insertAdjacentHTML('beforeend', blocks.slice(keep).map(b => b.html).join(''));
     } else {
       node.innerHTML = blocks.map(b => b.html).join('');
     }
     node._mdKeys = keys;
+    node._mdStreaming = streaming;
     if (!streaming) {
       enhanceConclusionImages(node);
       layoutMarkdownImages(node);
@@ -6249,7 +6292,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     ref._mdTimer = setTimeout(() => {
       ref._mdTimer = 0;
       if (!ref.textEl || !ref.textEl.isConnected) return;
-      renderMarkdown(ref.textEl, ref.text, { streaming: true });
+      renderMarkdown(ref.textEl, ref.text, { streaming: true, cache: ref });
+      maybeScroll();
     }, 60);
   }
 
@@ -6948,23 +6992,13 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         applyFolderChange(ev.id, ev.cwd);
         scheduleBootRefresh();
       } else if (t === 'conv_meta') {
-        if (ev.id === S.convId && typeof ev.effort === 'string') {
-          currentEffortEvent = { effort: ev.effort };
-          if (S.conv) {
-            S.conv.effort = ev.effort;
-            updateQuickEffort();
-          }
+        if (ev.id === S.convId && settingFields.some(field => ev[field] !== undefined)) {
+          applyConversationMeta(ev);
         }
         if (typeof ev.pinned === 'boolean') {
           const request = pinRequests.get(ev.id);
           if (request) request.sawEvent = true;
           applyPinChange(ev.id, ev.pinned, ev.pinnedAt);
-        }
-        if (S.conv && ev.id === S.convId) {
-          if (ev.title) {
-            S.conv.title = ev.title;
-            $('#chatTitle').textContent = ev.title;
-          }
         }
         scheduleBootRefresh();
       } else if (t === 'conv_created' || t === 'conv_removed') {
@@ -6996,6 +7030,19 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       return;
     }
 
+    // WebView 有时先交付 HTTP 快照，后交付其中已经包含的流式文字。
+    if (Number.isFinite(ev.seq) && ev.seq <= S.live?.seq &&
+        (t === 'delta' || (t === 'run_start' && ev.turnId && ev.turnId === S.live.turnId))) return;
+    // 用户仍在读旧 DOM 时，增量只写进最新数据，回到底部时一起呈现。
+    if (deferredBlocks && S.live && (t === 'delta' || t === 'block_start' || t === 'block_set' || t === 'tool_result')) {
+      mergeLiveEvents(S, [ev], deferredBlocks);
+      if (ev.block?.name === 'TodoWrite') updateTodosFromTool(ev.block.input);
+      if (ev.block && isSubagentToolNameM(ev.block.name)) scheduleSubagentPollMobile(300);
+      if (t !== 'delta' || ev.kind === 'thinking') syncProgressFromLive();
+      else if (ev.kind === 'text') setRunProgress('', '');
+      return;
+    }
+
     switch (t) {
       case 'run_start': {
         S.running = true;
@@ -7008,6 +7055,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         const pending = S.pendingEcho;
         S.pendingEcho = null;
         S.live = {
+          turnId: ev.turnId,
           startedAt: ev.ts || Date.now(),
           users: pending ? [{ ...pending, afterBlocks: 0 }] : [],
           blocks: [], permission: null, ask: null
@@ -7032,6 +7080,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         let alreadyShown = false;
         if (S.running && S.live) {
           const users = S.live.users || (S.live.users = []);
+          if (msg.id && users.some(u => u.id === msg.id)) break;
           const i = users.findIndex(u => u.optimistic && sameUserPayload(u, msg));
           if (i >= 0) {
             // 本地已经先画过这条消息，只把服务端的 id/时间补进去，不再插一个气泡
@@ -7046,7 +7095,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         } else {
           S.pendingEcho = msg;
         }
-        if (!alreadyShown) {
+        if (!alreadyShown && !deferredBlocks) {
           const box = $('#liveTurn');
           if (box) {
             appendUserNodeWithTime(box, msg);
@@ -7149,7 +7198,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         const send = S.sends.get(ev.convId);
         if (send && send.posting) send.ended = true;
         const msgBox = $('#messages');
-        const followLatest = msgBox &&
+        const followLatest = msgBox && !readingHistory &&
           (msgBox.scrollHeight - msgBox.scrollTop - msgBox.clientHeight) < msgBox.clientHeight;
         S.running = false;
         S.pendingEcho = null;
@@ -7169,12 +7218,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         setRunProgress('', '');
         updateHeader();
         updateComposer();
-        if (followLatest) {
-          requestAnimationFrame(() => {
-            const m = $('#messages');
-            if (m) m.scrollTop = m.scrollHeight;
-          });
-        }
+        if (followLatest) maybeScroll();
         // 历史刷新前先把「已停止」补在实时区底部，和 PC 立即出现的表现一致。
         if (ev.stopped) {
           const box = $('#liveTurn');
@@ -7191,7 +7235,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         }
         if (ev.stopped) toast('已停止');
         else if (ev.error) toast(ev.error, 'err');
-        setTimeout(() => { if (S.convId) refreshConversation(); }, 700);
+        scheduleTailRefresh();
         refreshSubagentsMobile(true);
         scheduleSubagentPollMobile(200);
         scheduleBootRefresh();
@@ -7257,25 +7301,109 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return data;
   }
 
+  let openingRequest = null;
   let snapshotRequest = null;
+  let tailRefreshTimer = 0;
+  let deferredRefresh = null;
+
+  function scheduleTailRefresh() {
+    const view = S.loadSeq;
+    clearTimeout(tailRefreshTimer);
+    tailRefreshTimer = setTimeout(() => {
+      if (view !== S.loadSeq || !S.convId) return;
+      // 已在途的快照可能早于本轮落盘，结束后必须再读一次。
+      if (snapshotRequest?.view === view) snapshotRequest.refreshAfter = true;
+      else refreshConversation();
+    }, 700);
+  }
+
+  function beginSnapshot(resuming = false) {
+    return { view: S.loadSeq, resuming, folder: currentFolderEvent, settings: { ...currentSettings }, events: [] };
+  }
+
+  function bufferSnapshotEvent(request, ev) {
+    if (!request || request.view !== S.loadSeq || request.overflow) return;
+    if (request.events.length >= 4096) { request.overflow = true; return; }
+    request.events.push(ev);
+  }
+
+  // HTTP 历史和 SSE 并行到达。仅把快照之后的变化补进数据，避免重复派发通知或操作 DOM。
+  function rebaseSnapshot(request, data) {
+    if (data.id !== S.convId || !Array.isArray(data.messages)) throw new Error('对话数据不完整，请重试');
+    if (request.folder !== currentFolderEvent && currentFolderEvent) data.cwd = currentFolderEvent.cwd;
+    for (const field of settingFields) {
+      const event = currentSettings[field];
+      if (event && request.settings[field] !== event) data[field] = event.value;
+    }
+    if (!request.events.length) return;
+    const live = data.live;
+    const seq = live?.seq ?? data.streamSeq;
+    const newer = request.events.filter(ev => !Number.isFinite(seq) || !Number.isFinite(ev.seq) || ev.seq > seq);
+    if (!newer.length && !request.overflow) return;
+    // 跨轮、旧版无序号或缓冲超限时沿用已收到的现场，再补读一次权威快照。
+    if (request.overflow || !live || !Number.isFinite(seq) ||
+        newer.some(ev => !Number.isFinite(ev.seq) || ev.t === 'run_start' || ev.t === 'run_end')) {
+      if (!request.refreshAfter) scheduleTailRefresh();
+      if (S.conv) return false;
+      data.running = S.running;
+      data.live = S.running ? S.live : null;
+      if (data.live) { data.live.permission = S.pendingPerm; data.live.ask = S.pendingAsk; }
+      return;
+    }
+    mergeLiveEvents(data, newer);
+  }
+
+  function mergeLiveEvents(data, events, byKey) {
+    const live = data.live;
+    const blocks = live.blocks ||= [];
+    byKey ||= new Map(blocks.map(b => [b.key, b]));
+    for (const ev of events) {
+      const block = byKey.get(ev.key);
+      if (ev.t === 'block_start' && !block) {
+        const next = { key: ev.key, ...ev.block };
+        blocks.push(next);
+        byKey.set(ev.key, next);
+      } else if (ev.t === 'delta' && block && (ev.kind === 'text' || ev.kind === 'thinking')) {
+        const text = (block.text || block.thinking || '') + (ev.text || '');
+        block.text = ev.kind === 'thinking' ? text.slice(0, 160) : text;
+      } else if (ev.t === 'block_set' && block) {
+        Object.assign(block, ev.block);
+      } else if (ev.t === 'tool_result') {
+        const tool = byKey.get('tool:' + ev.toolUseId);
+        if (tool) Object.assign(tool, { result: ev.content, isError: !!ev.isError, done: true });
+        const card = byKey.get('tool:' + (ev.imageCardKey || ev.toolUseId));
+        if (card && ev.images?.length) card.images = ev.images;
+      } else if (ev.t === 'user_echo') {
+        (live.users ||= []).push({ ...ev.message, afterBlocks: blocks.length });
+      } else if (ev.t === 'permission' || ev.t === 'permission_resolved') live.permission = S.pendingPerm;
+      else if (ev.t === 'ask' || ev.t === 'ask_resolved') live.ask = S.pendingAsk;
+      else if (ev.t === 'compact_boundary' && ev.post) data.contextTokens = Number(ev.post);
+      live.seq = ev.seq;
+    }
+  }
+
   function refreshConversation(resuming = false) {
-    // 正在补更早消息时不要用最新一页覆盖 S.conv，否则 before 游标和滚动锚点会错位。
-    if (!S.convId || S.loadingOlder) return;
+    if (!S.convId) return;
+    // 补页结束后合并刷新，不让最新一页改动尚在使用的 before 游标。
+    if (S.loadingOlder) {
+      deferredRefresh = { view: S.loadSeq, resuming: resuming || deferredRefresh?.resuming };
+      return;
+    }
     const view = S.loadSeq;
     // 回前台会取更多历史，同一页面的普通刷新可以等这次结果。
     if (snapshotRequest?.view === view && (!resuming || snapshotRequest.resuming))
       return snapshotRequest.promise;
     const id = S.convId;
-    const request = { view, resuming, folderAtRequest: currentFolderEvent, effortAtRequest: currentEffortEvent };
+    const request = beginSnapshot(resuming);
     snapshotRequest = request;
     const wasRunning = S.running;
     const loaded = S.conv?.messages?.length ?? 30;
     const limit = Math.min(200, resuming ? Math.max(60, loaded + 40) : Math.max(30, loaded + 10));
     request.promise = api('/api/conversation?id=' + encodeURIComponent(id) +
       '&limit=' + limit + '&light=1' + MOBILE_COMPACT, { timeout: resuming ? 15000 : 30000 }).then(data => {
-      if (snapshotRequest !== request || S.loadSeq !== view || id !== S.convId || S.loadingOlder) return;
-      if (request.folderAtRequest !== currentFolderEvent && currentFolderEvent) data.cwd = currentFolderEvent.cwd;
-      if (request.effortAtRequest !== currentEffortEvent && currentEffortEvent) data.effort = currentEffortEvent.effort;
+      if (snapshotRequest !== request || S.loadSeq !== view || id !== S.convId) return;
+      if (S.loadingOlder) { refreshConversation(resuming); return; }
+      if (rebaseSnapshot(request, data) === false) return;
       if (resuming && !data.running) {
         closeStopConfirm();
         if (wasRunning) notifyPageTask(false);
@@ -7284,7 +7412,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       renderConversation(data, !!S.conv);
       if (resuming && !document.hidden) S.needsResumeSync = false;
     }).catch(() => { /* 下次事件再试 */ }).finally(() => {
-      if (snapshotRequest === request) snapshotRequest = null;
+      if (snapshotRequest !== request) return;
+      snapshotRequest = null;
+      if (request.refreshAfter && view === S.loadSeq) void refreshConversation();
     });
     return request.promise;
   }
@@ -7301,11 +7431,12 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const stream = S.es;
     const eventRevision = currentEventRevision;
     const request = api('/api/conversation?id=' + encodeURIComponent(S.convId) +
-      '&limit=1&light=1' + MOBILE_COMPACT + (stateOnly ? '&stateOnly=1' : ''), { timeout: 8000 });
+      '&limit=1&light=1' + MOBILE_COMPACT + (stateOnly ? '&stateOnly=1' : '&liveOnly=1'), { timeout: 8000 });
     statePollRequest = request;
     try {
       const data = await request;
-      if (statePollRequest === request && S.conv === conversation && S.es === stream && currentEventRevision === eventRevision) {
+      if (statePollRequest === request && S.conv === conversation && S.es === stream &&
+          currentEventRevision === eventRevision && data.id === S.convId && typeof data.running === 'boolean') {
         return data;
       }
     } finally {
@@ -7354,7 +7485,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   // 手机 WebView 在后台会暂停页面，run_end 可能整条丢掉；只靠 SSE/轮询恢复会让
   // S.running/S.live 停在旧任务上，之后发的新消息就被当成插话挂到已完成任务底部。
   function resumeSync(force = false) {
-    if (!S.convId || S.loadingOlder || document.hidden) return;
+    if (!S.convId || document.hidden) return;
     if (snapshotRequest?.view === S.loadSeq && snapshotRequest.resuming) return snapshotRequest.promise;
     if (!force && Date.now() - (S.lastResumeSyncAt || 0) < 1200) return;
     S.lastResumeSyncAt = Date.now();
@@ -7365,6 +7496,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   // 又不会触发 onerror。运行中额外轮询实时快照，保证阶段总结和状态能更新。
   let livePollTimer = null;
   let lastLiveSeq = -1;
+  let lastLiveTurn = null;
   let lastSseAt = 0;
   let currentEventRevision = 0;
 
@@ -7372,6 +7504,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (livePollTimer) { clearInterval(livePollTimer); livePollTimer = null; }
     statePollRequest = null;
     lastLiveSeq = -1;
+    lastLiveTurn = null;
   }
 
   function startLivePolling() {
@@ -7405,8 +7538,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const live = data.live;
       if (!live) return;
       const seq = Number.isFinite(live.seq) ? live.seq : -1;
-      if (seq >= 0 && seq === lastLiveSeq) return;
+      if (seq >= 0 && ((seq === lastLiveSeq && live.turnId === lastLiveTurn) ||
+          (seq === S.live?.seq && live.turnId === S.live.turnId))) return;
       lastLiveSeq = seq;
+      lastLiveTurn = live.turnId;
 
       const oldPerm = S.pendingPerm;
       const oldAsk = S.pendingAsk;
@@ -7428,12 +7563,12 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         else { S.askSel = null; S.askOther = null; }
       }
       if (oldPermId !== newPermId || askChanged) renderPanels();
-      const oldProc = document.querySelector('#liveTurn details.process');
-      const procOpen = oldProc ? oldProc.open : null;
-      renderLiveTurn();
-      if (procOpen != null) {
-        const nextProc = document.querySelector('#liveTurn details.process');
-        if (nextProc) nextProc.open = procOpen;
+      if (readingHistory || S.needsHistoryRender) {
+        deferHistoryRender();
+      } else {
+        const procOpen = S.liveProcessEl?.open;
+        renderLiveTurn();
+        if (procOpen && S.liveProcessEl) S.liveProcessEl.open = true;
       }
       updateHeader();
       updateComposer();
@@ -7550,7 +7685,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       toast('加载更早消息失败：' + e.message, 'err');
       resetOlderButton(box, !!S.conv.hasMore);
     } finally {
-      if (view === S.loadSeq) S.loadingOlder = false;
+      if (view === S.loadSeq) {
+        S.loadingOlder = false;
+        if (deferredRefresh?.view === view) {
+          const { resuming } = deferredRefresh;
+          deferredRefresh = null;
+          void refreshConversation(resuming);
+        }
+      }
     }
   }
 
@@ -8832,6 +8974,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       changed();
     }, true);
     box.addEventListener('load', changed, true);
+    document.addEventListener('wb-math-layout', () => { changed(); maybeScroll(); });
     window.addEventListener('resize', changed);
     scheduleMobileQuoteMarkers();
   }
@@ -9443,10 +9586,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     try {
       if (S.needsResumeSync) await resumeSync(true);
       if (!sameView()) return;
-      if (S.needsHistoryRender) {
-        S.needsHistoryRender = false;
-        renderMessages(true);
-      }
+      if (S.needsHistoryRender) renderMessages(true);
       let sentSteer = S.running;
       let finalText = text;
       if (refs.length) {
@@ -9497,7 +9637,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (images.length) payload.images = images;
       const body = JSON.stringify(payload);
       send.posting = true;
-      const post = route => api(route, { method: 'POST', body, timeout: 120000 });
+      const post = async route => {
+        const reply = await api(route, { method: 'POST', body, timeout: 120000 });
+        if (reply?.ok !== true) {
+          // 代理可能返回 HTML 或截断的 200。保留草稿并核对状态，不能自动重发。
+          if (sameView()) void refreshConversation(true);
+          throw new Error('发送结果未确认，草稿已保留，请先核对对话再重发');
+        }
+      };
       // 只有服务端明确拒绝本次提交，才按另一种状态重试；同一消息最多 chat → steer → chat。
       if (!sentSteer) {
         try {
@@ -9544,7 +9691,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       });
       forceScrollBottom();
       // 输入框高度、键盘和运行状态栏可能稍后才变，补两次贴底
-      const adjustScroll = () => { if (sameView()) forceScrollBottom(); };
+      const adjustScroll = () => { if (sameView()) maybeScroll(); };
       setTimeout(adjustScroll, 120);
       setTimeout(adjustScroll, 400);
       // 悬浮窗插话时 App 会先暂停手机操作；消息发出后通知 App 继续。
@@ -9672,7 +9819,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
   }
 
-  let scrollPending = false;
+  let scrollFrame = 0;
   let scrollHoldUntil = 0;
   let lastScrollTop = 0;
   let lastScrollEventAt = 0;
@@ -9688,6 +9835,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   function markUserScroll() {
+    // 手势比已排队的贴底优先，包括刚发送时补的布局帧。
+    if (scrollFrame) cancelAnimationFrame(scrollFrame);
+    scrollFrame = 0;
     lastUserScrollAt = Date.now();
   }
 
@@ -9700,10 +9850,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     } else {
       readingHistory = false;
     }
-    if (scrollPending) return;
-    scrollPending = true;
-    requestAnimationFrame(() => {
-      scrollPending = false;
+    if (scrollFrame && !force) return;
+    if (scrollFrame) cancelAnimationFrame(scrollFrame);
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
       if (mobileQuoteNote?.mode === 'edit') return;
       // 排队这一帧里用户可能刚开始看历史；不重新检查会把人拽回底部。
       if (!force && (readingHistory || Date.now() < scrollHoldUntil)) return;
@@ -10335,6 +10485,40 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   let chatSettingsSeq = 0;
+  let chatSettingsBase = null;
+  function readChatSettingFields() {
+    return {
+      title: $('#setTitle').value.trim(),
+      model: $('#setModel').value,
+      permissionMode: $('#setMode').value
+    };
+  }
+
+  // 只更新未编辑的控件，输入标题、挑选模型和拖动档位互不打断。
+  function syncChatSettingFields() {
+    if (!chatSettingsBase || !S.conv || $('#chatSettings').hidden) return;
+    const settings = S.boot?.settings || {};
+    const values = readChatSettingFields();
+    const title = $('#setTitle');
+    if (title.hidden && values.title === chatSettingsBase.title) {
+      chatSettingsBase.title = title.value = S.conv.title || '';
+      syncTitleView();
+    }
+    const model = $('#setModel');
+    if (values.model === chatSettingsBase.model) {
+      const id = S.conv.model || settings.defaultModel || model.options[0]?.value || '';
+      if (id && ![...model.options].some(o => o.value === id)) model.add(new Option(id, id));
+      chatSettingsBase.model = model.value = id;
+      updateModelDisplay();
+    }
+    const mode = $('#setMode');
+    if (values.permissionMode === chatSettingsBase.permissionMode) {
+      mode.value = S.conv.permissionMode || settings.defaultPermissionMode || mode.options[0]?.value || '';
+      chatSettingsBase.permissionMode = mode.value;
+      updateModeTone();
+    }
+  }
+
   function openChatSettings() {
     if (!S.conv) return;
     chatSettingsSeq++;
@@ -10365,12 +10549,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
     updateQuickEffort();
 
+    chatSettingsBase = readChatSettingFields();
     $('#chatSettings').hidden = false;
   }
 
   function closeChatSettings() {
     chatSettingsSeq++;
     effortPreview = null;
+    chatSettingsBase = null;
     $('#chatSettings').hidden = true;
     closeOptionPicker();
   }
@@ -10382,21 +10568,20 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const seq = ++chatSettingsSeq;
     const current = () => seq === chatSettingsSeq && view === S.loadSeq &&
       S.convId === id && S.conv && !$('#chatSettings').hidden;
-    const body = {
-      title: $('#setTitle').value.trim(),
-      model: $('#setModel').value,
-      permissionMode: $('#setMode').value
-    };
+    const body = readChatSettingFields();
+    for (const key of Object.keys(body)) {
+      if (body[key] === chatSettingsBase?.[key]) delete body[key];
+    }
+    if (!Object.keys(body).length) {
+      closeChatSettings();
+      toast('已保存，下一条消息生效');
+      return;
+    }
+    const before = { ...currentSettings };
     try {
       const data = await patchConversationSettings(id, body);
       if (!current()) return;
-      const conv = (data && data.conversation) || {};
-      S.conv.title = conv.title != null ? conv.title : (body.title || null);
-      S.conv.model = conv.model != null ? conv.model : body.model;
-      S.conv.permissionMode = conv.permissionMode || body.permissionMode;
-      $('#chatTitle').textContent = S.conv.title || '未命名对话';
-      $('#setTitle').value = S.conv.title || '';
-      setTitleEditing(false);
+      applyConversationMeta({ ...body, ...data.conversation }, before);
       closeChatSettings();
       updateHeader();
       toast('已保存，下一条消息生效');
@@ -10515,6 +10700,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         if (S.convId && (ev.convId === S.convId || ev.id === S.convId)) {
           lastSseAt = Date.now();
           currentEventRevision++;
+        }
+        if (ev.convId && ev.convId === S.convId) {
+          bufferSnapshotEvent(openingRequest, ev);
+          bufferSnapshotEvent(snapshotRequest, ev);
         }
         handleEvent(ev);
       } catch { /* 忽略坏事件 */ }
@@ -10856,6 +11045,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       markUserScroll();
     }, { passive: true });
     $('#messages').addEventListener('touchmove', () => {
+      holdAutoScroll();
       markUserScroll();
       // 到顶后继续上滑不会再有 scroll 事件，这里直接触发补页。
       maybeAutoLoadOlder();
@@ -10873,13 +11063,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const m = $('#messages');
       const top = m.scrollTop;
       const recentUserScroll = Date.now() - lastUserScrollAt < 1200;
-      const movingUp = top < lastScrollTop - 3;
       const movedUp = top < lastScrollTop;
-      const nearBottom = isNearBottom(m);
-      if (recentUserScroll && movingUp && !nearBottom) {
-        readingHistory = true;
+      // 小幅上滑也表示用户在看过程；只有真正滑回底部才恢复跟随。
+      const atBottom = m.scrollHeight - top - m.clientHeight <= 2;
+      if (recentUserScroll && movedUp && !atBottom) readingHistory = true;
+      if (atBottom) {
+        readingHistory = false;
+        if (top > lastScrollTop) scrollHoldUntil = 0;
       }
-      if (nearBottom) readingHistory = false;
       const now = Date.now();
       const gap = now - (lastScrollEventAt || now);
       const dt = Math.max(8, gap);
@@ -10893,8 +11084,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         scrollVelocity = 0;
       }
       lastScrollTop = top;
-      if (S.needsHistoryRender && nearBottom) {
-        S.needsHistoryRender = false;
+      if (S.needsHistoryRender && atBottom) {
         renderMessages(true);
         return;
       }

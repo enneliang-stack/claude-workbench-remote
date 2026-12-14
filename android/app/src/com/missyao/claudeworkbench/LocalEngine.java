@@ -66,7 +66,7 @@ public final class LocalEngine {
                     + ALPINE_VERSION + "-aarch64.tar.gz"
     };
     private static final int SERVER_PORT = 4712;
-    private static final int ASSET_VERSION = 219;
+    private static final int ASSET_VERSION = 224;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
     private static final String FALLBACK_CLAUDE_VERSION = "2.1.332";
@@ -101,10 +101,11 @@ public final class LocalEngine {
     private static boolean tsProxyRunning;
     private static volatile String tsProxyEffectiveDerp;
     private static final Object TS_LOCK = new Object();
-    private static boolean installing;
-    private static boolean running;
-    private static int currentPort;
-    private static String lastError = "";
+    private static volatile boolean installing;
+    private static volatile boolean updatingCli;
+    private static volatile boolean running;
+    private static volatile int currentPort;
+    private static volatile String lastError = "";
 
     public interface Listener {
         void onProgress(String line);
@@ -297,7 +298,8 @@ public final class LocalEngine {
     public static boolean isInstalled(Context c) {
         return new File(alpineDir(c), "etc/alpine-release").isFile()
                 && new File(alpineDir(c), "usr/bin/node").isFile()
-                && new File(alpineDir(c), "root/.local/bin/claude").isFile();
+                && new File(alpineDir(c), "root/.local/bin/claude").isFile()
+                && !PhoneMaintenance.pending(baseDir(c));
     }
 
     static boolean hasBundledEnvironment(Context c) throws IOException {
@@ -318,6 +320,7 @@ public final class LocalEngine {
      */
     public static void clearAllData(Context c) throws Exception {
         synchronized (LOCK) {
+            checkCliIdle();
             try { EngineService.stop(c); } catch (Exception ignored) {
             }
             stopServer(c);
@@ -346,53 +349,17 @@ public final class LocalEngine {
     public static void resetForReinstall(Context c) throws Exception {
         synchronized (LOCK) {
             if (installing) throw new IllegalStateException("正在安装，请稍候");
+            checkCliIdle();
             stopServer(c);
             invalidateGuiTokenCache();
-            File base = baseDir(c);
-            File backup = new File(base, "reset-backup");
-            deleteTree(backup);
-            File root = alpineDir(c);
-            File claudeDir = new File(root, "root/.claude");
-            File claudeJson = new File(root, "root/.claude.json");
-            backup.mkdirs();
-            if (claudeDir.isDirectory()) copyTree(claudeDir, new File(backup, ".claude"));
-            if (claudeJson.isFile()) copy(claudeJson, new File(backup, ".claude.json"));
-            deleteTree(root);
-            deleteTree(phoneDir(c));
-            deleteTree(assetSlots(c));
+            synchronized (ASSET_LOCK) {
+                PhoneMaintenance.prepareReinstall(baseDir(c));
+                deleteTree(alpineDir(c));
+                deleteTree(assetSlots(c));
+            }
             File cache = new File(c.getCacheDir(), "alpine.tar.gz");
             cache.delete();
-            log(c, "已重置手机端环境，对话备份在 " + backup);
-        }
-    }
-
-    private static void restoreBackup(Context c) {
-        File backup = new File(baseDir(c), "reset-backup");
-        if (!backup.isDirectory()) return;
-        try {
-            File root = new File(alpineDir(c), "root");
-            File bClaude = new File(backup, ".claude");
-            if (bClaude.isDirectory()) copyTree(bClaude, new File(root, ".claude"));
-            File bJson = new File(backup, ".claude.json");
-            if (bJson.isFile()) copy(bJson, new File(root, ".claude.json"));
-            deleteTree(backup);
-            log(c, "已恢复手机端对话记录");
-        } catch (Exception e) {
-            log(c, "恢复对话备份失败：" + e);
-        }
-    }
-
-    private static void copyTree(File src, File dst) throws IOException {
-        if (src.isDirectory()) {
-            dst.mkdirs();
-            File[] kids = src.listFiles();
-            if (kids != null) {
-                for (File kid : kids) copyTree(kid, new File(dst, kid.getName()));
-            }
-        } else {
-            File parent = dst.getParentFile();
-            if (parent != null) parent.mkdirs();
-            copy(src, dst);
+            log(c, "已重置手机端环境，保留对话备份和工作台数据");
         }
     }
 
@@ -400,6 +367,7 @@ public final class LocalEngine {
     public static void install(Context c, Listener listener) throws Exception {
         synchronized (LOCK) {
             if (installing) throw new IllegalStateException("正在安装，请稍候");
+            checkCliIdle();
             installing = true;
             lastError = "";
             final Listener logListener = line -> {
@@ -409,6 +377,8 @@ public final class LocalEngine {
             try {
                 ensureSpace(c);
                 installRootfs(c, logListener);
+                // 上次可能已完成 rootfs 替换，却在恢复会话时中断。恢复失败不能继续创建新配置。
+                PhoneMaintenance.restoreHistory(baseDir(c));
                 ensureAssets(c, logListener);
                 prepareDirs(c);
                 PhoneControlServer.ensureConfigFile(c);
@@ -518,9 +488,9 @@ public final class LocalEngine {
         new File(staging, "root").mkdirs();
         new File(staging, "tmp").mkdirs();
         chmod(new File(staging, "tmp"), 0777);
+        if (root.exists()) PhoneMaintenance.prepareReinstall(baseDir(c));
         deleteTree(root);
         if (!staging.renameTo(root)) throw new IOException("Alpine 解压目录移动失败");
-        restoreBackup(c);
         cache.delete();
         progress(listener, "Alpine 已就绪");
     }
@@ -530,6 +500,7 @@ public final class LocalEngine {
         "server.js", "conversation-move.js", "edit-preview.js", "pinned-history.js", "quote-positions.js",
         "turn-meta.js", "phone-mcp.js", "phone-mcp.json", "start.sh", "public/m.html", "public/m.js",
         "public/m.css", "public/artifact-files.js", "public/ref-digest.js", "public/quote-locator.js", "public/scheduled-task-ui.js",
+        "public/reply-markup.js", "public/katex.min.js", "public/katex.min.css", "public/katex-LICENSE.txt",
         "public/phone-folder-picker.js"
     };
 
@@ -652,6 +623,10 @@ public final class LocalEngine {
 
     private static void installClaude(Context c, Listener listener) throws Exception {
         File bin = new File(alpineDir(c), "root/.local/bin/claude");
+        // 旧版更新可能在移走正式文件后中断。
+        File old = new File(bin.getParentFile(), "claude.update-old");
+        if (!bin.exists() && old.isFile() && !old.renameTo(bin))
+            throw new IOException("无法恢复旧版 Claude Code，已保留备份");
         if (bin.isFile()) return;
 
         if (installBundledClaude(c, listener, bin)) return;
@@ -840,37 +815,13 @@ public final class LocalEngine {
                 + (last == null ? "未知错误" : last.getMessage()));
         }
 
-        File parent = bin.getParentFile();
-        if (parent != null) parent.mkdirs();
-        // 更新时先把旧 CLI 移开做备份，新版本验证失败可以恢复。
-        File backup = new File(parent, "claude.update-old");
-        deleteTree(backup);
-        boolean hadOld = bin.isFile() && bin.renameTo(backup);
-        // 先尝试原子替换，更新时不会出现 CLI 短暂缺失的窗口。
-        if (!tmp.renameTo(bin)) {
-            deleteTree(bin);
-            copy(tmp, bin);
-            tmp.delete();
-        }
-        chmod(bin, 0755);
-        String out;
-        try {
-            out = exec(c, "/root/.local/bin/claude --version && echo AGENT_OK", 180);
-        } catch (Exception e) {
-            if (hadOld) {
-                deleteTree(bin);
-                backup.renameTo(bin);
-            }
-            throw e;
-        }
-        if (!out.contains("AGENT_OK")) {
-            if (hadOld) {
-                deleteTree(bin);
-                backup.renameTo(bin);
-            }
-            throw new IOException("Claude Code 下载后无法运行：" + tail(out, 600));
-        }
-        deleteTree(backup);
+        String out = PhoneMaintenance.publishCli(tmp, bin, () -> {
+            String result = exec(c, "/root/.local/bin/claude.update-new --version && echo AGENT_OK", 180);
+            if (!result.contains("AGENT_OK"))
+                throw new IOException("Claude Code 下载后无法运行：" + tail(result, 600));
+            return result;
+        });
+        new File(bin.getParentFile(), "claude.update-old").delete();
         new File(phoneDir(c), "legacy-cli").delete();
         String installed = firstVersion(out);
         if (installed.isEmpty()) installed = version;
@@ -1095,15 +1046,31 @@ public final class LocalEngine {
         }
     }
 
-    /** 下载并替换手机本机的 Claude Code CLI，返回更新后的版本。 */
+    public static boolean isUpdatingCli() {
+        return updatingCli;
+    }
+
+    private static void checkCliIdle() {
+        if (updatingCli) throw new IllegalStateException("正在更新 Claude Code CLI，请稍候");
+    }
+
+    /** 只在登记时与重装互斥，不让下载占用引擎锁、阻塞聊天或停止服务。 */
     public static String updateClaude(Context c, Listener listener) throws Exception {
-        if (!isInstalled(c)) throw new IOException("手机端环境还没安装");
-        String latest = latestClaudeVersion();
-        progress(listener, "检查当前 CLI 版本…");
-        String current = installedClaudeVersion(c);
-        if (!isNewerVersion(latest, current)) return current.isEmpty() ? latest : current;
-        File bin = new File(alpineDir(c), "root/.local/bin/claude");
-        return downloadClaudeBinary(c, listener, bin, latest, false);
+        synchronized (LOCK) {
+            checkCliIdle();
+            if (!isInstalled(c)) throw new IOException("手机端环境还没安装");
+            updatingCli = true;
+        }
+        try {
+            String latest = latestClaudeVersion();
+            progress(listener, "检查当前 CLI 版本…");
+            String current = installedClaudeVersion(c);
+            if (!isNewerVersion(latest, current)) return current.isEmpty() ? latest : current;
+            File bin = new File(alpineDir(c), "root/.local/bin/claude");
+            return downloadClaudeBinary(c, listener, bin, latest, false);
+        } finally {
+            updatingCli = false;
+        }
     }
 
     private static String fetchText(String url, int timeoutSec) throws IOException {
@@ -1186,6 +1153,14 @@ public final class LocalEngine {
             throw new IOException("运行环境检查失败：" + tail(out, 500));
         }
         log(c, "环境检查通过：" + out.trim());
+    }
+
+    /** 已运行的服务只更新下一轮使用的配置，不重启 Node 或正在工作的 CLI。 */
+    static void refreshPhoneSettings(Context c, int port) throws Exception {
+        if (!LocalConfig.settingsChanged()) return;
+        synchronized (LOCK) {
+            if (running && port == currentPort) LocalConfig.writeClaudeSettings(c, alpineDir(c));
+        }
     }
 
     /** 启动本机服务，返回实际端口。 */

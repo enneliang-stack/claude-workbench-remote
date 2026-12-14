@@ -1,12 +1,12 @@
 {
-  "versionCode": 256,
-  "versionName": "2.4.215",
+  "versionCode": 261,
+  "versionName": "2.4.220",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.196/ClaudeWorkbench-full.apk",
   "sha256": "d9d8797c9249824793057b32f19a2976e4dd055fb082d47c70437a9ca81f4b2f",
   "fullVersionCode": 237,
   "fullVersionName": "2.4.196",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.215/ClaudeWorkbench-slim.apk",
-  "slimSha256": "09d5b8a68fe0684b43a81fc273e86ac2a42213755dac8bf0446b8122893965e3",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.220/ClaudeWorkbench-slim.apk",
+  "slimSha256": "467b8564991d1d06b8e4e12d8505e700b001f00b2ce0134f7be132fadab8ac96",
   "important": false,
-  "notes": "Android 2.4.215\n- 「设置与日志 → 连接与模型」新增「电脑连接地址」，可随时查看和修改局域网 / Tailscale 地址，支持一次粘贴多条自动尝试；换网络或换住处后不用再从连接失败页改地址。\n- 保存后回到首页点「电脑端」即可用新地址连接，旧的局域网地址可以留在列表里自动跳过。"
+  "notes": "Android 2.4.220\n\n- 手机本机支持离线显示数学公式，优化多行等式、短算式与量词的排版。修复短公式下的多余滑条，长公式仍可横向滑动。\n- 表格按整列对齐，编号列表支持嵌套和跨行续号。改善图片路径识别和流式输出时的显示。\n- 优化长对话加载、断线重连和阅读位置保持，改善手机本机配置保存和资源更新中断后的恢复。连接电脑时请同时更新电脑客户端至 1.2.149。"
 }
