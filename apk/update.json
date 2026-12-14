@@ -1,12 +1,12 @@
 {
-  "versionCode": 269,
-  "versionName": "2.4.228",
+  "versionCode": 270,
+  "versionName": "2.4.229",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.227/ClaudeWorkbench-full.apk",
   "sha256": "3fe50c1efd366bd187dc2577b31c6da3807bbf2a2e65b37b964ae035a5bd153b",
   "fullVersionCode": 268,
   "fullVersionName": "2.4.227",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.228/ClaudeWorkbench-slim.apk",
-  "slimSha256": "a36428b271e30000e691a216c7e61135b605a72588cc215e29d9c83bdcfc3645",
-  "important": true,
-  "notes": "Android 2.4.228（重要更新）\n\n- 发送消息会等本次选择的图片准备好，读取失败时保留草稿。已有对话跟随默认模型时，手机和电脑的显示保持一致。\n- 查看子智能体时，刷新保留已展开的内容。减少等待工具执行时的重复传输和历史用量重绘。\n- 弱网下停止内置 Tailscale 时，界面可以继续操作。手动停止当前回复后，仍有效的持久计划任务会恢复调度。\n- 连接电脑时，请将电脑端更新至 1.2.155 并重启工作台。"
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.229/ClaudeWorkbench-slim.apk",
+  "slimSha256": "90e5c14a88f9929ef8d73373e95e297b845669cb04cac6e1d8ae3c792e399cc5",
+  "important": false,
+  "notes": "Android 2.4.229\n\n- 手机页表格支持横向滑动提示：可左右滑动的表格会在边缘渐隐，并显示箭头按钮、滑动提示语和底部细指示条；首次看到时会轻轻提示一次，滑动或点击箭头后提示语自动收起。\n- 不需要横向滚动的表格保持原来的显示方式，不出现额外提示。\n- 连接电脑时，请将电脑端更新至 1.2.156 并重启工作台。"
 }

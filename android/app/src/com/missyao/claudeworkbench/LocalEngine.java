@@ -65,7 +65,7 @@ public final class LocalEngine {
             "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/" + ROOTFS_NAME
     };
     private static final int SERVER_PORT = 4712;
-    private static final int ASSET_VERSION = 231;
+    private static final int ASSET_VERSION = 232;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
     private static final String FALLBACK_CLAUDE_VERSION = "2.1.346";

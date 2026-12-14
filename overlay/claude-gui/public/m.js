@@ -6063,11 +6063,25 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return s.split('|').map(x => x.trim());
   }
 
+  const TABLE_CHEV_LEFT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg>';
+  const TABLE_CHEV_RIGHT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg>';
+  const TABLE_SWAP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M4 12l3.2-3.2M4 12l3.2 3.2M20 12l-3.2-3.2M20 12l-3.2 3.2"/></svg>';
+
   function tableHtml(head, rows, styles, inline) {
     const th = head.map((c, i) => `<th${styles[i] || ''}>${inline(c)}</th>`).join('');
     const tb = rows.map(r => '<tr>' + head.map((_, i) =>
       `<td${styles[i] || ''}>${inline(r[i] || '')}</td>`).join('') + '</tr>').join('');
-    return `<div class="table-wrap"><table><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`;
+    return `<div class="table-wrap">` +
+      `<div class="table-box">` +
+        `<div class="table-scroll" tabindex="0" role="region" aria-label="表格">` +
+          `<table><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table>` +
+        `</div>` +
+        `<button type="button" class="table-nav prev" aria-label="向左滚动表格">${TABLE_CHEV_LEFT}</button>` +
+        `<button type="button" class="table-nav next" aria-label="向右滚动表格">${TABLE_CHEV_RIGHT}</button>` +
+      `</div>` +
+      `<div class="table-ind" aria-hidden="true"><span></span></div>` +
+      `<div class="table-tip" aria-hidden="true">${TABLE_SWAP_ICON}</div>` +
+    `</div>`;
   }
 
   function codeBlockHtml(lang, code) {
@@ -6274,8 +6288,250 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return blocks;
   }
 
+  // ---------------------------------------------------------------- 表格横向滚动提示
+  // 组合：左右渐隐(mask) + 圆形箭头 + 首次轻弹 + 滑动提示语 + 底部细指示条。
+  // 只有确实横向溢出的表格才显示；其余表格保持原样。
+  const TABLE_MOTION_REDUCED = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const tableStates = new Set();
+  let tableResizeObserver = null;
+  let tableVisibleObserver = null;
+  let activeTableHint = null;
+  let tableHintPlayed = false;    // 每次打开页面只在第一张可见的溢出表格上轻弹一次
+  let tableScrollLearned = false; // 用户滑过任意表格后，不再显示提示语
+
+  function tableHasOverflow(scroller) {
+    return scroller.scrollWidth - scroller.clientWidth > 1;
+  }
+
+  function markTableLearned(st) {
+    if (tableScrollLearned) { st.hideTip(); return; }
+    tableScrollLearned = true;
+    tableStates.forEach(other => other.hideTip());
+  }
+
+  function createTableState(wrap, scroller) {
+    const tip = wrap.querySelector('.table-tip');
+    const ind = wrap.querySelector('.table-ind');
+    const thumb = ind ? ind.firstElementChild : null;
+    const btnPrev = wrap.querySelector('.table-nav.prev');
+    const btnNext = wrap.querySelector('.table-nav.next');
+    const table = scroller.querySelector('table');
+    const st = {
+      wrap, scroller,
+      alive: true,
+      hinting: false,
+      hintPending: false,
+      hintToken: 0,
+      hintTimer: 0,
+      hintRaf: 0,
+      indTimer: 0
+    };
+
+    st.updateIndicator = () => {
+      if (!thumb) return;
+      const max = scroller.scrollWidth - scroller.clientWidth;
+      const ratio = scroller.scrollWidth ? scroller.clientWidth / scroller.scrollWidth : 1;
+      const w = Math.max(0.18, Math.min(1, ratio)) * 100;
+      const left = max > 1 ? (scroller.scrollLeft / max) * (100 - w) : 0;
+      thumb.style.width = w.toFixed(2) + '%';
+      thumb.style.left = left.toFixed(2) + '%';
+    };
+
+    st.showIndicator = () => {
+      if (!ind || !wrap.classList.contains('is-scrollable')) return;
+      ind.classList.add('is-visible');
+      clearTimeout(st.indTimer);
+      st.indTimer = setTimeout(() => ind.classList.remove('is-visible'), 900);
+    };
+
+    st.update = () => {
+      if (!st.alive) return;
+      const max = scroller.scrollWidth - scroller.clientWidth;
+      const scrollable = max > 1;
+      const sl = scroller.scrollLeft;
+      let state = '';
+      if (scrollable) {
+        const atL = sl <= 1;
+        const atR = sl >= max - 1.5;
+        state = atL && atR ? '' : atL ? 'right' : atR ? 'left' : 'both';
+      }
+      wrap.classList.toggle('is-scrollable', scrollable);
+      if ((wrap.dataset.scroll || '') !== state) {
+        if (state) wrap.dataset.scroll = state;
+        else wrap.removeAttribute('data-scroll');
+      }
+      const label = scrollable ? '表格，可左右滑动查看完整内容' : '表格';
+      if (scroller.getAttribute('aria-label') !== label) scroller.setAttribute('aria-label', label);
+      if (scrollable) st.updateIndicator();
+      else if (ind) ind.classList.remove('is-visible');
+    };
+
+    st.hideTip = () => { if (tip) tip.classList.add('is-hidden'); };
+
+    st.cancelHint = () => {
+      st.hintToken++;
+      st.hinting = false;
+      st.hintPending = false;
+      clearTimeout(st.hintTimer);
+      cancelAnimationFrame(st.hintRaf);
+      if (activeTableHint === st) activeTableHint = null;
+      wrap.classList.remove('is-hinting');
+      if (btnNext) btnNext.classList.remove('is-hinting');
+    };
+
+    st.finishHint = () => {
+      st.hinting = false;
+      if (activeTableHint === st) activeTableHint = null;
+      wrap.classList.remove('is-hinting');
+      if (btnNext) btnNext.classList.remove('is-hinting');
+      if (!st.alive || !wrap.isConnected) return;
+      scroller.scrollLeft = 0;
+      st.update();
+    };
+
+    st.startHint = () => {
+      if (!st.alive || !wrap.isConnected) return;
+      if (TABLE_MOTION_REDUCED || tableHintPlayed || tableScrollLearned || activeTableHint) return;
+      if (!tableHasOverflow(scroller) || scroller.scrollLeft > 1) return;
+      tableHintPlayed = true;
+      activeTableHint = st;
+      st.hinting = true;
+      wrap.classList.add('is-hinting');
+      if (btnNext) btnNext.classList.add('is-hinting');
+      const token = ++st.hintToken;
+      const DIST = 34;
+      const DUR = 1150;
+      const easeOut = t => 1 - Math.pow(1 - t, 3);
+      const easeInOut = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      let t0 = 0;
+      const frame = now => {
+        if (!st.alive || token !== st.hintToken) return;
+        if (!wrap.isConnected) { st.cancelHint(); return; }
+        if (!t0) t0 = now;
+        const t = Math.min(1, (now - t0) / DUR);
+        const p = t < 0.42 ? easeOut(t / 0.42) : 1 - easeInOut((t - 0.42) / 0.58);
+        scroller.scrollLeft = DIST * p;
+        st.showIndicator();
+        if (t < 1) st.hintRaf = requestAnimationFrame(frame);
+        else st.finishHint();
+      };
+      st.hintRaf = requestAnimationFrame(frame);
+    };
+
+    st.scheduleHint = () => {
+      clearTimeout(st.hintTimer);
+      st.hintPending = true;
+      st.hintTimer = setTimeout(() => {
+        st.hintPending = false;
+        st.startHint();
+      }, 650);
+    };
+
+    st.destroy = () => {
+      if (!st.alive) return;
+      st.alive = false;
+      st.cancelHint();
+      clearTimeout(st.indTimer);
+      if (tableResizeObserver) {
+        tableResizeObserver.unobserve(scroller);
+        if (table) tableResizeObserver.unobserve(table);
+      }
+      if (tableVisibleObserver) tableVisibleObserver.unobserve(wrap);
+      tableStates.delete(st);
+      wrap._tableState = null;
+    };
+
+    const cancelHintOnTouch = () => {
+      if (st.hinting) st.cancelHint();
+      else if (st.hintPending) {
+        clearTimeout(st.hintTimer);
+        st.hintPending = false;
+      }
+    };
+    ['pointerdown', 'touchstart', 'wheel', 'keydown'].forEach(ev => {
+      scroller.addEventListener(ev, cancelHintOnTouch, { passive: true });
+    });
+
+    scroller.addEventListener('scroll', () => {
+      if (!st.alive) return;
+      st.update();
+      st.showIndicator();
+      if (!st.hinting && scroller.scrollLeft > 6) markTableLearned(st);
+    }, { passive: true });
+
+    const step = dir => {
+      if (st.hinting) st.cancelHint();
+      markTableLearned(st);
+      const amount = Math.max(150, Math.round(scroller.clientWidth * 0.62));
+      scroller.scrollBy({ left: dir * amount, behavior: TABLE_MOTION_REDUCED ? 'auto' : 'smooth' });
+    };
+    if (btnNext) {
+      btnNext.addEventListener('pointerdown', cancelHintOnTouch);
+      btnNext.addEventListener('click', () => step(1));
+    }
+    if (btnPrev) {
+      btnPrev.addEventListener('pointerdown', cancelHintOnTouch);
+      btnPrev.addEventListener('click', () => step(-1));
+    }
+
+    if (typeof ResizeObserver === 'function') {
+      if (!tableResizeObserver) {
+        tableResizeObserver = new ResizeObserver(entries => {
+          for (const entry of entries) {
+            const owner = entry.target.closest ? entry.target.closest('.table-wrap') : null;
+            const state = owner && owner._tableState;
+            if (state && state.alive) state.update();
+          }
+        });
+      }
+      tableResizeObserver.observe(scroller);
+      if (table) tableResizeObserver.observe(table);
+    }
+
+    tableStates.add(st);
+    wrap._tableState = st;
+    if (tip && tableScrollLearned) tip.classList.add('is-hidden');
+    st.update();
+
+    // 历史消息会先在离屏节点里渲染再插入页面，此时宽度还是 0；
+    // 所以先观察可见性，等真正可见、进入 startHint 时再判断是否溢出。
+    if (!TABLE_MOTION_REDUCED && !tableHintPlayed && !tableScrollLearned) {
+      if (typeof IntersectionObserver === 'function') {
+        if (!tableVisibleObserver) {
+          tableVisibleObserver = new IntersectionObserver(entries => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              const state = entry.target._tableState;
+              tableVisibleObserver.unobserve(entry.target);
+              if (state && state.alive) state.scheduleHint();
+            }
+          }, { threshold: 0.3 });
+        }
+        tableVisibleObserver.observe(wrap);
+      } else {
+        st.scheduleHint();
+      }
+    }
+    return st;
+  }
+
+  function enhanceTables(root) {
+    tableStates.forEach(st => {
+      if (!st.wrap.isConnected) st.destroy();
+    });
+    if (!root || !root.querySelectorAll) return;
+    const wraps = root.querySelectorAll('.table-wrap');
+    if (!wraps.length) return;
+    for (const wrap of wraps) {
+      if (wrap._tableState) continue;
+      const scroller = wrap.querySelector('.table-scroll');
+      if (scroller) createTableState(wrap, scroller);
+    }
+  }
+
   function enhanceRendered(root) {
     if (!root) return;
+    enhanceTables(root);
     root.querySelectorAll('.code-wrap').forEach(wrap => {
       if (wrap.dataset.enhanced) return;
       wrap.dataset.enhanced = '1';
