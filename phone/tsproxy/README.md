@@ -19,15 +19,18 @@
 | `TS_FAKE_DEFAULT_IFACE` | Android 活动网卡；netmon patch 用它作为默认路由 |
 | `TS_PREFER_DERP` | 可选 DERP 区域 ID；例如 `2` 表示强制 SFO。只影响中继路径，不阻止直连尝试 |
 
-状态接口：`GET /__tsproxy/status`，返回 `{ok, up, error, target, direct, relay, peerOnline, cacheItems, cacheBytes}`。
+状态接口 `GET /__tsproxy/status` 返回连接状态和缓存统计。只有在 `peerFound=true` 时，
+才能用 `peerOnline` 判断电脑是否在线。尚未发现对端时，电脑的在线状态未知。
 
 ## 性能
 
 - `m.js` / `m.css` / `ref-digest.js` / 图标等静态资源在代理内缓存 10 分钟，
   同时给 WebView 返回 `Cache-Control: public, max-age=600`；第二次打开页面
   不再把这些文件走一遍 Tailscale 中继。
-- 文本/JSON/JS/CSS 响应自动 gzip；SSE（`Cache-Control: no-transform`）不压缩、
-  不缓冲，保证聊天流式输出。
+- WebView 支持 gzip 时，代理为可缓存的 JS/CSS 请求添加 `X-Workbench-Asset-Gzip: 1`，
+  让电脑在传输前压缩。缓存键保留版本参数，压缩版与原文分开存放。旧版电脑返回原文时，
+  代理仍可在手机上压缩。范围请求跳过此缓存。
+- 聊天 SSE 不压缩、不缓冲，保持流式输出。
 - 到电脑的 HTTP 连接池：`MaxIdleConns=64`、`MaxIdleConnsPerHost=32`，
   减少每次请求重新握手。
 - `direct=true` 表示直连；`direct=false` 且 `relay=sfo` 表示走中继。

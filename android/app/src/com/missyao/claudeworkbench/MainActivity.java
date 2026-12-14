@@ -231,7 +231,12 @@ public class MainActivity extends Activity {
     private Dialog settingsDialog;
     private Runnable settingsRefresh;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private Runnable loadTimeout;
+    private WebPageLoad pageLoad;
+    private final Runnable loadTimeout = () -> checkPageLoad(true);
+    private final Runnable checkTimeout = () -> {
+        LocalEngine.log(this, "电脑端页面加载超时，WebView 未响应检查");
+        showLoadError();
+    };
     private Runnable installPoll;
 
     private String pageThemeJs() {
@@ -326,29 +331,37 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                // 网页内的“重新加载”也要有自己的超时和回调，不继承上次剩余时间。
+                if ("pc".equals(mode) && view.getVisibility() == View.VISIBLE
+                        && (pageLoad == null || pageLoad.committed)
+                        && WebPageLoad.samePage(url, view.getUrl())) startPageLoad();
                 // 页面一开始加载就设主题，尽量赶在首屏绘制前。
                 view.evaluateJavascript(pageThemeJs(), null);
             }
 
             @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                if (pageLoad != null && WebPageLoad.samePage(url, view.getUrl())) pageLoad.committed = true;
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
+                if (view.getVisibility() != View.VISIBLE || !WebPageLoad.samePage(url, view.getUrl())) return;
+                if (pageLoad != null) pageLoad.committed = true;
                 view.evaluateJavascript(HIDE_TIPS_JS, null);
                 view.evaluateJavascript(pageThemeJs(), null);
                 view.evaluateJavascript(RECONNECT_JS, null);
-                view.evaluateJavascript(
-                    "(function(){return !!(document.getElementById('listScreen')||document.getElementById('chatScreen')||document.getElementById('app')||document.querySelector('input[name=token]'));})()",
-                    value -> {
-                        if ("true".equals(value)) {
-                            cancelLoadTimeout();
-                            progress.setVisibility(View.GONE);
-                            errorView.setVisibility(View.GONE);
-                        }
-                    });
+                checkPageLoad(false);
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) showLoadError();
+                if (!request.isForMainFrame() || view.getVisibility() != View.VISIBLE
+                        || !WebPageLoad.samePage(request.getUrl().toString(), view.getUrl())) return;
+                if ("pc".equals(mode)) {
+                    LocalEngine.log(MainActivity.this, "电脑端主页面加载错误，错误码 " + error.getErrorCode());
+                }
+                showLoadError();
             }
         });
 
@@ -3137,7 +3150,6 @@ public class MainActivity extends Activity {
         if (loadingText != null) loadingText.setVisibility(View.GONE);
         updateImportantBadge();
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_LAST_MODE, mode).apply();
-        cancelLoadTimeout();
         // 切回手机端时先清掉 WebView 里残留的电脑端页面；
         // 万一手机端页面加载失败，也不会继续显示上一次电脑端的内容。
         if ("phone".equals(newMode)) {
@@ -3149,11 +3161,12 @@ public class MainActivity extends Activity {
             }
         }
         applyPageThemeCookie(url);
+        startPageLoad();
         webView.loadUrl(url);
-        startLoadTimeout();
     }
 
     private void showLoading(String text) {
+        cancelLoadTimeout();
         homeView.setVisibility(View.GONE);
         webView.setVisibility(View.GONE);
         errorView.setVisibility(View.GONE);
@@ -3176,20 +3189,49 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    private void startLoadTimeout() {
+    private void startPageLoad() {
         cancelLoadTimeout();
-        loadTimeout = () -> {
-            loadTimeout = null;
-            showLoadError();
-        };
-        handler.postDelayed(loadTimeout, 22000);
+        pageLoad = new WebPageLoad("pc".equals(mode));
+        handler.postDelayed(loadTimeout, WebPageLoad.TIMEOUT_MS);
+    }
+
+    private void checkPageLoad(boolean atDeadline) {
+        WebPageLoad load = pageLoad;
+        if (load == null) return;
+        if (atDeadline) {
+            // 尚未提交新文档时，WebView 可能仍显示上一次的内容，不能据此判定已连接。
+            if (!load.pc || !load.committed) {
+                if (load.pc) LocalEngine.log(this, "电脑端主页面加载超时，尚未收到页面");
+                showLoadError();
+                return;
+            }
+            // 网页线程卡住时，evaluateJavascript 本身也可能不回调。
+            handler.postDelayed(checkTimeout, WebPageLoad.CHECK_MS);
+        }
+        webView.evaluateJavascript(WebPageLoad.STATE_JS, state -> {
+            if (pageLoad != load) return;
+            WebPageLoad.Action action = load.check(state, atDeadline);
+            if (action == WebPageLoad.Action.READY) {
+                cancelLoadTimeout();
+                progress.setVisibility(View.GONE);
+            } else if (action == WebPageLoad.Action.EXTEND) {
+                handler.removeCallbacks(checkTimeout);
+                LocalEngine.log(this, "电脑端页面已到达，继续等待首屏脚本");
+                handler.postDelayed(loadTimeout, WebPageLoad.GRACE_MS);
+            } else if (action == WebPageLoad.Action.FAIL) {
+                LocalEngine.log(this, "1".equals(state) ? "电脑端首屏脚本加载超时" : "电脑端主页面加载超时");
+                showLoadError();
+            } else if ("1".equals(state)) {
+                // onPageFinished 可能早于动态模块执行。照常收起加载圈，保留超时检查。
+                progress.setVisibility(View.GONE);
+            }
+        });
     }
 
     private void cancelLoadTimeout() {
-        if (loadTimeout != null) {
-            handler.removeCallbacks(loadTimeout);
-            loadTimeout = null;
-        }
+        handler.removeCallbacks(loadTimeout);
+        handler.removeCallbacks(checkTimeout);
+        pageLoad = null;
     }
 
     private void showLoadError() {

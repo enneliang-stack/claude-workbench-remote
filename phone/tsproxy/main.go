@@ -28,7 +28,8 @@ import (
 )
 
 const (
-	defaultListen = "127.0.0.1:4720"
+	defaultListen   = "127.0.0.1:4720"
+	assetGzipHeader = "X-Workbench-Asset-Gzip"
 
 	// 页面静态资源在手机本地缓存 10 分钟：外层 Tailscale 中继延迟高，
 	// 让 m.js / m.css / 图标这些不常变的东西不再每次都走一遍中继。
@@ -112,6 +113,29 @@ func cacheKey(u *url.URL) string {
 	return u.RequestURI()
 }
 
+// 仅向支持 gzip 的 WebView 提供压缩版本。旧版电脑仍返回原文，沿用原来的缓存。
+func withAssetCache(proxy http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del(assetGzipHeader)
+		if cacheableRequest(r.Method, r.URL.Path) && r.Header.Get("Range") == "" {
+			key := cacheKey(r.URL)
+			ext := strings.ToLower(path.Ext(r.URL.Path))
+			if (ext == ".js" || ext == ".css") && acceptsGzip(r) {
+				if e := cacheGet("gzip:" + key); e != nil {
+					serveCached(w, r, e)
+					return
+				}
+				r.Header.Set(assetGzipHeader, "1")
+			}
+			if e := cacheGet(key); e != nil {
+				serveCached(w, r, e)
+				return
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	})
+}
+
 func cacheGet(key string) *cacheEntry {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
@@ -146,7 +170,7 @@ func cachePut(key string, h http.Header, body []byte) {
 	}
 
 	ch := h.Clone()
-	ch.Del("content-encoding")
+	// 上游已压缩的静态资源按编码单独存放，保留 Content-Encoding 和对应的 ETag。
 	ch.Del("content-length")
 	ch.Del("set-cookie")
 	cache[key] = &cacheEntry{
@@ -221,7 +245,7 @@ func serveCached(w http.ResponseWriter, r *http.Request, e *cacheEntry) {
 	h := e.header.Clone()
 	h.Set("Cache-Control", "public, max-age="+strconv.Itoa(clientCacheAge))
 
-	if acceptsGzip(r) && compressibleType(h.Get("Content-Type")) {
+	if h.Get("Content-Encoding") == "" && acceptsGzip(r) && compressibleType(h.Get("Content-Type")) {
 		if gz, ok := gzipBytes(e.body); ok {
 			h.Set("Content-Encoding", "gzip")
 			h.Add("Vary", "Accept-Encoding")
@@ -290,8 +314,10 @@ func modifyResponse(resp *http.Response) error {
 	}
 	req := resp.Request
 	ct := resp.Header.Get("Content-Type")
-	cacheable := req.Method == http.MethodGet && resp.StatusCode == http.StatusOK &&
-		cacheableRequest(req.Method, req.URL.Path) && resp.Header.Get("Content-Encoding") == ""
+	encoding := resp.Header.Get("Content-Encoding")
+	upstreamGzip := encoding == "gzip" && req.Header.Get(assetGzipHeader) == "1"
+	cacheable := resp.StatusCode == http.StatusOK && req.Header.Get("Range") == "" &&
+		cacheableRequest(req.Method, req.URL.Path) && (encoding == "" || upstreamGzip)
 
 	// 静态资源：先读进内存，给代理缓存一份，同时方便下面直接压缩。
 	var buffered []byte
@@ -309,7 +335,11 @@ func modifyResponse(resp *http.Response) error {
 			resp.Body = io.NopCloser(bytes.NewReader(body))
 			resp.ContentLength = int64(len(body))
 			resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
-			cachePut(cacheKey(req.URL), resp.Header, body)
+			key := cacheKey(req.URL)
+			if upstreamGzip {
+				key = "gzip:" + key
+			}
+			cachePut(key, resp.Header, body)
 			resp.Header.Set("Cache-Control", "public, max-age="+strconv.Itoa(clientCacheAge))
 		}
 	}
@@ -465,15 +495,7 @@ func main() {
 			"cacheBytes": bytesCached,
 		})
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if cacheableRequest(r.Method, r.URL.Path) {
-			if e := cacheGet(cacheKey(r.URL)); e != nil {
-				serveCached(w, r, e)
-				return
-			}
-		}
-		proxy.ServeHTTP(w, r)
-	})
+	mux.Handle("/", withAssetCache(proxy))
 
 	lc := net.ListenConfig{
 		Control: func(network, address string, c syscall.RawConn) error {

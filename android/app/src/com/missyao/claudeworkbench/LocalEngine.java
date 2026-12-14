@@ -65,7 +65,7 @@ public final class LocalEngine {
             "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/" + ROOTFS_NAME
     };
     private static final int SERVER_PORT = 4712;
-    private static final int ASSET_VERSION = 229;
+    private static final int ASSET_VERSION = 230;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
     private static final String FALLBACK_CLAUDE_VERSION = "2.1.346";
@@ -1613,7 +1613,8 @@ public final class LocalEngine {
     /** 当前 peer 是否在线；null 表示状态接口不可用/未知。 */
     public static Boolean tsPeerOnline(Context c) {
         JSONObject st = tsStatus();
-        if (st == null) return null;
+        // 状态查询超时或还没发现对端时，不能断定电脑离线。
+        if (st == null || !st.optBoolean("peerFound", false) || !st.has("peerOnline")) return null;
         return st.optBoolean("peerOnline", false);
     }
 

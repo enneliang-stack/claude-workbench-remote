@@ -6,6 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -212,5 +215,92 @@ func TestCachePutGet(t *testing.T) {
 	}
 	if e.header.Get("Set-Cookie") != "" {
 		t.Fatal("Set-Cookie must not be cached")
+	}
+}
+
+func TestCompressedAssetsThroughProxy(t *testing.T) {
+	resetCache()
+	plain := bytes.Repeat([]byte("console.log('mobile');\n"), 150)
+	encoded, ok := gzipBytes(plain)
+	if !ok {
+		t.Fatal("bad gzip fixture")
+	}
+	var hits atomic.Int32
+	pc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("X-Forwarded-For") == "" {
+			t.Error("missing forwarded address")
+		}
+		w.Header().Set("Content-Type", "text/javascript")
+		w.Header().Set("Set-Cookie", "example=1")
+		if r.Header.Get(assetGzipHeader) == "1" && r.URL.Path != "/legacy.js" {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("ETag", "\"compressed\"")
+			w.Write(encoded)
+		} else {
+			w.Write(plain)
+		}
+	}))
+	defer pc.Close()
+	target, _ := url.Parse(pc.URL)
+	p := httputil.NewSingleHostReverseProxy(target)
+	p.Transport = &http.Transport{DisableCompression: true}
+	defer p.Transport.(*http.Transport).CloseIdleConnections()
+	p.ModifyResponse = modifyResponse
+	proxy := withAssetCache(p)
+	check := func(uri, accept string, compressed, cached bool) {
+		t.Helper()
+		before := hits.Load()
+		r := httptest.NewRequest(http.MethodGet, uri, nil)
+		r.Header.Set("Accept-Encoding", accept)
+		r.Header.Set(assetGzipHeader, "1") // 客户端传入的标志不能代替协商。
+		w := httptest.NewRecorder()
+		proxy.ServeHTTP(w, r)
+		if w.Code != 200 || (hits.Load() == before) != cached {
+			t.Fatalf("%s %s status=%d expected cached=%t", uri, accept, w.Code, cached)
+		}
+		if cached && w.Header().Get("Set-Cookie") != "" {
+			t.Fatal("cached cookie")
+		}
+		want := plain
+		if compressed {
+			want = encoded
+			if w.Header().Get("Content-Encoding") != "gzip" || (uri != "/legacy.js" && w.Header().Get("ETag") != "\"compressed\"") {
+				t.Fatal("lost gzip headers")
+			}
+		} else if w.Header().Get("Content-Encoding") != "" {
+			t.Fatal("wrong encoding")
+		}
+		if !bytes.Equal(w.Body.Bytes(), want) {
+			t.Fatal("bytes changed or double gzip")
+		}
+	}
+	check("/m.js?v=1", "gzip, deflate", true, false)
+	check("/m.js?v=1", "gzip", true, true)
+	check("/m.js?v=1", "identity", false, false)
+	check("/m.js?v=1", "gzip;q=0", false, true)
+	check("/m.js?v=1", "gzip", true, true)
+	check("/m.js?v=2", "gzip", true, false)
+	check("/m.css?v=1", "gzip", true, false)
+	check("/m.css?v=1", "gzip", true, true)
+	check("/legacy.js", "gzip", true, false) // 旧服务器不处理新头，手机仍缓存原文。
+	check("/legacy.js", "identity", false, true)
+}
+
+func TestOnlyAssetRequestsOptIn(t *testing.T) {
+	resetCache()
+	for _, tc := range []struct{ method, target, rnge string }{
+		{"GET", "/m.html", ""}, {"GET", "/api/bootstrap", ""}, {"GET", "/api/stream", ""},
+		{"GET", "/sw.js", ""}, {"GET", "/foo.js", "bytes=2-5"}, {"HEAD", "/m.js", ""}, {"POST", "/m.js", ""},
+	} {
+		r := httptest.NewRequest(tc.method, tc.target, nil)
+		r.Header.Set("Range", tc.rnge)
+		r.Header.Set("Accept-Encoding", "gzip")
+		r.Header.Set(assetGzipHeader, "1")
+		withAssetCache(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get(assetGzipHeader) != "" {
+				t.Errorf("opted in: %v", tc)
+			}
+		})).ServeHTTP(httptest.NewRecorder(), r)
 	}
 }

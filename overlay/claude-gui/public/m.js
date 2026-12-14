@@ -5,8 +5,18 @@
  * 实际任务仍由本机的 claude 进程执行。复用 server.js 的 /api/* 接口。
  */
 (async () => {
-  const { createArtifactFiles, inlineDestination, editToolPath, editToolInfo, editChanges, fileDiffRows } =
-    await import('/artifact-files.js?v=20261214f');
+  const retryDelay = () => new Promise(resolve => setTimeout(resolve, 600));
+  const artifacts = await import('/artifact-files.js?v=20261214f').catch(async err => {
+    if (err.name !== 'TypeError') return null;
+    // 同一页面内失败的模块 URL 可能被记住，重试时保留版本号并换一个请求地址。
+    await retryDelay();
+    return import('/artifact-files.js?v=20261214f&retry=1').catch(() => null);
+  });
+  if (!artifacts) {
+    document.getElementById('pageLoadError').hidden = false;
+    return;
+  }
+  const { createArtifactFiles, inlineDestination, editToolPath, editToolInfo, editChanges, fileDiffRows } = artifacts;
   const markup = window.ReplyMarkup;
   const replaceMarkdownTargets = markup?.replaceMarkdownTargets || fallbackMarkdownTargets;
   const { artifactPath, artifactDirPath, artifactSplit, extractArtifactPaths,
@@ -235,12 +245,45 @@
     return true;
   }
 
+  async function readBoot() {
+    const data = await api('/api/bootstrap');
+    // 断流、认证网页或残缺目录不能当作空列表，尤其不能清空已有对话和未读状态。
+    if (!Array.isArray(data.folders) || data.folders.some(f =>
+      !Array.isArray(f?.conversations) || f.conversations.some(c => !c?.id))) {
+      throw new Error('对话列表数据不完整');
+    }
+    return data;
+  }
+
+  function showBootError(err) {
+    const box = $('#pageLoadError');
+    $('#listLoading').hidden = true;
+    box.querySelector('.empty-title').textContent = '读取对话列表失败';
+    box.querySelector('.empty-sub').textContent = err.status === 401 || err.status === 403
+      ? '请核对工作台的连接地址和访问权限。' : '请检查网络连接后重试。';
+    const button = box.querySelector('button');
+    button.textContent = '重新读取';
+    button.disabled = false;
+    button.onclick = () => {
+      button.disabled = true;
+      button.textContent = '正在读取…';
+      loadBoot(true).catch(e => toast(e.message, 'err'));
+    };
+    box.hidden = false;
+  }
+
   let bootRequest = null;
   function loadBoot(sharePending = false) {
     if (sharePending && bootRequest) return bootRequest.promise;
     const request = { runEvents: new Map() };
-    request.promise = api('/api/bootstrap').then(data => {
+    request.promise = readBoot().catch(async err => {
       if (bootRequest !== request) return;
+      if (S.boot || (err.status >= 400 && err.status < 500)) throw err;
+      // 仅在首次列表尚未出现时重试这一次 GET，沿用同一份 SSE 变更记录。
+      await retryDelay();
+      if (bootRequest === request) return readBoot();
+    }).then(data => {
+      if (bootRequest !== request || !data) return;
       let changed = false;
       const present = new Set();
       for (const folder of data.folders || []) {
@@ -275,6 +318,10 @@
       applyFolderOrder(data.desktopFolderOrder);
       showStateSaveWarning(data.stateSaveStatus);
       renderList();
+    }, err => {
+      if (bootRequest !== request) return;
+      if (S.boot) throw err;
+      showBootError(err);
     }).finally(() => {
       if (bootRequest === request) bootRequest = null;
     });
@@ -679,6 +726,7 @@
   }
 
   function paintConversationList(box, filter) {
+    if (!S.boot) return; // 首个有效快照前保留重试入口，避免显示“还没有对话”。
     box.innerHTML = '';
     const q = ($('#searchInput').value || '').trim();
     const pattern = searchPattern(q);
@@ -893,7 +941,7 @@
       if (filter !== S.filter) {
         S.filter = filter;
         updateFilterChips();
-        if (reducedMotion.matches || !width) {
+        if (!S.boot || reducedMotion.matches || !width) {
           clearSlide();
           renderList();
           return;
@@ -961,7 +1009,7 @@
       const next = side > 0 ? current.nextElementSibling : current.previousElementSibling;
       g.next = next?.dataset.filter;
       g.side = side;
-      if (!g.next || reducedMotion.matches) { g.offset = 0; clearSlide(); return; }
+      if (!S.boot || !g.next || reducedMotion.matches) { g.offset = 0; clearSlide(); return; }
       prepare(g.next, side);
       g.offset = Math.sign(dx) * Math.min(Math.abs(dx), viewport.clientWidth);
       track.style.transform = translate(g.offset);
@@ -11386,10 +11434,16 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     loadFolderCollapsed();
     connect();
 
+    // 只在首次读取较慢时显示提示，正常连接不闪烁，成功渲染会替换整个列表。
+    const loadingHint = setTimeout(() => {
+      if (!S.boot && $('#pageLoadError')?.hidden) $('#listLoading').hidden = false;
+    }, 1200);
     try {
       await loadBoot();
     } catch (e) {
       toast('读取对话列表失败：' + e.message, 'err');
+    } finally {
+      clearTimeout(loadingHint);
     }
     loadBalance(false);
     refreshDownloads();
