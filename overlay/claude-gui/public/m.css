@@ -1657,10 +1657,21 @@ body { line-height: 1.58; }
 }
 .table-wrap table { border-collapse: collapse; min-width: 100%; font-size: .88em; }
 .table-wrap th, .table-wrap td {
-  padding: 7px 10px; border-bottom: 1px solid var(--line);
+  padding: 7px 9px; border-bottom: 1px solid var(--line);
   text-align: left; vertical-align: top; white-space: nowrap;
 }
-.table-wrap th { background: #171b21; color: #fff; font-weight: 650; }
+.table-wrap th {
+  background: #171b21; color: #fff; font-weight: 650;
+  line-height: 1.45;
+}
+/* 长标题才换行：先优先在空格处断行并均衡两行；
+   脚本发现这样会挤出 3 行以上时，依次尝试自然折行（把屏幕占满）或最小列宽 + 允许整表轻微横滑 */
+.table-wrap th.th-wrap {
+  white-space: normal; word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance;
+}
+.table-wrap.table-natural-heads th.th-wrap { word-break: normal; }
+.table-wrap.table-wide-heads th.th-wrap { min-width: 140px; }
+.table-wrap th:not(:last-child), .table-wrap td:not(:last-child) { border-right: 1px solid var(--line); }
 .table-wrap tr:last-child td { border-bottom: 0; }
 
 /* 横向滚动提示：只在表格确实溢出时出现 */

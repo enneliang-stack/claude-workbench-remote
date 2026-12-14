@@ -6067,8 +6067,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   const TABLE_CHEV_RIGHT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg>';
   const TABLE_SWAP_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M4 12l3.2-3.2M4 12l3.2 3.2M20 12l-3.2-3.2M20 12l-3.2 3.2"/></svg>';
 
+  function tableHeadClass(raw) {
+    const plain = String(raw || '').replace(/<[^>]*>/g, '').replace(/[\[\]{}()\\$*_~`]/g, '').replace(/\s+/g, ' ').trim();
+    // 短标题（如「E 的位置」「有效安排数」）保持单行，不拆词；只有很长的标题才允许换行，避免把整张表撑宽。
+    return Array.from(plain).length > 10 ? ' class="th-wrap"' : ' class="th-nowrap"';
+  }
+
   function tableHtml(head, rows, styles, inline) {
-    const th = head.map((c, i) => `<th${styles[i] || ''}>${inline(c)}</th>`).join('');
+    const th = head.map((c, i) => `<th${tableHeadClass(c)}${styles[i] || ''}>${inline(c)}</th>`).join('');
     const tb = rows.map(r => '<tr>' + head.map((_, i) =>
       `<td${styles[i] || ''}>${inline(r[i] || '')}</td>`).join('') + '</tr>').join('');
     return `<div class="table-wrap">` +
@@ -6344,8 +6350,43 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       st.indTimer = setTimeout(() => ind.classList.remove('is-visible'), 900);
     };
 
+    // 长表头换行策略：优先空格断行（两行内）；否则尝试自然折行把屏幕占满；再不行才固定最小列宽并允许整表轻微横滑。
+    let headerLayoutWidth = -1;
+    st.fitHeaders = () => {
+      const width = scroller.clientWidth;
+      if (!width || width === headerLayoutWidth) return;
+      headerLayoutWidth = width;
+      const heads = wrap.querySelectorAll('th.th-wrap');
+      if (!heads.length) {
+        wrap.classList.remove('table-natural-heads', 'table-wide-heads');
+        return;
+      }
+      const maxLines = () => {
+        let peak = 1;
+        for (const th of heads) {
+          const cs = getComputedStyle(th);
+          const lineHeight = parseFloat(cs.lineHeight);
+          if (!lineHeight) continue;
+          const contentHeight = th.getBoundingClientRect().height -
+            parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) -
+            parseFloat(cs.borderTopWidth) - parseFloat(cs.borderBottomWidth);
+          peak = Math.max(peak, Math.round(contentHeight / lineHeight));
+        }
+        return peak;
+      };
+      const prevLeft = scroller.scrollLeft;
+      wrap.classList.remove('table-natural-heads', 'table-wide-heads');
+      if (maxLines() <= 2) { if (prevLeft) scroller.scrollLeft = prevLeft; return; }
+      wrap.classList.add('table-natural-heads');
+      if (maxLines() <= 2) { if (prevLeft) scroller.scrollLeft = prevLeft; return; }
+      wrap.classList.remove('table-natural-heads');
+      wrap.classList.add('table-wide-heads');
+      if (prevLeft) scroller.scrollLeft = prevLeft;
+    };
+
     st.update = () => {
       if (!st.alive) return;
+      st.fitHeaders();
       const max = scroller.scrollWidth - scroller.clientWidth;
       const scrollable = max > 1;
       const sl = scroller.scrollLeft;

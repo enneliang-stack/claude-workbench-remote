@@ -1,12 +1,12 @@
 {
-  "versionCode": 271,
-  "versionName": "2.4.230",
+  "versionCode": 272,
+  "versionName": "2.4.231",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.227/ClaudeWorkbench-full.apk",
   "sha256": "3fe50c1efd366bd187dc2577b31c6da3807bbf2a2e65b37b964ae035a5bd153b",
   "fullVersionCode": 268,
   "fullVersionName": "2.4.227",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.230/ClaudeWorkbench-slim.apk",
-  "slimSha256": "de2bc3eabff5442a9149c3757b8fe9ee4edfd776721487322a2456a2c95294f4",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.231/ClaudeWorkbench-slim.apk",
+  "slimSha256": "401815c8d5175043c57ce2a2295d3c6ea17053d8e0accae5ec0ec9bac866f804",
   "important": false,
-  "notes": "Android 2.4.230\n\n- 优化手机页表格横向滑动提示：箭头按钮移到渐隐边缘的浅色区域，外侧淡出更快，不再压住半截表格文字。\n- 连接电脑时，请将电脑端更新至 1.2.157 并重启工作台。"
+  "notes": "Android 2.4.231\n\n- 手机页表格增加列间纵向分隔线；长表头自动换行：短标题保持单行，长标题均衡折成两行，窄屏下优先把列宽用满，只有自然折行仍超过两行时才轻微左右滑动。\n- 连接电脑时，请将电脑端更新至 1.2.158 并重启工作台。"
 }
