@@ -1465,6 +1465,7 @@
       readingHistory = false;
       lastScrollTop = 0;
       lastUserScrollAt = 0;
+      scrollHoldUntil = 0;
       olderBoundaryHit = false;
       scrollVelocity = 0;
       lastScrollEventAt = 0;
@@ -2959,6 +2960,8 @@
           if (card) {
             if (expanded) card.querySelector('.edit-more')?.click();
             anchor.after(card);
+            // 文件核验可能晚于首帧贴底。沿用自动跟随，用户已上滑时保留阅读位置。
+            maybeScroll();
           }
         });
       };

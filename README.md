@@ -11,12 +11,13 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 已发布 APK（2.4.224 完整版和精简版）
+## 已发布 APK（2.4.225 精简版 · 2.4.224 完整版）
 
 - [下载完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.224/ClaudeWorkbench-full.apk)（208,593,140 字节，约 199 MiB）。首次使用手机本机环境时安装，内置 Claude Code 2.1.346、Alpine 和 47 个离线依赖。
   SHA-256 `17efe2d6f46d9259f866961b51557d20cc558b6d830fbd0e3cf061a6d80b308d`
-- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.224/ClaudeWorkbench-slim.apk)（9,232,526 字节）。适合手机本机环境已准备好的用户覆盖更新。
-  SHA-256 `cf98cf9c365efc26f0f9ba717489815ae1e3d92a7ec5ce1c94c06c0446081074`
+- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.225/ClaudeWorkbench-slim.apk)（9,232,526 字节）。适合手机本机环境已准备好的用户覆盖更新。
+  SHA-256 `da3dbb203b1f0f6fd1ff39fb1a3da210cd8afd4132a87e83f272e8d656ea38d1`
+- 2.4.225（重要更新）首次打开会话时，「引用/生成的文件」栏加载完成后，页面会停在最底部。如果你已上滑查看历史消息，页面会保留当前阅读位置。手机本机资源版本 229，配套电脑客户端 1.2.153。
 - 2.4.224（重要更新）完整包和精简包的手机本机资源版本均为 228，配套电脑客户端 1.2.152。已有 CLI 会保留，需升级时请在「设置与日志 → Claude Code CLI」中单独更新。
 - 2.4.223（重要更新）上滑后可一键回到底部。快速追问时保留上一轮结论、停止提示和文件改动，改善重连和补页时的显示。减少长对话重绘和重复测量，首段文字更早显示。手机本机资源版本 227，配套电脑客户端 1.2.152。
 - 2.4.220 支持离线显示数学公式，优化连等式、表格和有序列表的排版。改善长对话加载、断线重连、阅读位置保持和本机资源更新恢复。手机本机资源版本 224，配套电脑客户端 1.2.149。
