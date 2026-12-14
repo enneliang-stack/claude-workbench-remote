@@ -208,13 +208,13 @@ public class PhoneRecoveryTest {
         check(Arrays.equals(Files.readAllBytes(bin), new byte[]{3}), "failed to publish verified CLI");
     }
 
-    private static void unpack(File apk, File dir) throws IOException {
+    private static void unpack(File apk, File dir, boolean forInstall) throws IOException {
         try (ZipFile z = new ZipFile(apk)) {
             for (ZipEntry entry : Collections.list(z.entries())) {
                 String prefix = "assets/phone/";
                 if (!entry.getName().startsWith(prefix) || entry.isDirectory()) continue;
                 String name = entry.getName().substring(prefix.length());
-                if (name.startsWith("apk/") || name.endsWith(".tgz") || name.endsWith(".tar.gz")) continue;
+                if (!PhoneAssets.shouldCopy(name.split("/", 2)[0], forInstall)) continue;
                 Path target = dir.toPath().resolve(name).normalize();
                 if (!target.startsWith(dir.toPath())) throw new IOException("invalid asset path");
                 Files.createDirectories(target.getParent());
@@ -225,7 +225,15 @@ public class PhoneRecoveryTest {
 
     private static void assets(Path tmp, File full, File slim) throws Exception {
         File legacy = tmp.resolve("phone").toFile(), slots = tmp.resolve("phone-assets").toFile();
-        unpack(full, legacy);
+        unpack(full, legacy, false);
+        String rootfs = "alpine-minirootfs-3.24.2-aarch64.tar.gz";
+        for (String name : new String[]{"apk", "claude-musl.tgz", rootfs})
+            check(!new File(legacy, name).exists(), "installer copied on normal launch: " + name);
+        File setup = tmp.resolve("setup").toFile();
+        unpack(full, setup, true);
+        check(PhoneAssets.hasInstallers(setup), "full installation missing offline packages");
+        check(!new File(setup, rootfs).exists(), "duplicated Alpine archive");
+        PhoneAssets.validate(setup);
         File data = new File(legacy, "data/gui-token.json");
         Files.createDirectories(data.getParentFile().toPath());
         Files.write(data.toPath(), new byte[]{42});
@@ -239,8 +247,9 @@ public class PhoneRecoveryTest {
         PhoneAssets.validate(legacy);
         Files.createDirectories(new File(slots, "incoming").toPath());
         Files.write(new File(slots, "incoming/abandoned").toPath(), new byte[]{0});
-        PhoneAssets.install(slots, legacy, next -> unpack(slim, next));
+        PhoneAssets.install(slots, legacy, next -> unpack(slim, next, false));
         File first = PhoneAssets.active(slots, legacy);
+        check(!PhoneAssets.hasInstallers(first), "slim package classified as full");
         check(!first.equals(legacy) && !new File(first, "abandoned").exists(), "interrupted stage");
         Files.write(new File(slots, "current").toPath(), "broken".getBytes(StandardCharsets.UTF_8));
         check(PhoneAssets.active(slots, legacy).equals(first), "damaged pointer");
@@ -262,7 +271,7 @@ public class PhoneRecoveryTest {
             if (missing.startsWith("katex.") && !new File(first, "public/reply-markup.js").isFile()) continue;
             try {
                 PhoneAssets.install(slots, first, next -> {
-                    unpack(slim, next);
+                    unpack(slim, next, false);
                     Files.delete(new File(next, "public/" + missing).toPath());
                 });
                 throw new AssertionError("published a package missing " + missing);
@@ -272,9 +281,34 @@ public class PhoneRecoveryTest {
             check(PhoneAssets.active(slots, legacy).equals(first), "bad package became active");
         }
         PhoneAssets.validate(first);
-        PhoneAssets.install(slots, first, next -> unpack(slim, next));
+        PhoneAssets.install(slots, first, next -> unpack(slim, next, false));
         check(!PhoneAssets.active(slots, legacy).equals(first), "second activation");
         PhoneAssets.validate(first);
+        // 旧版覆盖安装后主备目录都可能有副本。模拟复制中断和非安装文件并存。
+        File second = PhoneAssets.active(slots, legacy);
+        File incoming = new File(slots, "incoming");
+        for (File dir : new File[]{first, second, incoming, legacy}) {
+            Path path = dir.toPath();
+            Files.createDirectories(path.resolve("apk"));
+            Files.write(path.resolve("apk/nodejs.apk"), new byte[]{1});
+            Files.write(path.resolve("apk/APKINDEX.tar.gz"), new byte[]{2});
+            Files.write(path.resolve("claude-musl.tgz"), new byte[]{3});
+            Files.write(path.resolve(rootfs), new byte[]{4});
+            check(PhoneAssets.hasInstallers(dir), "missing simulated installers");
+        }
+        Files.write(data.toPath().resolveSibling("photo.apk"), new byte[]{5});
+        Files.write(legacy.toPath().resolve("apk/keep.txt"), new byte[]{6});
+        PhoneAssets.removeInstallers(slots, legacy, rootfs);
+        PhoneAssets.removeInstallers(slots, legacy, rootfs);
+        for (File dir : new File[]{first, second, incoming, legacy}) {
+            for (String name : new String[]{"apk/nodejs.apk", "apk/APKINDEX.tar.gz", "claude-musl.tgz", rootfs})
+                check(!new File(dir, name).exists(), "installer left behind: " + name);
+        }
+        check(PhoneAssets.active(slots, legacy).equals(second), "cleanup changed active slot");
+        PhoneAssets.validate(first);
+        PhoneAssets.validate(second);
+        check(new File(legacy, "apk/keep.txt").isFile(), "unrelated file deleted");
+        check(new File(legacy, "data/photo.apk").isFile(), "attachment deleted");
         check(Arrays.equals(new byte[]{42}, Files.readAllBytes(data.toPath())), "runtime data changed");
     }
 

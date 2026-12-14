@@ -182,6 +182,7 @@ public class MainActivity extends Activity {
     private LinearLayout homeView;
     private TextView homePcStatus;
     private TextView homePhoneStatus;
+    private boolean bundledEnvironment;
     private TextView homeStorageStatus;
     private TextView homeControlStatus;
     private TextView homeOverlayStatus;
@@ -277,6 +278,9 @@ public class MainActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(BG);
 
+        // 同一次运行中 APK 内容不变，刷新主页时无需反复列举内置资源。
+        try { bundledEnvironment = LocalEngine.hasBundledEnvironment(this); }
+        catch (java.io.IOException e) { LocalEngine.log(this, "读取内置环境信息失败：" + e.getMessage()); }
         homeView = buildHomeView();
         root.addView(homeView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -680,7 +684,8 @@ public class MainActivity extends Activity {
         page.addView(buildHomeSettingsCard(), marginTop(dp(18)));
 
         TextView tip = text("手机端不依赖电脑；电脑端需要电脑开机并运行「远程访问」。\n"
-            + "手机端首次安装约 500 MB，需要 1.8 GB 以上空间。", 11, FAINT);
+            + (bundledEnvironment ? "完整包已内置手机端环境，首次安装需预留 1.8 GB 空间。"
+                                  : "精简包首次安装环境需联网，请预留 1.8 GB 空间。"), 11, FAINT);
         tip.setLineSpacing(dp(3), 1f);
         page.addView(tip, marginTop(dp(18)));
 
@@ -863,7 +868,7 @@ public class MainActivity extends Activity {
         } else if (LocalEngine.isInstalled(this)) {
             homePhoneStatus.setText("已安装 · 点此启动");
         } else {
-            homePhoneStatus.setText("环境未安装 · 点此安装（约 500 MB）");
+            homePhoneStatus.setText(bundledEnvironment ? "环境未安装 · 点此离线安装" : "环境未安装 · 点此联网安装");
         }
 
         boolean storageOk = LocalConfig.hasAllFilesAccess(this);
@@ -1579,9 +1584,10 @@ public class MainActivity extends Activity {
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        TextView intro = text("首次安装会下载 Alpine、Node 和 Claude Code，约 500 MB，"
-            + "需要 1.8 GB 以上空间。安装期间请保持网络；关闭窗口后仍在后台安装。",
-            11.5f, MUTED);
+        String source = bundledEnvironment
+            ? "优先使用内置的 Alpine、Node 和 Claude Code，离线安装失败时会尝试联网下载。"
+            : "精简包需联网下载 Alpine、Node 和 Claude Code，安装期间请保持网络连接。";
+        TextView intro = text(source + "关闭窗口后仍会在后台安装。", 11.5f, MUTED);
         intro.setLineSpacing(dp(3), 1f);
         box.addView(intro);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
@@ -1589,7 +1595,7 @@ public class MainActivity extends Activity {
         slp.topMargin = dp(10);
         box.addView(scroll, slp);
 
-        installDialog = showDarkDialog("安装手机端环境", "约 500 MB · 需要 1.8 GB 空间", box,
+        installDialog = showDarkDialog("安装手机端环境", "请预留 1.8 GB 可用空间", box,
             "后台安装", d -> true,
             "关闭", d -> true,
             null, null, MUTED, false, 0);
@@ -1932,7 +1938,8 @@ public class MainActivity extends Activity {
         g3.addView(settingsDivider());
         g3.addView(settingsRow("重新安装手机端环境", "重装 Node / Claude Code，保留对话", null, 0, () ->
             showDarkMessage("重新安装？", "保留对话记录",
-                "会重新下载 Alpine 并重装 Node / Claude Code，已安装的对话记录会先备份再恢复。",
+                (bundledEnvironment ? "将优先使用内置资源重装手机端环境。" : "将联网下载并重装手机端环境。")
+                    + "对话记录会先备份，重装后自动恢复。",
                 "重新安装", d -> {
                     dialog.dismiss();
                     Toast.makeText(this, "正在重置环境…", Toast.LENGTH_SHORT).show();
@@ -2018,7 +2025,8 @@ public class MainActivity extends Activity {
         }
         if (!LocalEngine.isInstalled(this)) {
             showDarkMessage("Claude Code CLI", "手机端环境未安装",
-                "先安装手机端环境；安装时会自动下载最新版 Claude Code。",
+                bundledEnvironment ? "请先安装手机端环境，安装时会优先使用内置的 Claude Code。"
+                                   : "请先安装手机端环境，安装时会联网下载 Claude Code。",
                 "安装环境", d -> {
                     dismissSettingsDialog();
                     showInstallDialog();
@@ -2399,7 +2407,7 @@ public class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, dp(190)));
 
         if (slim) {
-            TextView tip = text("本机已装手机端环境，只更新 App，约 8 MB。", 11, GREEN);
+            TextView tip = text("本机环境已安装，更新后会保留现有 CLI 和对话。", 11, GREEN);
             tip.setPadding(dp(4), dp(8), dp(4), 0);
             root.addView(tip);
         }
@@ -2512,8 +2520,8 @@ public class MainActivity extends Activity {
                 final int chosenCode = useSlim ? newCode : fullCode;
                 final String chosenName = useSlim ? newName : fullName;
                 final String channel = useSlim
-                    ? "精简更新（仅 App，约 8 MB，不用重下环境）"
-                    : "完整包（含手机环境，约 217 MB）";
+                    ? "精简更新（仅更新 App）"
+                    : "完整包（含手机端离线环境）";
                 runOnUiThread(() -> {
                     checkingAppUpdate = false;
                     showUpdateResult = false;

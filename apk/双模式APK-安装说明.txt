@@ -1,18 +1,25 @@
 Claude 工作台 · 双模式 APK（电脑远程 + 手机本地 + 无障碍手机控制）
 ====================================================================
 
-精简包（已装环境更新）：ClaudeWorkbench-slim.apk（2.4.225，9,232,526 字节）
-完整包（新用户/未装环境）：ClaudeWorkbench-full.apk（208,593,140 字节，内置 Claude Code 2.1.346）
+精简包（已装环境更新）：ClaudeWorkbench-slim.apk（2.4.226，9,232,526 字节）
+完整包（新用户/未装环境）：ClaudeWorkbench-full.apk（208,597,236 字节，内置 Claude Code 2.1.346）
 包名：com.missyao.claudeworkbench
-精简包版本：2.4.225（versionCode 266）
-完整包版本：2.4.224（versionCode 265）
+精简包版本：2.4.226（versionCode 267）
+完整包版本：2.4.226（versionCode 267）
 最低系统：Android 8.0（API 26）
 架构：仅 arm64（近几年的 64 位安卓手机）
 签名：和旧版同一签名，可以直接覆盖安装；
       手机上原来的电脑端地址会保留。
-精简包 SHA-256：da3dbb203b1f0f6fd1ff39fb1a3da210cd8afd4132a87e83f272e8d656ea38d1
-完整包 SHA-256：17efe2d6f46d9259f866961b51557d20cc558b6d830fbd0e3cf061a6d80b308d
+精简包 SHA-256：0eb77744077f72b52318a5cdf9b3383961f64faa5b4336a71e3c4c31002f798b
+完整包 SHA-256：652f2910ea542a7f3b8f85c2cfe4b128b3526ae45a333a00af7f8fa3fd7de67b
 发布到 GitHub Release 时分别命名为 ClaudeWorkbench-full.apk / ClaudeWorkbench-slim.apk。
+
+2.4.226 重要更新（2026-12-14）
+---------------------------------------
+- 安装提示会区分完整包和精简包。完整包优先使用内置环境，精简包首次安装环境需要联网。
+- 启动手机端或预热内置代理时，不再重复复制约 190 MiB 的离线安装文件，并自动清理旧版留下的副本。
+- 已装手机端环境可直接更新精简包，保留现有 CLI、对话和配置。首次使用手机端建议安装完整包。
+- 手机本机资源版本 229。完整包已包含 2.4.225 的会话定位修复。
 
 2.4.225 重要更新（2026-12-14）
 ---------------------------------------
@@ -715,10 +722,9 @@ App 探测到家里 Wi-Fi 不通后会直接走 Tailscale 地址，不需要手�
    - 模型默认 deepseek-flash[1m]
    - 推理档位默认 max（想省 token 可改 low/medium/high）
 2. 点「安装手机端环境」：
-   - 首次下载约 500 MB（Alpine + Node + Claude Code），需要 1.8 GB 以上空间；
-   - 建议 Wi-Fi，安装期间可以点「后台安装」去做别的；
-   - 下载源优先 Anthropic 官方 storage.googleapis.com，失败会依次回退
-     claude.ai 安装脚本和 npm 国内镜像；
+   - 首次安装环境请预留 1.8 GB 可用空间，安装期间可点「后台安装」。
+   - 完整包内置 Alpine、Node 和 Claude Code，离线安装失败时会尝试联网下载。
+   - 精简包首次安装环境时需联网，建议使用 Wi-Fi。已有环境可直接覆盖更新。
    - 安装完成后自动打开手机端页面。
 3. 手机端页面右下角有一个 ⌂ 浮钮，随时回主页切换电脑端/手机端。
 

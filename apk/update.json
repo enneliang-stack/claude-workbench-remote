@@ -1,12 +1,12 @@
 {
-  "versionCode": 266,
-  "versionName": "2.4.225",
-  "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.224/ClaudeWorkbench-full.apk",
-  "sha256": "17efe2d6f46d9259f866961b51557d20cc558b6d830fbd0e3cf061a6d80b308d",
-  "fullVersionCode": 265,
-  "fullVersionName": "2.4.224",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.225/ClaudeWorkbench-slim.apk",
-  "slimSha256": "da3dbb203b1f0f6fd1ff39fb1a3da210cd8afd4132a87e83f272e8d656ea38d1",
+  "versionCode": 267,
+  "versionName": "2.4.226",
+  "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.226/ClaudeWorkbench-full.apk",
+  "sha256": "652f2910ea542a7f3b8f85c2cfe4b128b3526ae45a333a00af7f8fa3fd7de67b",
+  "fullVersionCode": 267,
+  "fullVersionName": "2.4.226",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.226/ClaudeWorkbench-slim.apk",
+  "slimSha256": "0eb77744077f72b52318a5cdf9b3383961f64faa5b4336a71e3c4c31002f798b",
   "important": true,
-  "notes": "Android 2.4.225（重要更新）\n\n- 首次打开会话时，「引用/生成的文件」栏加载完成后，页面会停在最底部。如果你已上滑查看历史消息，页面会保留当前阅读位置。\n- 使用「电脑端」连接电脑时，请将电脑客户端更新至 1.2.153，再重新进入「电脑端」。\n- 已安装手机本机环境的用户可直接更新精简包。首次使用请先安装 2.4.224 完整包，准备好环境后再检查 APP 更新。"
+  "notes": "Android 2.4.226（重要更新）\n\n- 安装提示会区分完整包和精简包。完整包优先使用内置环境，精简包首次安装环境需要联网。\n- 启动手机端或预热内置代理时，不再重复复制约 190 MiB 的离线安装文件，并自动清理旧版留下的副本。\n- 已装手机端环境可直接更新精简包，保留现有 CLI、对话和配置。首次使用手机端建议安装完整包。"
 }

@@ -39,10 +39,10 @@
 - Claude Code 2.1.346 `linux-arm64-musl` 原生包（约 149 MiB 压缩，
   解压后约 308 MiB）。
 
-首次点「手机端」时只做本地操作，不下载环境：
+完整包首次安装或重装时优先使用内置资源。请预留 1.8 GB 可用空间。
 
 1. 从 APK asset 解出 Alpine（`installRootfs` 直接读 asset）。
-2. `copyAssets` 把 `apk/*.apk` 和 `claude-musl.tgz` 复制到 App 私有目录。
+2. `ensureAssets` 仅在安装时复制 `apk/*.apk` 和 `claude-musl.tgz`，跳过已读取的 Alpine 压缩包。
 3. proot 里执行 `apk index` + `apk add --no-network`，从本地 repo
    离线安装 Node/npm 和工具；失败才回退清华/官方在线源。
 4. `tar -xzf /opt/workbench/claude-musl.tgz` 解出 `package/claude`，
@@ -50,10 +50,11 @@
 5. 写入 `~/.claude/settings.json`（DeepSeek 地址/Key/模型），启动
    `node server.js`，WebView 打开 `127.0.0.1`。
 
-安装成功后会自动删除手机目录里的 约 191 MiB 离线包副本（APK 里仍有，
-重装环境时会重新复制）。仍需约 1.8 GB 可用空间。
+安装验证成功后会删除临时安装文件。启动手机端或预热内置代理时只部署运行资源，
+并在本次进程首次检查时清理主备资源目录、未完成的部署目录和旧版目录中残留的安装文件。
+完整一份副本约 190 MiB。对话、配置和已安装的 CLI 均保留，重装时仍可从完整 APK 读取。
 
-旧的 2.4.5 精简 APK 仍保留在线安装路径：Alpine/工具/Node 走清华镜像，
+精简 APK 首次安装环境需联网。Alpine、工具和 Node 可通过清华镜像下载，
 Claude Code 优先 GCS，慢速时切换 `claude.ai` 或 npmmirror 的 npm 备用版。
 
 ### 重新生成离线包

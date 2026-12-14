@@ -24,6 +24,37 @@ final class PhoneAssets {
         void write(File dir) throws IOException;
     }
 
+    // 只用于 phone 顶层。根文件系统由 installRootfs 直接读取，无需再放入资源目录。
+    static boolean shouldCopy(String name, boolean forInstall) {
+        if (name.startsWith("alpine-minirootfs-") && name.endsWith(".tar.gz")) return false;
+        return forInstall || !(name.equals("apk") || name.equals("claude-musl.tgz"));
+    }
+
+    static boolean hasInstallers(File dir) {
+        if (new File(dir, "claude-musl.tgz").length() == 0) return false;
+        String[] packages = new File(dir, "apk").list((d, name) -> name.endsWith(".apk"));
+        return packages != null && packages.length > 0;
+    }
+
+    // 旧版完整包可能在轮换前后的两个目录都留下副本。只清理安装器的文件。
+    static void removeInstallers(File slots, File legacy, String rootfs) {
+        if (Files.isSymbolicLink(slots.toPath())) return;
+        for (File dir : new File[]{new File(slots, "a"), new File(slots, "b"), new File(slots, "incoming"), legacy}) {
+            if (!dir.isDirectory() || Files.isSymbolicLink(dir.toPath())) continue;
+            new File(dir, "claude-musl.tgz").delete();
+            new File(dir, rootfs).delete();
+            File packages = new File(dir, "apk");
+            if (Files.isSymbolicLink(packages.toPath())) continue;
+            File[] files = packages.listFiles();
+            if (files == null) continue;
+            for (File file : files) {
+                String name = file.getName();
+                if (name.endsWith(".apk") || name.equals("APKINDEX.tar.gz")) file.delete();
+            }
+            packages.delete(); // 非空目录会保留。
+        }
+    }
+
     static synchronized File active(File slots, File legacy) throws IOException {
         try {
             String slot = text(new File(slots, "current"));

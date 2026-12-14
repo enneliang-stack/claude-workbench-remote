@@ -11,12 +11,13 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 已发布 APK（2.4.225 精简版 · 2.4.224 完整版）
+## 已发布 APK（2.4.226 完整版和精简版）
 
-- [下载完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.224/ClaudeWorkbench-full.apk)（208,593,140 字节，约 199 MiB）。首次使用手机本机环境时安装，内置 Claude Code 2.1.346、Alpine 和 47 个离线依赖。
-  SHA-256 `17efe2d6f46d9259f866961b51557d20cc558b6d830fbd0e3cf061a6d80b308d`
-- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.225/ClaudeWorkbench-slim.apk)（9,232,526 字节）。适合手机本机环境已准备好的用户覆盖更新。
-  SHA-256 `da3dbb203b1f0f6fd1ff39fb1a3da210cd8afd4132a87e83f272e8d656ea38d1`
+- [下载完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.226/ClaudeWorkbench-full.apk)（208,597,236 字节，约 199 MiB）。首次使用手机本机环境时安装，内置 Claude Code 2.1.346、Alpine 和 47 个离线依赖。
+  SHA-256 `652f2910ea542a7f3b8f85c2cfe4b128b3526ae45a333a00af7f8fa3fd7de67b`
+- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.226/ClaudeWorkbench-slim.apk)（9,232,526 字节）。适合手机本机环境已准备好的用户覆盖更新。
+  SHA-256 `0eb77744077f72b52318a5cdf9b3383961f64faa5b4336a71e3c4c31002f798b`
+- 2.4.226（重要更新）安装提示会区分完整包和精简包。完整包优先使用内置环境，精简包首次安装环境需要联网。启动手机端或预热内置代理时，不再重复复制约 190 MiB 的离线安装文件，并自动清理旧版留下的副本。手机本机资源版本 229。
 - 2.4.225（重要更新）首次打开会话时，「引用/生成的文件」栏加载完成后，页面会停在最底部。如果你已上滑查看历史消息，页面会保留当前阅读位置。手机本机资源版本 229，配套电脑客户端 1.2.153。
 - 2.4.224（重要更新）完整包和精简包的手机本机资源版本均为 228，配套电脑客户端 1.2.152。已有 CLI 会保留，需升级时请在「设置与日志 → Claude Code CLI」中单独更新。
 - 2.4.223（重要更新）上滑后可一键回到底部。快速追问时保留上一轮结论、停止提示和文件改动，改善重连和补页时的显示。减少长对话重绘和重复测量，首段文字更早显示。手机本机资源版本 227，配套电脑客户端 1.2.152。
@@ -167,7 +168,7 @@
     自动探测可用地址，换网络不用重新填。2.2.0 起支持内置 Tailscale（tsnet），
     不用安装 Tailscale App、不占 Android VPN。
   - 安装进度实时可见；GCS 下载过慢会自动切换 claude.ai / npm 国内镜像。
-  - 手机端首次安装约 500 MB，需 1.8 GB 空间；详细步骤见
+  - 首次安装手机端环境请预留 1.8 GB 空间。详细步骤见
     `apk/双模式APK-安装说明.txt`。
   - 使用前提：手机为 arm64、Android 8+；DeepSeek API Key。
   - 手机端只监听 127.0.0.1，不影响电脑端和主客户端更新包。
@@ -191,7 +192,7 @@ apk/                       双模式 APK 更新清单和安装说明
 3. 手机从上方「最新 APK」下载完整包（新用户）或精简包（已装过手机环境）。最新发布记录见
    <https://github.com/enneliang-stack/claude-workbench-remote/releases/latest>
 4. 手机 App 首次打开粘贴电脑端显示的地址；同一 Wi-Fi 或 Tailscale 均可。
-5. 手机本机模式（proot + Alpine）首次安装约 500 MB，需 1.8 GB 空间。
+5. 首次使用手机本机模式请预留 1.8 GB 空间。完整包优先离线安装，精简包需联网安装环境。
 
 > 1.1.x 的「一键安装手机远程控制」安装器、通用版 1.0.11 APK 和远程版 server 仅保留作历史参考，
 > 不再适用于当前统一客户端。

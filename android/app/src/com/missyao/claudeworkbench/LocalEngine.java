@@ -57,13 +57,12 @@ import javax.net.ssl.SSLSocketFactory;
 public final class LocalEngine {
     private static final String TAG = "ClaudeLocal";
     private static final String ALPINE_VERSION = "3.24.2";
+    private static final String ROOTFS_NAME = "alpine-minirootfs-" + ALPINE_VERSION + "-aarch64.tar.gz";
     private static final String ALPINE_SHA256 =
             "9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773";
     private static final String[] ALPINE_URLS = {
-            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/releases/aarch64/alpine-minirootfs-"
-                    + ALPINE_VERSION + "-aarch64.tar.gz",
-            "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-"
-                    + ALPINE_VERSION + "-aarch64.tar.gz"
+            "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.24/releases/aarch64/" + ROOTFS_NAME,
+            "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/" + ROOTFS_NAME
     };
     private static final int SERVER_PORT = 4712;
     private static final int ASSET_VERSION = 229;
@@ -308,7 +307,7 @@ public final class LocalEngine {
         if (files == null) return false;
         java.util.List<String> names = java.util.Arrays.asList(files);
         if (!names.contains("claude-musl.tgz") ||
-                !names.contains("alpine-minirootfs-" + ALPINE_VERSION + "-aarch64.tar.gz")) return false;
+                !names.contains(ROOTFS_NAME)) return false;
         String[] packages = c.getAssets().list("phone/apk");
         if (packages != null) for (String name : packages) if (name.endsWith(".apk")) return true;
         return false;
@@ -379,7 +378,7 @@ public final class LocalEngine {
                 installRootfs(c, logListener);
                 // 上次可能已完成 rootfs 替换，却在恢复会话时中断。恢复失败不能继续创建新配置。
                 PhoneMaintenance.restoreHistory(baseDir(c));
-                ensureAssets(c, logListener);
+                ensureAssets(c, logListener, true);
                 prepareDirs(c);
                 PhoneControlServer.ensureConfigFile(c);
                 progress(logListener, "检查 proot 兼容性…");
@@ -397,7 +396,10 @@ public final class LocalEngine {
                 ensurePackages(c, logListener);
                 installClaude(c, logListener);
                 verify(c, logListener);
-                cleanupBundledAssets(c);
+                synchronized (ASSET_LOCK) {
+                    PhoneAssets.removeInstallers(assetSlots(c), phoneDir(c), ROOTFS_NAME);
+                    oldInstallersChecked = true;
+                }
                 progress(logListener, "手机端环境已就绪");
             } catch (Exception e) {
                 lastError = String.valueOf(e.getMessage());
@@ -406,19 +408,6 @@ public final class LocalEngine {
             } finally {
                 installing = false;
             }
-        }
-    }
-
-    /** 安装成功后删掉已经用不到的离线包副本。 */
-    private static void cleanupBundledAssets(Context c) {
-        try {
-            deleteTree(new File(activeAssets(c), "apk"));
-            File tgz = new File(activeAssets(c), "claude-musl.tgz");
-            if (tgz.isFile()) tgz.delete();
-            File rootfs = new File(activeAssets(c),
-                "alpine-minirootfs-" + ALPINE_VERSION + "-aarch64.tar.gz");
-            if (rootfs.isFile()) rootfs.delete();
-        } catch (Exception ignored) {
         }
     }
 
@@ -436,11 +425,10 @@ public final class LocalEngine {
         File cache = new File(c.getCacheDir(), "alpine.tar.gz");
         boolean ok = cache.isFile() && ALPINE_SHA256.equalsIgnoreCase(sha256(cache));
         if (!ok) {
-            // APK 内置了 Alpine 根文件系统（约 3.8 MB），优先离线使用。
-            progress(listener, "解压内置 Alpine 根文件系统…");
-            String assetName = "alpine-minirootfs-" + ALPINE_VERSION + "-aarch64.tar.gz";
-            try (InputStream in = c.getAssets().open("phone/" + assetName);
+            // 精简包没有此资源，成功打开后才显示离线安装进度。
+            try (InputStream in = c.getAssets().open("phone/" + ROOTFS_NAME);
                  FileOutputStream out = new FileOutputStream(cache)) {
+                progress(listener, "读取内置 Alpine 根文件系统…");
                 byte[] buf = new byte[65536];
                 int n;
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
@@ -451,7 +439,7 @@ public final class LocalEngine {
                 }
             } catch (Exception e) {
                 cache.delete();
-                log(c, "读取内置 Alpine 失败，改为联网下载：" + e.getMessage());
+                log(c, "内置 Alpine 不可用，改为联网下载：" + e.getMessage());
             }
         }
         if (!ok) {
@@ -496,6 +484,7 @@ public final class LocalEngine {
     }
 
     private static final Object ASSET_LOCK = new Object();
+    private static boolean oldInstallersChecked; // 仅在 ASSET_LOCK 内访问。
     private static final String[] CHECK_ASSETS = {
         "server.js", "conversation-move.js", "edit-preview.js", "pinned-history.js", "quote-positions.js",
         "turn-meta.js", "phone-mcp.js", "phone-mcp.json", "start.sh", "public/m.html", "public/m.js",
@@ -504,10 +493,15 @@ public final class LocalEngine {
         "public/phone-folder-picker.js"
     };
 
-    private static File ensureAssets(Context c, Listener listener) throws IOException {
+    private static File ensureAssets(Context c, Listener listener, boolean forInstall) throws IOException {
         // 手机引擎启动和代理预热分别持有不同的锁，发布资源必须单独串行。
         synchronized (ASSET_LOCK) {
             File current = activeAssets(c);
+            // 启动和代理预热都只需要运行资源。安装过程中不能清掉另一个线程正在用的离线包。
+            if (!installing && !oldInstallersChecked) {
+                PhoneAssets.removeInstallers(assetSlots(c), phoneDir(c), ROOTFS_NAME);
+                oldInstallersChecked = true;
+            }
             try {
                 File marker = new File(current, "asset-version");
                 if (marker.isFile() && String.valueOf(ASSET_VERSION).equals(readText(marker).trim())
@@ -516,11 +510,19 @@ public final class LocalEngine {
                     for (String name : CHECK_ASSETS) {
                         if (!assetEquals(c, "phone/" + name, new File(current, name))) { same = false; break; }
                     }
-                    if (same) return current;
+                    // 同版本精简包换装完整包时，旧目录可能只有运行资源。
+                    if (same && (!forInstall || PhoneAssets.hasInstallers(current)
+                            || !hasBundledEnvironment(c))) return current;
                 }
                 progress(listener, "部署手机端界面…");
                 PhoneAssets.install(assetSlots(c), current, next -> {
-                    copyAssetDir(c.getAssets(), "phone", next);
+                    AssetManager am = c.getAssets();
+                    String[] names = am.list("phone");
+                    if (names == null) throw new IOException("手机端资源目录无法读取");
+                    for (String name : names) {
+                        if (PhoneAssets.shouldCopy(name, forInstall))
+                            copyAssetDir(am, "phone/" + name, new File(next, name));
+                    }
                     for (String name : CHECK_ASSETS) {
                         if (!assetEquals(c, "phone/" + name, new File(next, name)))
                             throw new IOException("手机资源校验失败：" + name);
@@ -1168,7 +1170,7 @@ public final class LocalEngine {
         synchronized (LOCK) {
             if (!isInstalled(c)) throw new IOException("手机端环境尚未安装");
             // App 升级后即使环境已装好，也要按 ASSET_VERSION 刷新 server.js / 手机页 / MCP 资源。
-            File assets = ensureAssets(c, listener);
+            File assets = ensureAssets(c, listener, false);
             prepareDirs(c);
             LocalConfig.writeClaudeSettings(c, alpineDir(c));
             LocalConfig.writeClaudeJson(c, alpineDir(c));
@@ -1654,7 +1656,7 @@ public final class LocalEngine {
             if (key.isEmpty() && !hasTsState(c)) {
                 throw new IOException("首次使用需要 Tailscale auth key");
             }
-            File assets = ensureAssets(c, listener);
+            File assets = ensureAssets(c, listener, false);
             prepareDirs(c);
             File bin = new File(assets, "tsproxy");
             if (!bin.isFile()) throw new IOException("tsproxy 未安装，请重新安装手机端环境");
