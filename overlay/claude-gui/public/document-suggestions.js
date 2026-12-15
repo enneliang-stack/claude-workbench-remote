@@ -6,7 +6,10 @@
   function localTask(text) {
     const value = String(text || '');
     if (value.length > 8000) return true;
-    return /不(?:要|允许|能|可|必)?(?:发到|上传|联网|上云|云解析)|禁止.{0,5}(?:上传|联网|上云)|离线|仅本地|只在本地|本地(?:解析|处理)|do not upload|local only/i.test(value)
+    // 否定词和动作只在同一短句内匹配，避免把“不要翻译，请上传”当作禁止上传。
+    return /离线|(?:仅|只)(?:限|在)?本地|本地(?:解析|处理|完成)/.test(value)
+      || /(?:不|(?:勿|禁止|不(?:要|允许|能|可|必|得|准))[^，。；！？、,.;!?\r\n]{0,12})(?:发到|发给|发送至|发送到|传给|传到|上传|外发|外传|联网|上云|云解析)/.test(value)
+      || /\b(?:do\s+not|don['’]t|never)\s+(?:upload|send|share)\b|\blocal\s+only\b/i.test(value)
       || !!window.WorkbenchDocument?.mayContainPrivateData(value);
   }
 

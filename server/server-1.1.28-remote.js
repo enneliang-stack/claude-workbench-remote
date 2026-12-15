@@ -24,7 +24,7 @@ const { createPinnedHistory } = require('./pinned-history.js');
 const { createTranscriptCache } = require('./transcript-cache.js');
 const { createQuotePositions } = require('./quote-positions.js');
 const { createTurnMeta, isPeakTime, createTurnTiming } = require('./turn-meta.js');
-const { createDeepSeekGateway, isDeepSeekBase, cliSettingsRevision } = require('./deepseek-gateway.js');
+const { createDeepSeekGateway, isDeepSeekBase, cliSettingsRevision, TOOL_PROGRESS_GUIDE } = require('./deepseek-gateway.js');
 const { prepareCloudFiles, stripCloudMarker, resolveCloudFiles } = require('./deepseek-attachments.js');
 
 const ROOT = __dirname;
@@ -189,9 +189,7 @@ const ASK_GUIDE = [
   '否则不要向用户提问，自行选择合理默认值并在结果里说明。',
   '必须使用 AskUserQuestion 时：把推荐选项放在第一个；在 header 开头标注【重要】',
   '（方向性/不可逆决策，必须等用户回答）或【次要】（小问题，用户未及时回答就按第一个选项继续）。',
-  '只要本轮需要调用工具，就在第一次调用工具前用正文（用户可见）写一句不超过 20 字的中文说明要做什么；',
-  '之后每完成一个关键阶段或准备收尾时再说一句，不要每个工具调用都说，也不要把进度只写进思考；',
-  '不需要工具的纯问答不用写。子代理直接返回结果，不用写这类短话。',
+  TOOL_PROGRESS_GUIDE,
   '审查代码或排查故障时，确认问题须指出触发条件和对应证据；证据不足标为待验证，若影响修法再做最小核验。'
 ].join('');
 
@@ -1786,6 +1784,7 @@ function looksLikeCompactSummaryText(text) {
 function createTranscriptParser() {
   const messages = [];
   let citedTail = null;
+  const citedParts = new WeakMap();
   const assistantById = new Map();
   const toolBlocks = new Map();
   const steerSeen = new Set();
@@ -2028,21 +2027,31 @@ function createTranscriptParser() {
       if (msg.model) entry.model = msg.model;
       if (typeof o.effort === 'string' && o.effort) entry.effort = o.effort;
       const content = Array.isArray(msg.content) ? msg.content : [];
-      for (const b of content) {
+      for (const [offset, b] of content.entries()) {
         if (!b) continue;
         recordWebActivity(entry, b);
         if (b.type !== 'text') citedTail = null;
         if (b.type === 'text') {
-          if (!b.text || !b.text.trim()) continue;
-          // 模型正文（阶段性总结白字）是图片合并的边界；思考不算
-          imageBreak = true;
-          // The API ends a text block at each citation, sometimes leaving just a
-          // full stop in the next block. Preserve contiguous Markdown in that case.
-          let textBlock = entry.blocks.find(x => x.type === 'text' && x.text === b.text);
-          if (!textBlock && citedTail && entry.blocks.at(-1) === citedTail) {
+          const join = citedTail && entry.blocks.at(-1) === citedTail;
+          // 引用会把同一段正文拆成多个块。只按块标识去重，保留重复词和换段空白。
+          let seen = citedParts.get(entry);
+          if (seen || join || b.citations?.length) {
+            const key = Number.isInteger(o.apiBlockIndex) ? o.apiBlockIndex + offset :
+              o.uuid ? o.uuid + ':' + offset : null;
+            if (key !== null) {
+              if (seen?.has(key)) continue;
+              if (!seen) citedParts.set(entry, seen = new Set());
+              seen.add(key);
+            }
+          }
+          if (typeof b.text !== 'string' || (!join && !b.text.trim())) continue;
+          if (b.text.trim()) imageBreak = true;
+          let textBlock;
+          if (join) {
             textBlock = citedTail;
             textBlock.text += b.text;
-          } else if (!textBlock) {
+          } else {
+            if (!b.citations?.length && entry.blocks.some(x => x.type === 'text' && x.text === b.text)) continue;
             textBlock = { type: 'text', text: b.text };
             entry.blocks.push(textBlock);
           }

@@ -51,6 +51,25 @@ const USER_DATA_EXT = new Set(['xls', 'xlsx', 'txt', 'md', 'csv', 'json']);
 const MAX_DOCUMENTS = 20;
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 
+// 深搜在思考阶段执行。强制先写正文可能让模型只给预告就结束。
+const PROGRESS_DETAIL = '就在第一次调用工具前用正文（用户可见）写一句不超过 20 字的中文说明要做什么；' +
+  '之后每完成一个关键阶段或准备收尾时再说一句，不要每个工具调用都说，也不要把进度只写进思考；' +
+  '不需要工具的纯问答不用写。子代理直接返回结果，不用写这类短话。';
+const TOOL_PROGRESS_GUIDE = '联网搜索和阅读网页时，直接调用工具，不要在调用前输出正文。其他任务需要调用工具时，' + PROGRESS_DETAIL;
+
+// --resume 会沿用旧系统提示快照。仅匹配工作台的完整旧段落，不改历史消息和自定义提示。
+const GUIDE_ANCHOR = '【次要】（小问题，用户未及时回答就按第一个选项继续）。';
+const OLD_GUIDE = GUIDE_ANCHOR + '只要本轮需要调用工具，' + PROGRESS_DETAIL;
+function refreshProgressGuide(body) {
+  const update = text => text.replace(OLD_GUIDE, GUIDE_ANCHOR + TOOL_PROGRESS_GUIDE);
+  if (typeof body.system === 'string') body.system = update(body.system);
+  else if (Array.isArray(body.system)) {
+    for (const b of body.system) {
+      if (b?.type === 'text' && typeof b.text === 'string') b.text = update(b.text);
+    }
+  }
+}
+
 function accountFor(cfg) {
   if (!cfg?.token || !isDeepSeekBase(cfg.baseUrl)) return '';
   return sha256(new URL(cfg.baseUrl).origin + '\0' + cfg.token);
@@ -301,15 +320,30 @@ function createDeepSeekGateway({
     return { id: data.id, account: data.account, expiresAt: data.expiresAt, reference: data.reference };
   }
 
-  // 在解析阶段先清除 CLI 请求中自带的二进制文档和未经工作台确认的文件引用。
+  // 在恢复已确认的附件前清除 CLI 请求中自带的二进制文档和未经确认的文件引用。
   // 后续只允许 resolveAttachments 从本地随机标记恢复 file_id。保留普通图片、
   // 文本提取结果和带签名网页中的 text document，避免影响正常对话。
   function blockedDocument() {
     return { type: 'text', text: '[工作台已阻止发送文档原件。请在本地提取必要文字，不要上传原件、页面图片或编码内容。如需云解析，请让用户勾选附件并确认。]' };
   }
 
-  function filterDocument(_key, block) {
-    if (block?.type === 'document' && block.source?.type !== 'text') return blockedDocument();
+  function filterDocuments(block, toolData = false) {
+    if (!block || typeof block !== 'object') return block;
+    if (block.type === 'document' && block.source?.type !== 'text') {
+      // 工具参数和 schema 示例也可能用 type: 'document' 描述业务对象。
+      // 仅在这些位置放行普通数据，嵌入的原件和文件引用仍须拦截。
+      const src = block.source;
+      if (!toolData || ['base64', 'file', 'url', 'content'].includes(src?.type) ||
+          src?.data != null || src?.file_id != null || src?.url != null || src?.content != null) {
+        return blockedDocument();
+      }
+    }
+    for (const key of Object.keys(block)) {
+      const data = toolData || key === 'input_schema' || key === 'input_examples' ||
+        (key === 'schema' && block.type === 'json_schema') ||
+        (key === 'input' && (block.type === 'tool_use' || block.type === 'server_tool_use'));
+      block[key] = filterDocuments(block[key], data);
+    }
     return block;
   }
 
@@ -339,7 +373,16 @@ function createDeepSeekGateway({
         }
       }
     });
-    if (docs.length > MAX_DOCUMENTS) throw new Error('每个请求（含历史记录）最多可引用 20 个文件。');
+    // 只调整本次请求。超出额度的最早历史附件在原位提示，不改转录或云端缓存。
+    if (docs.length > MAX_DOCUMENTS) {
+      const omitted = docs.splice(0, docs.length - MAX_DOCUMENTS);
+      if (omitted.some(d => !d.historical)) throw new Error('本轮最多可引用 ' + MAX_DOCUMENTS + ' 个文件。');
+      for (const { block } of omitted) {
+        delete block.source;
+        block.type = 'text';
+        block.text = '[本次请求只保留最近 ' + MAX_DOCUMENTS + ' 份云解析文档，已略过此历史附件。如需原文，请让用户重新选择。]';
+      }
+    }
     return docs;
   }
 
@@ -370,6 +413,7 @@ function createDeepSeekGateway({
   }
 
   function injectTools(body, mode) {
+    refreshProgressGuide(body);
     const names = new Set(body.tools.map(t => t && t.name));
     for (const tool of DS_TOOLS) {
       if (mode === 'read_url' && tool.type !== 'deepseek_read_url') continue;
@@ -481,7 +525,7 @@ function createDeepSeekGateway({
       return fail(res, 400, '无法检查压缩请求中的文档，已停止转发。');
     }
     let body;
-    try { body = JSON.parse(raw.toString('utf8'), filterDocument); }
+    try { body = filterDocuments(JSON.parse(raw.toString('utf8'))); }
     catch { return fail(res, 400, '无法检查请求中的文档，已停止转发。'); }
     raw = null;
     if (Array.isArray(body?.messages)) filterDocumentPreviews(body.messages);
@@ -555,4 +599,4 @@ function createDeepSeekGateway({
   };
 }
 
-module.exports = { createDeepSeekGateway, isDeepSeekBase, isFlash, attachmentTypes, cliSettingsRevision, buildUpstreamUrl };
+module.exports = { createDeepSeekGateway, isDeepSeekBase, isFlash, attachmentTypes, cliSettingsRevision, buildUpstreamUrl, TOOL_PROGRESS_GUIDE };

@@ -98,7 +98,9 @@
       if (mayContainPrivateData(name)) return privacy();
       if (/\/(?:embeddings|activeX)\/|\/vbaProject\.bin$/i.test(name)) return unknown();
       if (/^word\/(?:media|charts)\//.test(name) && packed) media = true;
-      if (!/^(?:docProps\/(?:core|custom)|word\/(?:document|header\d+|footer\d+|comments|endnotes|footnotes)|ppt\/(?:presentation|slides\/slide\d+|notesSlides\/notesSlide\d+|comments\/comment\d+))\.xml$/.test(name)) continue;
+      // 图表和 SmartArt 的文字可能单独保存在 XML 中，和正文共用下方的读取及解压限额。
+      const graphicText = /^(?:word|ppt)\/(?:charts\/chart(?:Ex)?|diagrams\/data)\d+\.xml$/i.test(name);
+      if (!graphicText && !/^(?:docProps\/(?:core|custom)|word\/(?:document|header\d+|footer\d+|comments|endnotes|footnotes)|ppt\/(?:presentation|slides\/slide\d+|notesSlides\/notesSlide\d+|comments\/comment\d+))\.xml$/.test(name)) continue;
       total += unpacked;
       compressed += packed;
       check(++count <= 180 && total <= 4 * MiB && compressed <= 3 * MiB && unpacked > 0 && (method === 0 || method === 8));

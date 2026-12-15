@@ -1,12 +1,12 @@
 {
-  "versionCode": 274,
-  "versionName": "2.4.233",
+  "versionCode": 275,
+  "versionName": "2.4.234",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.227/ClaudeWorkbench-full.apk",
   "sha256": "3fe50c1efd366bd187dc2577b31c6da3807bbf2a2e65b37b964ae035a5bd153b",
   "fullVersionCode": 268,
   "fullVersionName": "2.4.227",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.233/ClaudeWorkbench-slim.apk",
-  "slimSha256": "124a92d487d915d7b52c306628134bf9a5ae0b96ecca96c99328fc218f2aa0af",
-  "important": true,
-  "notes": "Android 2.4.233（重要更新）\n\n- 添加文档时，工作台会在文件所在设备判断是否建议勾选「云解析」。疑似敏感或无法判断时默认不选。你可以逐份修改，也可以在附件菜单关闭智能推荐。\n- 云解析上传前仍需确认。重名文件会标明顺序和所在目录。恢复草稿时重新判断推荐，保留手动选择。工作台会拦截未经确认的文档原件和对应页图上传，本地提取的文字仍可能发给模型。\n- 联网记录移到结论前，去掉背景框，仍可展开查看来源。\n- 手机端表格中的长内容会自动换行，尽量保留完整单词。宽表可横屏全屏查看，固定为原来的 80% 大小。标题末行空间足够时，全屏按钮靠右显示，放不下时另起一行。\n- 修复全屏表格在回答结束时漏行的问题，关闭后恢复阅读位置。减少大文件解析时的内存占用。\n- 连接电脑时，请将电脑端更新至 1.2.160 并重启工作台。"
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.234/ClaudeWorkbench-slim.apk",
+  "slimSha256": "79fb06000a1f96b532a03ee2316083f1584232487eae18a3235507a44f15e6ef",
+  "important": false,
+  "notes": "Android 2.4.234\n\n- 修复 DS-Flash 联网时可能只说“我去查”就结束的问题。旧会话也可直接续聊，无需重建。其他任务仍会显示进度。\n- 修复重开带引用的回答时可能丢字、丢空行或重复显示的问题。\n- 多轮云解析累计超过 20 份文档后仍可继续提问。每次请求保留最近 20 份有效引用，更早的附件如需再次读取，请重新选择。历史消息保留。\n- 输入“请勿上传”“仅限本地”等要求时，减少自动勾选云解析的误判。增加对 Word 和 PowerPoint 图表、SmartArt 中敏感文字的检查，手动选择与发送前确认流程保持不变。\n- 修复部分工具的普通参数被误当作文档拦截的问题。\n- 连接电脑使用时，请将电脑工作台同步更新至 1.2.161 并重启。"
 }
