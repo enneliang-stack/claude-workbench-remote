@@ -27,7 +27,7 @@ test('two local runners retain their own task status and MCP conversation IDs', 
   await fs.mkdir(workspace);
   await fs.mkdir(path.join(root, 'public'));
   for (const file of ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'quote-positions.js', 'turn-meta.js', 'transcript-cache.js',
-    'phone-mcp.js', 'phone-mcp.json', 'public/ref-digest.js']) {
+    'deepseek-gateway.js', 'deepseek-attachments.js', 'bundled-skills.js', 'phone-mcp.js', 'phone-mcp.json', 'public/ref-digest.js']) {
     await fs.copyFile(path.join(assets, file), path.join(root, file));
   }
   const packaged = await fs.readFile(path.join(assets, 'server.js'), 'utf8');

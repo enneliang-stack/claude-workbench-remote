@@ -117,13 +117,6 @@ def build_server():
 
     text = rep(
         text,
-        "function ensurePlaywrightSkill() {",
-        "function ensurePlaywrightSkill() {\n  if (IS_PHONE) return;",
-        "skip playwright skill",
-    )
-
-    text = rep(
-        text,
         "let remoteEnabled = readRemoteEnabled();",
         "let remoteEnabled = IS_PHONE ? false : readRemoteEnabled();",
         "remote off",
@@ -332,9 +325,19 @@ def build_server():
 
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "server.js").write_bytes(text.encode("utf-8"))
-    for module in ("edit-preview.js", "conversation-move.js", "pinned-history.js", "quote-positions.js", "turn-meta.js", "transcript-cache.js"):
+    for module in ("edit-preview.js", "conversation-move.js", "pinned-history.js", "quote-positions.js", "turn-meta.js", "transcript-cache.js", "bundled-skills.js",
+                   "deepseek-gateway.js", "deepseek-attachments.js"):
         shutil.copyfile(SRC_SERVER.with_name(module), OUT / module)
-    print(f"[patch] {OUT / 'server.js'} ({len(text)} bytes)")
+    # deepseek-tools 技能（Search / Fetch / OCR 脚本）：手机本机 server 启动时复制到 ~/.claude/skills。
+    src_skill = ROOT / "skills" / "deepseek-tools"
+    if not (src_skill / "SKILL.md").is_file():
+        raise SystemExit(f"[skill] 缺少 deepseek-tools 技能：{src_skill}")
+    dest_skill = OUT / "skills" / "deepseek-tools"
+    if dest_skill.exists():
+        shutil.rmtree(dest_skill)
+    dest_skill.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src_skill, dest_skill)
+    print(f"[patch] {OUT / 'server.js'} ({len(text)} bytes) / deepseek-gateway.js / skills/deepseek-tools")
 
 
 def build_public():

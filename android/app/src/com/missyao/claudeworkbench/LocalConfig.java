@@ -310,6 +310,7 @@ public final class LocalConfig {
             env.put("USE_BUILTIN_RIPGREP", "0");
             if (effort.isEmpty()) env.remove("CLAUDE_CODE_EFFORT_LEVEL");
             else env.put("CLAUDE_CODE_EFFORT_LEVEL", effort);
+            // WebFetch 兼容设置交给服务端的临时 --settings 文件，保留原有用户选择。
         });
     }
 

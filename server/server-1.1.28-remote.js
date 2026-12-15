@@ -24,6 +24,8 @@ const { createPinnedHistory } = require('./pinned-history.js');
 const { createTranscriptCache } = require('./transcript-cache.js');
 const { createQuotePositions } = require('./quote-positions.js');
 const { createTurnMeta, isPeakTime, createTurnTiming } = require('./turn-meta.js');
+const { createDeepSeekGateway, isDeepSeekBase, cliSettingsRevision } = require('./deepseek-gateway.js');
+const { prepareCloudFiles, stripCloudMarker, resolveCloudFiles } = require('./deepseek-attachments.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -44,7 +46,6 @@ const IS_PHONE = process.env.WORKBENCH_PHONE === '1';
 const CHROME_BROWSER_JS = path.join(ROOT, 'chrome-browser.js');
 const CHROME_CONFIG = path.join(DATA_DIR, 'chrome-path.json');
 const BUNDLED_CLI_DIR = path.join(ROOT, 'tools', 'playwright-cli');
-const PLAYWRIGHT_SKILL_DIR = path.join(ROOT, 'skills', 'playwright-cli');
 
 // 安装包自带的 Playwright CLI 优先于系统里其他版本；Claude 子进程会继承这个 PATH，
 // 这样技能里的 playwright-cli 命令和顶栏浏览器按钮用的是同一套 CLI。
@@ -55,23 +56,76 @@ const PLAYWRIGHT_SKILL_DIR = path.join(ROOT, 'skills', 'playwright-cli');
   process.env.PATH = [BUNDLED_CLI_DIR, ...current].join(path.delimiter);
 })();
 
-// 更新包把技能放在 claude-gui\skills 下；用户级技能目录没有或来源更新时复制过去，
-// 朋友的机器第一次更新后就能在「技能与 MCP」里看到 playwright-cli。
-function ensurePlaywrightSkill() {
-  const srcSkill = path.join(PLAYWRIGHT_SKILL_DIR, 'SKILL.md');
-  if (!fs.existsSync(srcSkill)) return;
-  const destDir = path.join(HOME, '.claude', 'skills', 'playwright-cli');
-  const destSkill = path.join(destDir, 'SKILL.md');
+// 逐文件同步内置技能，保留本地定制及额外文件。
+const { syncBundledSkills } = require('./bundled-skills.js');
+function ensureBundledSkills() {
+  const { installed, preserved } = syncBundledSkills({
+    source: path.join(ROOT, 'skills'),
+    target: path.join(HOME, '.claude', 'skills'),
+    dataDir: DATA_DIR,
+    names: IS_PHONE ? ['deepseek-tools'] : ['playwright-cli', 'deepseek-tools']
+  });
+  if (installed.length) console.log('[skills] 更新了 ' + installed.length + ' 个内置技能文件');
+  if (preserved.length) console.log('[skills] 保留了 ' + preserved.length + ' 项本地定制');
+}
+
+// ---------------------------------------------------------------- DeepSeek 网关
+// 手机本机同样经过本地网关：注入 DeepSeek 私有联网工具（深度思考搜索、阅读链接），
+// 把内联 PDF 文档转成 Files API 上传（见 deepseek-gateway.js）。上游不是 DeepSeek 时不启用。
+let deepseekGateway = null;
+let deepseekGatewayPort = 0;
+const launchSettingsFiles = new Set();
+
+function deepseekGatewayConfig() {
+  const env = readClaudeSettings()?.env || {};
+  const baseUrl = String(env.ANTHROPIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  const token = String(env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY || '').trim();
+  if (!baseUrl || !isDeepSeekBase(baseUrl)) return null;
+  return { baseUrl, token };
+}
+
+async function startDeepSeekGateway() {
+  if (deepseekGateway || typeof fetch !== 'function') return;
   try {
-    const srcText = fs.readFileSync(srcSkill, 'utf8');
-    const destText = fs.existsSync(destSkill) ? fs.readFileSync(destSkill, 'utf8') : '';
-    if (srcText === destText) return;
-    fs.mkdirSync(path.dirname(destDir), { recursive: true });
-    fs.cpSync(PLAYWRIGHT_SKILL_DIR, destDir, { recursive: true, force: true });
-    console.log('[skills] 已安装 playwright-cli 技能');
+    const gw = createDeepSeekGateway({
+      getConfig: deepseekGatewayConfig,
+      resolveAttachments: (body, ctx) => resolveCloudFiles(body, ctx, gw),
+      cacheFile: path.join(DATA_DIR, 'deepseek-files.json')
+    });
+    const { port } = await gw.listen(0, '127.0.0.1');
+    deepseekGateway = gw;
+    deepseekGatewayPort = port;
+    console.log(`[gateway] DeepSeek 网关已启动 127.0.0.1:${port}`);
   } catch (e) {
-    console.error('[skills] 安装 playwright-cli 技能失败：' + e.message);
+    console.error('[gateway] 启动失败：' + e.message);
   }
+}
+
+/** 当前配置下 CLI 应使用的本地网关地址（保留上游 base 的路径前缀，如 /anthropic）；不适用时返回空串。 */
+function deepseekGatewayBase() {
+  const cfg = deepseekGatewayConfig();
+  if (!deepseekGateway || !deepseekGatewayPort || !cfg) return '';
+  let suffix = '';
+  try { suffix = new URL(cfg.baseUrl).pathname.replace(/\/+$/, ''); } catch { return ''; }
+  return 'http://127.0.0.1:' + deepseekGatewayPort + suffix;
+}
+
+/** 本次 CLI 启动的临时 --settings 覆盖：为 DeepSeek 工作台设置网关及 WebFetch 兼容选项。 */
+function writeLaunchSettings(gatewayBase) {
+  const dir = path.join(DATA_DIR, 'temp');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'launch-settings-' + process.pid + '-' + crypto.randomBytes(6).toString('hex') + '.json');
+  const settings = { env: { ANTHROPIC_BASE_URL: gatewayBase } };
+  // 仅对本次 DeepSeek 工作台会话生效，尊重已有的显式设置。
+  if (gatewayBase && readClaudeSettings()?.skipWebFetchPreflight == null) settings.skipWebFetchPreflight = true;
+  fs.writeFileSync(file, JSON.stringify(settings), 'utf8');
+  launchSettingsFiles.add(file);
+  return file;
+}
+
+function removeLaunchSettings(file) {
+  launchSettingsFiles.delete(file);
+  try { fs.unlinkSync(file); } catch { /* ignore */ }
 }
 
 // 令牌持久化：远程页面/手机书签在客户端重启后仍然有效。
@@ -1729,6 +1783,7 @@ function looksLikeCompactSummaryText(text) {
 /** 把一个会话文件解析成前端可直接渲染的消息数组 */
 function createTranscriptParser() {
   const messages = [];
+  let citedTail = null;
   const assistantById = new Map();
   const toolBlocks = new Map();
   const steerSeen = new Set();
@@ -1827,6 +1882,7 @@ function createTranscriptParser() {
         }
       }
 
+      textPart = stripCloudMarker(textPart);
       if (!textPart.trim() && !images.length) return;
       lastAssistant = null;
       imageCardBlk = null;
@@ -1926,6 +1982,7 @@ function createTranscriptParser() {
         }
       }
 
+      textPart = stripCloudMarker(textPart);
       if (!textPart.trim() && !images.length) return;
       if (/^<(system-reminder|command-name|local-command)/.test(textPart.trim())) return;
       if (o.origin && o.origin.kind && o.origin.kind !== 'human') {
@@ -1971,12 +2028,23 @@ function createTranscriptParser() {
       const content = Array.isArray(msg.content) ? msg.content : [];
       for (const b of content) {
         if (!b) continue;
+        recordWebActivity(entry, b);
+        if (b.type !== 'text') citedTail = null;
         if (b.type === 'text') {
           if (!b.text || !b.text.trim()) continue;
           // 模型正文（阶段性总结白字）是图片合并的边界；思考不算
           imageBreak = true;
-          const existing = entry.blocks.find(x => x.type === 'text' && x.text === b.text);
-          if (!existing) entry.blocks.push({ type: 'text', text: b.text });
+          // The API ends a text block at each citation, sometimes leaving just a
+          // full stop in the next block. Preserve contiguous Markdown in that case.
+          let textBlock = entry.blocks.find(x => x.type === 'text' && x.text === b.text);
+          if (!textBlock && citedTail && entry.blocks.at(-1) === citedTail) {
+            textBlock = citedTail;
+            textBlock.text += b.text;
+          } else if (!textBlock) {
+            textBlock = { type: 'text', text: b.text };
+            entry.blocks.push(textBlock);
+          }
+          citedTail = b.citations?.length ? textBlock : null;
         } else if (b.type === 'thinking') {
           if (!b.thinking) continue;
           if (entry.blocks.some(x => x.type === 'thinking' && x.thinking === b.thinking)) continue;
@@ -1993,7 +2061,7 @@ function createTranscriptParser() {
           toolBlocks.set(b.id, blk);
         }
       }
-      if (!entry.blocks.length) entry.blocks.push({ type: 'text', text: '（无内容）', placeholder: true });
+      if (!entry.blocks.length && !entry.webActivity) entry.blocks.push({ type: 'text', text: '（无内容）', placeholder: true });
     }
   }
 
@@ -2001,6 +2069,78 @@ function createTranscriptParser() {
     return { messages, contextTokens: ctxTokens, compacted, lastCwd, gitBranch, version: cliVersion };
   }
   return { line, snapshot };
+}
+
+// Web activity is presentation metadata, never an executable client tool. Collect only
+// bounded, safe display fields. Raw results can contain full documents and signatures.
+function webSource(source) {
+  const raw = source?.url;
+  if (typeof raw !== 'string' || raw.length > 2048 || !/^https?:\/\//i.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    if (!url.hostname || url.username || url.password || url.href.length > 2048) return null;
+    for (const key of url.searchParams.keys()) {
+      if (/^(?:token|access_token|api[_-]?key|auth|authorization|signature|sig|x-amz-signature)$/i.test(key)) return null;
+    }
+    const label = source.title || source.content?.title;
+    const title = typeof label === 'string'
+      ? label.slice(0, 240).replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').trim() : '';
+    return { url: url.href, title };
+  } catch { return null; }
+}
+
+// The CLI may send each block twice (stream, then assistant), with input omitted
+// in the latter. Match results by ID, not by position. Keep snapshots immutable.
+function recordWebActivity(owner, block) {
+  const type = block?.type;
+  const addSources = type === 'citations_delta' ? [block.citation] : type === 'text' ? block.citations : null;
+  const isCall = type === 'server_tool_use';
+  const search = type === 'web_search_tool_result';
+  if (!(isCall || search || type === 'web_fetch_tool_result' || Array.isArray(addSources))) return false;
+  const prev = owner.webActivity || { steps: [], sources: [] };
+  if (Array.isArray(addSources)) {
+    const sources = prev.sources.slice();
+    for (const item of addSources) {
+      if (item?.type !== 'web_search_result_location') continue;
+      const source = webSource(item);
+      if (!source) continue;
+      const index = sources.findIndex(s => s.url === source.url);
+      if (index < 0 && sources.length < 48) sources.push(source);
+      else if (index >= 0 && !sources[index].title && source.title) sources[index] = source;
+    }
+    if (prev.sources.length === sources.length && sources.every((s, i) => s === prev.sources[i])) return false;
+    owner.webActivity = { ...prev, sources };
+    return true;
+  }
+  if (isCall && !['deepseek_web_search', 'deepseek_read_url', 'web_search', 'web_fetch'].includes(block.name)) return false;
+  const id = isCall ? block.id : block.tool_use_id;
+  if (typeof id !== 'string' || !/^[a-z0-9_.:-]{1,160}$/i.test(id)) return false;
+  const index = prev.steps.findIndex(s => s.id === id);
+  if (index < 0 && prev.steps.length >= 80) return false;
+  const old = prev.steps[index];
+  const deep = block.kind === 'deep_search' || old?.deep === true;
+  let step;
+  if (isCall) {
+    if (old?.done) return false;
+    const name = block.input?.action;
+    const action = ['search', 'open_page', 'read_link', 'find_in_page'].includes(name) ? name :
+      old?.action || (block.name === 'deepseek_read_url' || block.name === 'web_fetch' ? 'read_link' :
+      deep ? 'lookup' : 'search');
+    step = { id, action, deep };
+  } else {
+    const items = Array.isArray(block.content) ? block.content : [block.content];
+    const failed = items.some(r => !r || r.error_code || String(r.type).endsWith('_error'));
+    const action = search ? 'search' : old?.action === 'find_in_page' ? 'find_in_page' :
+      block.kind === 'read_link' || old?.action === 'read_link' ? 'read_link' : 'open_page';
+    step = { id, action, deep, done: true, failed };
+    if (search && !failed) step.count = items.length;
+    if (!search && !failed) step.page = webSource(items[0]);
+  }
+  if (old && JSON.stringify(old) === JSON.stringify(step)) return false;
+  const steps = prev.steps.slice();
+  steps[index < 0 ? steps.length : index] = step;
+  owner.webActivity = { ...prev, steps };
+  return true;
 }
 
 /**
@@ -3097,16 +3237,6 @@ function cronToolTaskId(result) {
   return String(result || '').match(/\b(?:job|one-shot task)\s+([A-Za-z0-9_-]{4,})/i)?.[1] || '';
 }
 
-// 热启动时安卓可能更新了本机配置。只记录与启动有关的摘要，不保留或输出密钥。
-function phoneSettingsRevision() {
-  if (!IS_PHONE) return '';
-  const env = readClaudeSettings()?.env || {};
-  return crypto.createHash('sha256').update(JSON.stringify([
-    env.ANTHROPIC_AUTH_TOKEN, env.ANTHROPIC_API_KEY, env.ANTHROPIC_BASE_URL,
-    env.ANTHROPIC_MODEL, env.CLAUDE_CODE_EFFORT_LEVEL
-  ])).digest('hex');
-}
-
 class Runner {
   constructor(conv) {
     this.id = conv.id;
@@ -3213,6 +3343,11 @@ class Runner {
     return block;
   }
 
+  liveWebActivity(block) {
+    if (!this.live || !recordWebActivity(this.live, block)) return;
+    this.emit({ t: 'web_activity', turnId: this.live.turnId, webActivity: this.live.webActivity });
+  }
+
   liveAddText(key, kind, text) {
     if (!this.live) return;
     let b = this.liveBlock(key);
@@ -3299,6 +3434,7 @@ class Runner {
       seq: this.seq,
       users: this.live.users.map(u => ({ ...u })),
       blocks: this.live.blocks.map(b => ({ ...b })),
+      ...(this.live.webActivity && { webActivity: this.live.webActivity }),
       permission: this.live.permission ? { ...this.live.permission } : null,
       ask: this.live.ask ? {
         requestId: this.live.ask.requestId,
@@ -3309,6 +3445,18 @@ class Runner {
         cancelAt: this.live.ask.cancelAt || null
       } : null
     };
+  }
+
+  async prepareTurnFiles(body, res) {
+    const settings = readClaudeSettings();
+    if (this.settingsRevision !== cliSettingsRevision(settings)) {
+      throw new Error('当前会话的模型或账号配置已更改，请等本轮结束后重新确认附件。');
+    }
+    const suffix = await prepareCloudFiles(body, deepseekGateway, this.model || envModel(settings), res);
+    if (this.settingsRevision !== cliSettingsRevision(readClaudeSettings())) {
+      throw new Error('上传期间模型或账号配置已更改，请重新确认附件。');
+    }
+    return suffix;
   }
 
   matches(conv) {
@@ -3325,7 +3473,7 @@ class Runner {
 
   async ensureProcess(conv) {
     if (this.child && !this.child.killed) {
-      const changed = this.settingsRevision !== phoneSettingsRevision();
+      const changed = this.settingsRevision !== cliSettingsRevision(readClaudeSettings());
       if (!changed && this.matches(conv)) return;
       if (this.busy) throw new Error('上一条消息还在处理中');
       // 正在后台执行的工具和仅存于进程的唤醒任务不能随配置切换一起丢弃。
@@ -3359,6 +3507,13 @@ class Runner {
     ];
     if (conv.model) args.push('--model', conv.model);
     if (conv.effort) args.push('--effort', conv.effort);
+    // 接口指向本地 DeepSeek 网关（注入联网工具、把内联 PDF 转成 Files API），仅覆盖本次 CLI 启动。
+    const gatewayBase = deepseekGatewayBase();
+    let launchSettingsFile = '';
+    if (gatewayBase) {
+      launchSettingsFile = writeLaunchSettings(gatewayBase);
+      args.push('--settings', launchSettingsFile);
+    }
     // 模式由界面控制：不允许模型自己切换模式；非 plan 模式也不让它提交计划
     const disallowed = ['EnterPlanMode'];
     if (uiMode !== 'plan') disallowed.push('ExitPlanMode');
@@ -3375,8 +3530,9 @@ class Runner {
     this.stderr = '';
     this.stopping = false;
 
-    this.settingsRevision = phoneSettingsRevision();
+    this.settingsRevision = cliSettingsRevision(readClaudeSettings());
     const child = spawnClaude(args, this.cwd);
+    if (launchSettingsFile) child.once('close', () => removeLaunchSettings(launchSettingsFile));
     this.child = child;
     this.activeCliTasks.clear();
     this.recentlyFinishedCliTasks.clear();
@@ -3545,13 +3701,20 @@ class Runner {
         this.currentMsgId = (e.message && e.message.id) || ('m' + (++this.msgSeq));
         if (e.message && e.message.model) this.turnModel = e.message.model;
         this.toolByIndex.clear();
+        this.streamText = null;
         this.emit({ t: 'msg_start', msgId: this.currentMsgId, model: e.message && e.message.model });
       } else if (e.type === 'content_block_start') {
         const b = e.content_block || {};
+        if (b.type === 'server_tool_use' || b.type === 'web_search_tool_result' || b.type === 'web_fetch_tool_result' || b.citations) this.liveWebActivity(b);
         if (b.type === 'text') {
-          const key = this.currentMsgId + ':' + e.index;
-          if (this.live) this.live.blocks.push({ key, type: 'text', text: '' });
-          this.emit({ t: 'block_start', key, block: { type: 'text', text: '' } });
+          const last = this.streamText;
+          const join = last?.cited && e.index === last.index + 1 && this.live?.blocks.at(-1)?.key === last.key;
+          const key = join ? last.key : this.currentMsgId + ':' + e.index;
+          this.streamText = { index: e.index, key, cited: !!b.citations?.length };
+          if (!join) {
+            if (this.live) this.live.blocks.push({ key, type: 'text', text: '' });
+            this.emit({ t: 'block_start', key, block: { type: 'text', text: '' } });
+          }
         } else if (b.type === 'thinking') {
           const key = this.currentMsgId + ':' + e.index;
           if (this.live) this.live.blocks.push({ key, type: 'thinking', text: '' });
@@ -3577,8 +3740,12 @@ class Runner {
         }
       } else if (e.type === 'content_block_delta') {
         const d = e.delta || {};
+        if (d.type === 'citations_delta') {
+          if (this.streamText && this.streamText.index === e.index) this.streamText.cited = true;
+          this.liveWebActivity(d);
+        }
         if (d.type === 'text_delta') {
-          const key = this.currentMsgId + ':' + e.index;
+          const key = this.streamText && this.streamText.index === e.index ? this.streamText.key : this.currentMsgId + ':' + e.index;
           // 正文（阶段性总结白字）是图片卡片合并的边界；思考不算
           if (this.live && /\S/.test(d.text || '')) this.live.imageMergeBroken = true;
           this.liveAddText(key, 'text', d.text || '');
@@ -3599,9 +3766,12 @@ class Runner {
       this.lastAssistantId = ev.message.id || this.currentMsgId || this.lastAssistantId;
       if (ev.message.model) this.turnModel = ev.message.model;
       for (const b of ev.message.content || []) {
+        if (b?.type === 'server_tool_use' || b?.type === 'web_search_tool_result' || b?.type === 'web_fetch_tool_result' || b?.citations) this.liveWebActivity(b);
         if (b && b.type === 'text' && /\S/.test(b.text || '') && this.live) {
           // 兜底：没走流式事件时，正文同样算图片合并边界
           this.live.imageMergeBroken = true;
+          if (b.citations?.length && this.streamText && ev.message.id === this.currentMsgId &&
+              this.liveBlock(this.streamText.key)?.text?.endsWith(b.text)) this.streamText.cited = true;
         }
         if (b && b.type === 'tool_use') {
           const key = 'tool:' + b.id;
@@ -4034,11 +4204,14 @@ class Runner {
     }
   }
 
-  async start(conv, text, images = [], clientMs) {
+  async start(conv, text, images = [], clientMs, cloud) {
     if (this.busy) throw new Error('上一条消息还在处理中');
     const previous = this.child;
     const timing = createTurnTiming(clientMs);
     await this.ensure(conv);
+    const activeChild = this.child;
+    const cloudSuffix = cloud ? await this.prepareTurnFiles(cloud.body, cloud.res) : '';
+    if (cloud && (this.child !== activeChild || this.stopping)) throw new Error('会话已变化，请确认后重新发送。');
     timing.ready(previous === this.child);
     if (this.busy) throw new Error('上一条消息还在处理中');
     if (!this.child) throw new Error('Claude 进程启动失败');
@@ -4055,7 +4228,7 @@ class Runner {
     const userId = crypto.randomUUID();
     const ok = this.write({
       type: 'user', uuid: userId,
-      message: { role: 'user', content: buildUserContent(text, images) },
+      message: { role: 'user', content: buildUserContent(text + cloudSuffix, images) },
       parent_tool_use_id: null
     });
     if (!ok) {
@@ -4092,13 +4265,13 @@ class Runner {
   }
 
   /** 运行中插话：把消息写进正在跑的 Claude 进程，当前工具结束后生效 */
-  steer(text, images = []) {
+  steer(text, images = [], cloudSuffix = '') {
     if (!this.busy) throw new Error('本轮已经结束，请重新发送');
     if (!this.child || this.child.killed) throw new Error('Claude 进程已退出');
     const userId = crypto.randomUUID();
     const ok = this.write({
       type: 'user', uuid: userId,
-      message: { role: 'user', content: buildUserContent(text, images) },
+      message: { role: 'user', content: buildUserContent(text + cloudSuffix, images) },
       parent_tool_use_id: null
     });
     if (!ok) throw new Error('插话写入失败，Claude 进程可能已退出');
@@ -4537,8 +4710,8 @@ function readClaudeSettings() {
   }
 }
 
-function envModel() {
-  const s = readClaudeSettings();
+function envModel(settings) {
+  const s = settings || readClaudeSettings();
   return (s.env && s.env.ANTHROPIC_MODEL) || s.model || '';
 }
 
@@ -5600,7 +5773,7 @@ async function handleApi(req, res, url) {
     }
 
     const id = String(body.id || '');
-    const text = String(body.text || '');
+    const text = stripCloudMarker(String(body.text || ''));
     let images;
     try { images = validateImages(body.images); }
     catch (e) { return json(res, { error: e.message }, 400); }
@@ -5617,7 +5790,8 @@ async function handleApi(req, res, url) {
     r.starting = true;
 
     try {
-      await r.start(conv, text, images, Number(req.headers['x-client-prep-ms']));
+      await r.start(conv, text, images, Number(req.headers['x-client-prep-ms']),
+        body.cloudFiles ? { body, res } : null);
     } catch (e) {
       const message = friendlyApiError(e.message);
       broadcast({ convId: id, t: 'error', message });
@@ -5635,7 +5809,7 @@ async function handleApi(req, res, url) {
     }
 
     const id = String(body.id || '');
-    const text = String(body.text || '');
+    const text = stripCloudMarker(String(body.text || ''));
     let images;
     try { images = validateImages(body.images); }
     catch (e) { return json(res, { error: e.message }, 400); }
@@ -5651,8 +5825,15 @@ async function handleApi(req, res, url) {
       return json(res, { error: '本轮刚刚结束，请重新发送', notRunning: true }, 409);
     }
 
+    let cloudSuffix = '';
+    if (body.cloudFiles) {
+      const turn = r.turnId;
+      try { cloudSuffix = await r.prepareTurnFiles(body, res); }
+      catch (e) { return json(res, { error: e.message }, 400); }
+      if (r.turnId !== turn) return json(res, { error: '当前任务已切换，请核对附件后重新发送。' }, 409);
+    }
     try {
-      r.steer(text, images);
+      r.steer(text, images, cloudSuffix);
     } catch (e) {
       return json(res, { error: e.message, notRunning: !r.busy }, 409);
     }
@@ -6134,7 +6315,8 @@ async function main() {
   const pinTimer = setInterval(() => { refreshPinnedHistories().catch(logPinError); }, 5 * 60 * 1000);
   pinTimer.unref?.();
   migrateLegacyCreatedFolders();
-  ensurePlaywrightSkill();
+  ensureBundledSkills();
+  await startDeepSeekGateway();
   await resolveClaude();
   fs.mkdirSync(DATA_DIR, { recursive: true });
   pruneToolImages();
@@ -6210,6 +6392,8 @@ async function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('exit', () => {
+  for (const file of [...launchSettingsFiles]) removeLaunchSettings(file);
+  try { deepseekGateway?.close(); } catch { /* ignore */ }
   turnMeta.close();
   try { writeDirtyState(); } catch (e) { console.error('[state] 退出保存失败', e.message); }
   for (const r of runners.values()) {

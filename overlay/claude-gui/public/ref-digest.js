@@ -81,6 +81,34 @@
     return out;
   }
 
+  // 桌面和手机共用一套显式选择规则。普通文件仍只作为本机路径引用。
+  function canParseCloudFile(file) {
+    return !!file && !file.isDir && /\.(?:pdf|docx?|pptx?|xlsx?)$/i.test(file.path || file.name || '');
+  }
+
+  function cloudFileSelection(files) {
+    const selected = files.filter(f => f.cloud === true);
+    if (!selected.length) return null;
+    if (selected.length > 10) throw new Error('单次最多可选择 10 份云解析文档，请分批发送。');
+    let total = 0;
+    const names = selected.map(f => {
+      if (!canParseCloudFile(f)) throw new Error('云解析只支持 PDF、Word、PowerPoint 和 Excel 文档。');
+      const name = String(f.path || f.name).split(/[\\/]/).pop().replace(/[\r\n]/g, ' ');
+      const limit = /\.xlsx?$/i.test(name) ? 32 : 100;
+      if (f.size > limit * 1048576) throw new Error(name + ' 超过云解析上限 ' + limit + ' MiB。');
+      total += Number(f.size) || 0;
+      return name;
+    });
+    if (total > 100 * 1048576) throw new Error('本次云解析文档合计超过 100 MiB，请分批发送。');
+    return {
+      selected,
+      label: '[云解析附件] ' + names.join('、'),
+      prompt: '将以下文档上传到 DeepSeek 解析？\n\n' + names.join('\n') +
+        '\n\nPDF、Word 和 PPT 按页计费。云端默认保留 24 小时，过期后需重新选择。' +
+        'Excel 单个上限 32 MiB，所有文档合计上限 100 MiB。\n\n取消可返回编辑。关闭「云解析」仅发送路径，之后若 Claude Code 读取 PDF，仍可能上传。'
+    };
+  }
+
   /** 去掉末尾的文件引用块，返回显示文字和文件清单 */
   function stripFileRefs(text) {
     const src = String(text == null ? '' : text).replace(/\r\n/g, '\n');
@@ -367,6 +395,8 @@
     hasBlock,
     refSources,
     stripFileRefs,
+    canParseCloudFile,
+    cloudFileSelection,
     toTurns,
     extractTerms,
     fmtTime

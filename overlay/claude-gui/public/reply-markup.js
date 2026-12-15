@@ -252,7 +252,104 @@
     };
   }
 
-  window.ReplyMarkup = { prepare, splitRow, tableStyles, replaceCodeSpans, replaceMarkdownTargets };
+  // A single expandable source list per turn. Don't inject search results into
+  // Markdown, copyable answer text, quote offsets or local tool execution history.
+  function renderWebActivity(container, groups, live = false, before = null) {
+    if (!container) return;
+    const steps = new Map(), sources = new Map();
+    for (const group of groups) {
+      for (const s of group?.steps || []) steps.set(s.id, s);
+      for (const s of group?.sources || []) if (s?.url) sources.set(s.url, s);
+    }
+    if (!steps.size && !sources.size) return;
+    if (!document.getElementById('wb-web-style')) {
+      const style = document.createElement('style');
+      style.id = 'wb-web-style';
+      style.textContent = `
+.wb-web { box-sizing:border-box; max-width:100%; min-width:0; align-self:stretch; color:var(--fg-2,var(--muted));
+  font-size:13px; line-height:1.55; border:1px solid var(--line); border-radius:10px; background:var(--panel) }
+.wb-web > summary { cursor:pointer; padding:9px 12px; overflow-wrap:anywhere; list-style-position:inside }
+.wb-web > summary::marker,.wb-web > summary:hover { color:var(--accent) }
+.wb-web > .wb-web-list { margin:0 12px 9px; border-top:1px solid var(--line); padding-top:6px }
+.wb-web a { display:flex; align-items:baseline; gap:.6em; color:var(--blue,#91b6df); padding:5px 0;
+  overflow-wrap:anywhere; text-decoration:none; min-width:0 }
+html[data-theme="light"] .wb-web a { color:#245e99 }
+.wb-web a:hover { text-decoration:underline }
+.wb-web a span { min-width:0 }
+.wb-web small { color:var(--fg-2,var(--muted)); font-size:12px; font-weight:400; margin-left:.6em }
+.wb-web .wb-step { padding:3px 0; overflow-wrap:anywhere }
+.wb-web .wb-step a { display:inline; margin-left:.6em }
+.wb-web .wb-step.failed { color:var(--red,#cf756c) }
+.wb-web .wb-subhead { font-weight:600; padding-top:4px; color:var(--fg,var(--text)) }
+.wb-web a:focus-visible,.wb-web summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px }`;
+      document.head.appendChild(style);
+    }
+    const node = (tag, text, cls) => {
+      const el = document.createElement(tag);
+      if (text) el.textContent = text;
+      if (cls) el.className = cls;
+      return el;
+    };
+    const link = (s, label = '') => {
+      let url;
+      try { url = new URL(s.url); } catch { return null; }
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+      const a = node('a', label);
+      a.href = url.href;
+      a.title = url.href;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      const title = node('span', s.title || url.hostname);
+      if (s.title) title.appendChild(node('small', url.hostname));
+      a.appendChild(title);
+      return a;
+    };
+    const actions = [...steps.values()];
+    const complete = actions.filter(s => s.done && !s.failed);
+    const searches = complete.filter(s => s.action === 'search').length;
+    const pages = new Set(complete.filter(s => s.action !== 'search' && s.page).map(s => s.page.url));
+    const failed = actions.filter(s => s.failed).length;
+    const summary = [];
+    if (searches) summary.push((complete.some(s => s.deep) ? '深度搜索 ' : '联网搜索 ') + searches + ' 次');
+    if (pages.size) summary.push('已读 ' + pages.size + ' 页');
+    if (actions.some(s => !s.done)) summary.push(live ? '正在查阅网页…' : '有未完成的查询');
+    if (failed) summary.push(failed + ' 次未成功');
+    if (sources.size) summary.push('引用 ' + sources.size + ' 个来源');
+
+    let card = container.querySelector(':scope > .wb-web');
+    if (!card) {
+      card = node('details', '', 'wb-web');
+      card.append(node('summary'), node('div', '', 'wb-web-list'));
+      container.insertBefore(card, before);
+    }
+    card.firstElementChild.textContent = summary.join(' · ') || '网页查阅记录';
+    const rows = [];
+    let n = 0;
+    for (const source of sources.values()) {
+      const a = link(source, String(n + 1) + '.');
+      if (a) { rows.push(a); n++; }
+    }
+    if (n && actions.length) rows.push(node('div', '查阅记录', 'wb-subhead'));
+    for (const step of actions) {
+      const verb = ({ search: '搜索网页', open_page: '打开网页', find_in_page: '页内查找', read_link: '阅读链接' })[step.action] || '查阅网页';
+      const status = step.failed ? '未成功' : !step.done ? (live ? '进行中' : '未完成') :
+        step.count != null ? '找到 ' + step.count + ' 条结果' : '已完成';
+      const row = node('div', verb + ' · ' + status, step.failed ? 'wb-step failed' : 'wb-step');
+      if (step.page) {
+        const cited = [...sources.keys()].indexOf(step.page.url);
+        if (cited >= 0) row.appendChild(node('small', '来源 ' + (cited + 1)));
+        else {
+          const a = link(step.page);
+          if (a) row.appendChild(a);
+        }
+      }
+      rows.push(row);
+    }
+    card.lastElementChild.replaceChildren(...rows);
+    return card;
+  }
+
+  window.ReplyMarkup = { prepare, splitRow, tableStyles, replaceCodeSpans, replaceMarkdownTargets, renderWebActivity };
   if (!window.customElements || customElements.get('wb-math')) return;
 
   // Local KaTeX 0.19.1 (see katex-LICENSE.txt). Load once, only when a formula is actually shown.

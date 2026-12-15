@@ -1,12 +1,12 @@
 {
-  "versionCode": 272,
-  "versionName": "2.4.231",
+  "versionCode": 273,
+  "versionName": "2.4.232",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.227/ClaudeWorkbench-full.apk",
   "sha256": "3fe50c1efd366bd187dc2577b31c6da3807bbf2a2e65b37b964ae035a5bd153b",
   "fullVersionCode": 268,
   "fullVersionName": "2.4.227",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.231/ClaudeWorkbench-slim.apk",
-  "slimSha256": "401815c8d5175043c57ce2a2295d3c6ea17053d8e0accae5ec0ec9bac866f804",
-  "important": false,
-  "notes": "Android 2.4.231\n\n- 手机页表格增加列间纵向分隔线；长表头自动换行：短标题保持单行，长标题均衡折成两行，窄屏下优先把列宽用满，只有自然折行仍超过两行时才轻微左右滑动。\n- 连接电脑时，请将电脑端更新至 1.2.158 并重启工作台。"
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.232/ClaudeWorkbench-slim.apk",
+  "slimSha256": "0e92be61b8f8ba27e407c37d0c98779e73b784216902c8e43a800a6fe55b795a",
+  "important": true,
+  "notes": "Android 2.4.232（重要更新）\n\n- 在 DS-Flash 会话中，单独发送一个网址会优先阅读该页。联网回答可以展开查看搜索记录、已读网页和引用来源。\n- PDF、Word、PPT 和 Excel 附件可逐份选择「云解析」，发送前会提示确认。解析可能产生费用，新上传的文件默认申请保留 24 小时。\n- 修复附件草稿勾选和删除后状态不同步的问题。历史文档过期或切换账号后，不会仅因继续对话而重新上传原文。\n- 内置技能更新保留个人修改，改进 WebFetch 兼容性。\n- 连接电脑时，请将电脑端更新至 1.2.159 并重启工作台。"
 }

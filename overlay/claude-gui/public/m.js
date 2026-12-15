@@ -1097,7 +1097,7 @@
     })).filter(im => im.data) : [];
     // 已上传的手机文件也有工作区路径，重开页面后可直接重试，不必再选文件。
     const files = (d.files || []).filter(f => f && f.path).map(f => ({
-      id: f.id, name: f.name, size: f.size || 0, path: f.path, source: f.source, status: ''
+      id: f.id, name: f.name, size: f.size || 0, path: f.path, source: f.source, status: '', cloud: f.cloud === true
     }));
     return {
       text: d.text || '',
@@ -2343,6 +2343,7 @@
         (cur.quoteRows ||= []).push(m.id);
         const texts = blocks.filter(b => b.type === 'text');
         cur.blocks.push(...blocks);
+        if (m.webActivity) (cur.webActivities ||= []).push(m.webActivity);
         cur.segments.push({ texts, meta: m.meta || null });
         if (m.ts) cur.ts = m.ts;
         if (m.meta) cur.meta = mergeMeta(cur.meta, m.meta);
@@ -2985,6 +2986,7 @@
         wrap.appendChild(turnMetaNode(c.meta, m.blocks));
       }
     }
+    if (m.webActivities || m.webActivity) markup?.renderWebActivity?.(wrap, m.webActivities || [m.webActivity]);
     const errorText = (m.meta && m.meta.error) || m.userError || '';
     if (errorText && !(m.meta?.stopped || m.userStopped)) {
       wrap.appendChild(el('div', 'err-block', errorText));
@@ -7186,6 +7188,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
     }
 
+    if (S.running && S.live.webActivity) markup?.renderWebActivity?.(box, [S.live.webActivity], true);
     refreshLiveProcessMeta();
     const last = blocks[blocks.length - 1];
     if (last && last.type === 'tool_use') {
@@ -7206,6 +7209,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (!box || !S.live) return;
     if (S.liveProcessBody) {
       box.querySelectorAll(':scope > .image-view').forEach(card => S.liveProcessBody.appendChild(card));
+    }
+    if (S.live.webActivity) {
+      const card = markup?.renderWebActivity?.(box, [S.live.webActivity]);
+      if (card) box.appendChild(card);
     }
     const files = aggregateEdits((S.live.blocks || []).filter(b => b.done || b.result != null));
     if (files.length) {
@@ -7436,9 +7443,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
     // WebView 有时先交付 HTTP 快照，后交付其中已经包含的流式文字。
     if (Number.isFinite(ev.seq) && ev.seq <= S.live?.seq &&
-        (t === 'delta' || (t === 'run_start' && ev.turnId && ev.turnId === S.live.turnId))) return;
+        (t === 'delta' || t === 'web_activity' || (t === 'run_start' && ev.turnId && ev.turnId === S.live.turnId))) return;
     // 用户仍在读旧 DOM 时，增量只写进最新数据，回到底部时一起呈现。
-    if (deferredBlocks && S.live && (t === 'delta' || t === 'block_start' || t === 'block_set' || t === 'tool_result')) {
+    if (deferredBlocks && S.live && (t === 'delta' || t === 'web_activity' || t === 'block_start' || t === 'block_set' || t === 'tool_result')) {
       mergeLiveEvents(S, [ev], deferredBlocks);
       if (ev.block?.name === 'TodoWrite') updateTodosFromTool(ev.block.input);
       if (ev.block && isSubagentToolNameM(ev.block.name)) scheduleSubagentPollMobile(300);
@@ -7509,6 +7516,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
             maybeScroll();
           }
         }
+        break;
+      }
+
+      case 'web_activity': {
+        if (!S.live || (ev.turnId && S.live.turnId && ev.turnId !== S.live.turnId)) break;
+        S.live.webActivity = ev.webActivity;
+        markup?.renderWebActivity?.($('#liveTurn'), [ev.webActivity], true);
+        maybeScroll();
         break;
       }
 
@@ -7755,7 +7770,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     byKey ||= new Map(blocks.map(b => [b.key, b]));
     for (const ev of events) {
       const block = byKey.get(ev.key);
-      if (ev.t === 'block_start' && !block) {
+      if (ev.t === 'web_activity') {
+        if (!ev.turnId || !live.turnId || ev.turnId === live.turnId) live.webActivity = ev.webActivity;
+      } else if (ev.t === 'block_start' && !block) {
         const next = { key: ev.key, ...ev.block };
         blocks.push(next);
         byKey.set(ev.key, next);
@@ -9668,11 +9685,25 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       chip.appendChild(el('span', 'file-ic', '📄'));
       chip.appendChild(el('span', 'lbl', f.name || '文件'));
       if (f.status) chip.appendChild(el('span', 'file-status', f.status));
+      if (window.ClaudeRefDigest?.canParseCloudFile?.(f)) {
+        const toggle = el('button', 'cloud-file-toggle', f.cloud ? '✓ 云解析' : '云解析');
+        toggle.type = 'button';
+        toggle.title = f.cloud ? '取消云解析，保留路径引用' : '发送时上传到 DeepSeek 解析';
+        toggle.setAttribute('aria-pressed', String(!!f.cloud));
+        toggle.onclick = () => {
+          if (S.sending) return;
+          f.cloud = !f.cloud;
+          renderPendingFiles();
+          if (S.convId) saveDraft(S.convId);
+        };
+        chip.appendChild(toggle);
+      }
       const x = el('button', null, '×');
       x.type = 'button';
       x.title = '移除';
       x.onclick = () => {
         S.pendingFiles = S.pendingFiles.filter(xf => xf.id !== f.id);
+        saveDraft(S.convId);
         renderPendingFiles();
         updateSendState();
       };
@@ -9723,7 +9754,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
     renderPendingFiles();
     updateSendState();
-    if (added) toast(`已引用 ${added} 个电脑文件`);
+    if (added) {
+      saveDraft(S.convId);
+      toast(`已引用 ${added} 个电脑文件`);
+    }
   }
 
   function uploadPendingFile(f, convId) {
@@ -10067,12 +10101,19 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         if (!sameView()) return;
       }
 
+      files = sent.files = files.filter(f => S.pendingFiles.includes(f));
+      const cloud = files.some(f => f.cloud) ? window.ClaudeRefDigest.cloudFileSelection(files) : null;
+      if (cloud) {
+        if (text.startsWith('/')) throw new Error('斜杠命令不能附带云解析文档。');
+        if (!window.confirm(cloud.prompt)) return;
+        finalText = [finalText, cloud.label].filter(Boolean).join('\n\n');
+      }
       const filePaths = [];
       const needsUpload = files.some(f => !f.path);
       if (needsUpload) toast('正在上传文件…');
       for (const f of files) {
         if (f.path) {
-          filePaths.push(f.path);
+          if (!f.cloud) filePaths.push(f.path);
           continue;
         }
         if (!f.file) continue;
@@ -10086,7 +10127,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         persistDraftNow(sendConvId, true);
         if (!sameView()) return;
         renderPendingFiles();
-        filePaths.push(data.path);
+        if (!f.cloud) filePaths.push(data.path);
       }
 
       if (filePaths.length) {
@@ -10106,12 +10147,18 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       rememberMobileQuotePositions(sendConvId, sent.quotes);
       if (sent.quotes.length) finalText = withQuoteBlocks(finalText, sent.quotes);
       const payload = { id: sendConvId, text: finalText };
+      if (cloud) {
+        if (cloud.selected.some(f => !f.path || !S.pendingFiles.includes(f))) throw new Error('附件已变化，请确认后重新发送。');
+        payload.cloudConsent = true;
+        payload.cloudFiles = cloud.selected.map(f => f.path);
+        toast('正在发送云解析文档，请稍候…');
+      }
       if (images.length) payload.images = images;
       const body = JSON.stringify(payload);
       send.posting = true;
       const post = async route => {
         const headers = route === '/api/chat' ? { 'x-client-prep-ms': String(Math.round(performance.now() - sentAt)) } : undefined;
-        const reply = await api(route, { method: 'POST', body, headers, timeout: 120000 });
+        const reply = await api(route, { method: 'POST', body, headers, timeout: 120000 + (cloud?.selected.length || 0) * 300000 });
         if (reply?.ok !== true) {
           // 代理可能返回 HTML 或截断的 200。保留草稿并核对状态，不能自动重发。
           if (sameView()) void refreshConversation(true);
