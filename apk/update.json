@@ -1,12 +1,12 @@
 {
-  "versionCode": 276,
-  "versionName": "2.4.235",
+  "versionCode": 277,
+  "versionName": "2.4.236",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.227/ClaudeWorkbench-full.apk",
   "sha256": "3fe50c1efd366bd187dc2577b31c6da3807bbf2a2e65b37b964ae035a5bd153b",
   "fullVersionCode": 268,
   "fullVersionName": "2.4.227",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.235/ClaudeWorkbench-slim.apk",
-  "slimSha256": "dba07f584769c0f56e7766e085ca659c28e1d60dcd38b062f341c75835e8f37c",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.236/ClaudeWorkbench-slim.apk",
+  "slimSha256": "32b2adbe3aa03243b2eeb6386b3d90e46c2c24470e51011f6a5def89a991a886",
   "important": false,
-  "notes": "Android 2.4.235\n\n- 搜索和阅读网页改用 Claude Code 原生 WebSearch、WebFetch，支持根据检索结果继续查阅。移除工作台额外添加的搜索工具和强制进度文案。\n- 回答上方新增可展开的联网记录，显示搜索次数、成功读取的网页数和链接。重复页面只计一次，搜索候选、空结果和读取失败分开显示。\n- 旧会话可以直接续聊。保留原有引用、文档云解析及上传确认，升级时保留自行修改过的工具脚本。\n- 连接电脑使用时，请将电脑工作台更新至 1.2.162 并重启。"
+  "notes": "Android 2.4.236\n\n- 任务运行时，联网搜索次数和已读页数仍显示在回答上方。任务结束或手动停止后，记录自动收进「过程」。重新打开旧会话也能展开查看来源链接。\n- 手机自动刷新时，刚展开的「过程」和联网详情会保持打开。来源列表在展开时加载，减少长会话中不必要的页面渲染。\n- 使用 App 连接电脑时，请将电脑工作台更新至 1.2.163 并重新打开工作台。"
 }

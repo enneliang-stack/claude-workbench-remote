@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.missyao.claudeworkbench"
-    android:versionCode="276"
-    android:versionName="2.4.235">
+    android:versionCode="277"
+    android:versionName="2.4.236">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 

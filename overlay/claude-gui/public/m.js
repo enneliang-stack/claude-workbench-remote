@@ -2970,7 +2970,8 @@
       : '';
 
     // 过程条收起时插话显示在它上方；展开后收回原位置，和 PC 一致。
-    if (processBlocks.length) {
+    const web = m.webActivities && markup?.buildWebActivity?.(m.webActivities);
+    if (processBlocks.length || web) {
       const summaries = [];
       for (const s of steers) {
         const summary = steerInlineNode(s);
@@ -2978,7 +2979,7 @@
         wrap.appendChild(summary);
         summaries.push(summary);
       }
-      const procEl = processNode(processBlocks, steers, m);
+      const procEl = processNode(processBlocks, steers, m, web);
       wrap.appendChild(processRowNode(procEl, false));
       const sync = () => {
         for (const n of summaries) n.style.display = procEl.open ? 'none' : '';
@@ -2988,7 +2989,6 @@
     } else if (steers.length) {
       for (const s of steers) wrap.appendChild(steerInlineNode(s));
     }
-    if (m.webActivities || m.webActivity) markup?.renderWebActivity?.(wrap, m.webActivities || [m.webActivity]);
     let stoppedShown = false;
     for (const c of conclusions) {
       const node = blockNode(c.block);
@@ -4123,9 +4123,10 @@
     return out;
   }
 
-  function processMetaText(blocks) {
+  function processMetaText(blocks, web = null) {
     if (!Array.isArray(blocks)) return `· ${blocks || 0} 步`;
     const s = summarizeBlocks(blocks);
+    if (web && !s.total) return '';
     const parts = [];
     if (s.command) parts.push(`${s.command} 条命令`);
     if (s.edit.size) parts.push(`改了 ${s.edit.size} 个文件`);
@@ -5363,7 +5364,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   /** 历史消息里的「过程」：思考、工具、中间结论和插话按原顺序折叠，默认合上 */
-  function processNode(blocks, steers = [], group = null) {
+  function processNode(blocks, steers = [], group = null, web = null) {
     const d = el('details', 'process');
     const sum = el('summary');
     const label = el('span', 'process-label', '过程');
@@ -5371,6 +5372,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     sum.append(label, meta);
 
     const body = el('div', 'process-body');
+    if (web) body.appendChild(web);
     let built = false;
     // 历史里的过程默认合上：正文等用户真正展开时再建 DOM，
     // 避免翻历史时为每条旧命令都生成节点、解析 Markdown 和图片。
@@ -5490,7 +5492,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       return true;
     };
     d.append(sum, body);
-    meta.textContent = processMetaText(blocks);
+    meta.textContent = processMetaText(blocks, web);
     d.addEventListener('toggle', () => {
       if (d.open) buildBody();
       scheduleProcessCollapseUpdate();
@@ -7220,7 +7222,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   /** 实时一轮的「过程」：默认合上，摘要里显示步数/文件数和当前步骤 */
-  function ensureLiveProcess(box) {
+  function ensureLiveProcess(box, before = null) {
     if (S.liveProcessEl) return S.liveProcessEl;
     const d = el('details', 'process');
     const sum = el('summary');
@@ -7232,7 +7234,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const body = el('div', 'process-body');
     d.append(sum, body);
     d.addEventListener('toggle', scheduleProcessCollapseUpdate);
-    box.appendChild(processRowNode(d, true));
+    box.insertBefore(processRowNode(d, S.running), before);
 
     S.liveProcessEl = d;
     S.liveProcessBody = body;
@@ -7363,6 +7365,17 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function renderLiveWebActivity(box) {
     if (!box || !S.live?.webActivity) return;
+    if (!S.running) {
+      const web = markup?.buildWebActivity?.([S.live.webActivity], box.querySelector('.wb-web'));
+      if (!web) return;
+      // 旧深搜可能只有查阅记录和正文，没有工具块可用于创建过程。
+      if (!S.liveProcessEl) {
+        ensureLiveProcess(box, box.querySelector(':scope > .msg.assistant'));
+        S.liveProcessMeta.textContent = '';
+      }
+      S.liveProcessBody.prepend(web);
+      return;
+    }
     // 在最后一次工具调用或插话之后定位结论，和历史页的 groupCut 一致。
     const blocks = S.live.blocks || [];
     const start = S.live.users?.at(-1)?.afterBlocks || 0;
@@ -7372,7 +7385,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const row = S.liveEls.get(blocks[i].key)?.textEl?.closest('.msg.assistant');
       if (row?.parentNode === box) before = row;
     }
-    markup?.renderWebActivity?.(box, [S.live.webActivity], S.running, before);
+    markup?.renderWebActivity?.(box, [S.live.webActivity], true, before);
   }
 
   function renderLiveTurn() {

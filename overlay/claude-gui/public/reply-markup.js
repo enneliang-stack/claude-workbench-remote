@@ -255,11 +255,21 @@
   // 页面重建（特别是手机收到 run_end 后的历史回填）也要保留正在查看的记录。
   // 只传递当前 DOM 里的工具 ID，不把展开状态写入会话或跨设备存储。
   function rememberWebActivity(root) {
-    const opened = new Set([...root.querySelectorAll('.wb-web[open]')].map(el => el.dataset.webStep).filter(Boolean));
+    const opened = new Map();
+    const processOf = card => card.closest('details.activity, details.process');
+    for (const card of root.querySelectorAll('.wb-web[data-web-step]')) {
+      const processOpen = processOf(card)?.open;
+      if (card.open || processOpen) opened.set(card.dataset.webStep, { open: card.open, processOpen });
+    }
     if (!opened.size) return;
     return () => {
-      for (const el of root.querySelectorAll('.wb-web')) {
-        if (opened.has(el.dataset.webStep)) el.open = true;
+      for (const card of root.querySelectorAll('.wb-web[data-web-step]')) {
+        const state = opened.get(card.dataset.webStep);
+        if (!state) continue;
+        card.open = state.open;
+        // 仅恢复用户已经展开的过程，运行中单独打开来源不会展开结束后的过程。
+        const process = processOf(card);
+        if (state.processOpen && process) process.open = true;
       }
     };
   }
@@ -281,6 +291,14 @@
   // Markdown, copyable answer text, quote offsets or local tool execution history.
   function renderWebActivity(container, groups, live = false, before = null) {
     if (!container) return;
+    const card = buildWebActivity(groups, container.querySelector(':scope > .wb-web'), live);
+    if (!card) return;
+    if (card.parentNode !== container || card.nextSibling !== before) container.insertBefore(card, before);
+    return card;
+  }
+
+  // 收尾时复用正在查看的卡片，更新未完成状态，再由各端移进本轮过程。
+  function buildWebActivity(groups, card = null, live = false) {
     const steps = new Map(), sources = new Map();
     for (const group of groups) {
       for (const s of group?.steps || []) {
@@ -324,19 +342,6 @@ html[data-theme="light"] .wb-web a { color:#245e99 }
       if (cls) el.className = cls;
       return el;
     };
-    const link = (s, label = '') => {
-      const url = webAddress(s);
-      if (!url) return null;
-      const a = node('a', label);
-      a.href = url.href;
-      a.title = url.href;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      const title = node('span', s.title || url.hostname);
-      if (s.title) title.appendChild(node('small', url.hostname));
-      a.appendChild(title);
-      return a;
-    };
     const actions = [...steps.values()];
     const complete = actions.filter(s => s.done && !s.failed);
     const searches = complete.filter(s => s.action === 'search' && (s.native || s.count > 0));
@@ -361,72 +366,94 @@ html[data-theme="light"] .wb-web a { color:#245e99 }
     if (unverified) summary.push(unverified + ' 次未确认读取');
     if (sources.size) summary.push('引用 ' + sources.size + ' 个来源');
 
-    let card = container.querySelector(':scope > .wb-web');
     if (!card) {
       card = node('details', '', 'wb-web');
       card.append(node('summary'), node('div', '', 'wb-web-list'));
     }
     if (actions.length) card.dataset.webStep = actions[0].id;
-    // Keep the open disclosure when late citations or the final process fold move the answer.
-    if (card.parentNode !== container || card.nextSibling !== before) container.insertBefore(card, before);
     card.firstElementChild.textContent = summary.join(' · ') || '网页查阅记录';
-    const rows = [];
-    let n = 0;
-    for (const source of sources.values()) {
-      const a = link(source, String(n + 1) + '.');
-      if (a) { rows.push(a); n++; }
-    }
-    if (n && actions.length) rows.push(node('div', '查阅记录', 'wb-subhead'));
-    // WebFetch 往往只给出 URL。同一地址已有搜索标题时，用标题区分同站点的不同页面。
-    const titles = new Map();
-    for (const step of searches) {
-      if (!step.native) continue;
-      for (const source of step.links || []) {
-        const key = pageKey(source);
-        if (key && source.title && !titles.has(key)) titles.set(key, source.title);
-      }
-    }
-    const displayed = new Set();
-    for (const step of actions) {
-      const key = step.done && !step.failed && pageKey(step.page);
-      if (key && step.native && displayed.has(key)) continue;
-      if (key) displayed.add(key);
-      const verb = ({ search: '搜索网页', open_page: '打开网页', find_in_page: '页内查找', read_link: '阅读链接' })[step.action] || '查阅网页';
-      const status = step.failed ? '未成功' : !step.done ? (live ? '进行中' : '未完成') :
-        step.unverified ? '未确认读取' : step.count === 0 ? '未找到匹配结果' : step.count != null ? '找到 ' + step.count + ' 条结果' :
-        step.native && step.action === 'search' ? '已完成，结果数量未知' : '已完成';
-      const row = node('div', verb + ' · ' + status, step.failed ? 'wb-step failed' : 'wb-step');
-      if (step.page) {
-        const cited = [...sources.keys()].indexOf(step.page.url);
-        if (cited >= 0) row.appendChild(node('small', '来源 ' + (cited + 1)));
-        else {
-          const a = link({ ...step.page, title: step.page.title || titles.get(key) });
-          if (a) row.appendChild(a);
+    // 折叠时只更新摘要。新快照替换待渲染的内容，展开时只生成最新一份链接。
+    if (card.open) fillList();
+    else card.ontoggle = fillList;
+    return card;
+
+    function fillList() {
+      if (!card.open) return;
+      card.ontoggle = null;
+      const link = (s, label = '') => {
+        const url = webAddress(s);
+        if (!url) return null;
+        const a = node('a', label);
+        a.href = url.href;
+        a.title = url.href;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        const title = node('span', s.title || url.hostname);
+        if (s.title) title.appendChild(node('small', url.hostname));
+        a.appendChild(title);
+        return a;
+      };
+      const rows = [];
+      const sourceNumbers = new Map();
+      for (const source of sources.values()) {
+        const number = sourceNumbers.size + 1;
+        const a = link(source, number + '.');
+        if (a) {
+          sourceNumbers.set(source.url, number);
+          rows.push(a);
         }
       }
-      rows.push(row);
-    }
-    // WebSearch 返回的是候选。读过的页面及已引用来源只展示一次，其余放在独立分组。
-    const listed = new Set([...pages, ...[...sources.values()].map(pageKey)]);
-    let candidates = 0;
-    for (const step of searches) {
-      if (!step.native && (live || n || (pages.size && !notices.length))) continue;
-      const limit = step.native ? 10 : notices.length ? 5 : 2;
-      for (const result of step.links || []) {
-        if (candidates >= limit) break;
-        const key = pageKey(result);
-        if (!key || listed.has(key)) continue;
-        if (!candidates) rows.push(node('div', '搜索结果（未读原文）', 'wb-subhead'));
-        listed.add(key);
-        rows.push(link(result));
-        candidates++;
+      if (sourceNumbers.size && actions.length) rows.push(node('div', '查阅记录', 'wb-subhead'));
+      // WebFetch 往往只给出 URL。同一地址已有搜索标题时，用标题区分同站点的不同页面。
+      const titles = new Map();
+      for (const step of searches) {
+        if (!step.native) continue;
+        for (const source of step.links || []) {
+          const key = pageKey(source);
+          if (key && source.title && !titles.has(key)) titles.set(key, source.title);
+        }
       }
+      const displayed = new Set();
+      for (const step of actions) {
+        const key = step.done && !step.failed && pageKey(step.page);
+        if (key && step.native && displayed.has(key)) continue;
+        if (key) displayed.add(key);
+        const verb = ({ search: '搜索网页', open_page: '打开网页', find_in_page: '页内查找', read_link: '阅读链接' })[step.action] || '查阅网页';
+        const status = step.failed ? '未成功' : !step.done ? (live ? '进行中' : '未完成') :
+          step.unverified ? '未确认读取' : step.count === 0 ? '未找到匹配结果' : step.count != null ? '找到 ' + step.count + ' 条结果' :
+          step.native && step.action === 'search' ? '已完成，结果数量未知' : '已完成';
+        const row = node('div', verb + ' · ' + status, step.failed ? 'wb-step failed' : 'wb-step');
+        if (step.page) {
+          const cited = sourceNumbers.get(step.page.url);
+          if (cited) row.appendChild(node('small', '来源 ' + cited));
+          else {
+            const a = link({ ...step.page, title: step.page.title || titles.get(key) });
+            if (a) row.appendChild(a);
+          }
+        }
+        rows.push(row);
+      }
+      // WebSearch 返回的是候选。读过的页面及已引用来源只展示一次，其余放在独立分组。
+      const listed = new Set([...pages, ...[...sources.values()].map(pageKey)]);
+      let candidates = 0;
+      for (const step of searches) {
+        if (!step.native && (live || sourceNumbers.size || (pages.size && !notices.length))) continue;
+        const limit = step.native ? 10 : notices.length ? 5 : 2;
+        for (const result of step.links || []) {
+          if (candidates >= limit) break;
+          const key = pageKey(result);
+          if (!key || listed.has(key)) continue;
+          if (!candidates) rows.push(node('div', '搜索结果（未读原文）', 'wb-subhead'));
+          listed.add(key);
+          rows.push(link(result));
+          candidates++;
+        }
+      }
+      card.lastElementChild.replaceChildren(...rows);
     }
-    card.lastElementChild.replaceChildren(...rows);
-    return card;
   }
 
-  window.ReplyMarkup = { prepare, splitRow, tableStyles, replaceCodeSpans, replaceMarkdownTargets, renderWebActivity, rememberWebActivity };
+  window.ReplyMarkup = { prepare, splitRow, tableStyles, replaceCodeSpans, replaceMarkdownTargets, buildWebActivity, renderWebActivity, rememberWebActivity };
   if (!window.customElements || customElements.get('wb-math')) return;
 
   // Local KaTeX 0.19.1 (see katex-LICENSE.txt). Load once, only when a formula is actually shown.

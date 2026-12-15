@@ -11,12 +11,13 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 已发布 APK（2.4.235 精简版，2.4.227 完整版）
+## 已发布 APK（2.4.236 精简版，2.4.227 完整版）
 
 - [下载完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.227/ClaudeWorkbench-full.apk)（208,601,332 字节，约 199 MiB）。首次使用手机本机环境时安装，内置 Claude Code 2.1.346、Alpine 和 47 个离线依赖。
   SHA-256 `3fe50c1efd366bd187dc2577b31c6da3807bbf2a2e65b37b964ae035a5bd153b`
-- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.235/ClaudeWorkbench-slim.apk)（9,298,767 字节）。适合手机本机环境已准备好的用户覆盖更新。
-  SHA-256 `dba07f584769c0f56e7766e085ca659c28e1d60dcd38b062f341c75835e8f37c`
+- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.236/ClaudeWorkbench-slim.apk)（9,298,767 字节）。适合手机本机环境已准备好的用户覆盖更新。
+  SHA-256 `32b2adbe3aa03243b2eeb6386b3d90e46c2c24470e51011f6a5def89a991a886`
+- 2.4.236 任务结束后，联网记录自动收进「过程」。展开即可查看搜索次数、已读页数和来源链接。手机自动刷新时保留展开状态。手机本机资源版本 248，配套电脑客户端 1.2.163。
 - 2.4.235 恢复 Claude Code 原生 WebSearch 和 WebFetch，回答上方可展开搜索与网页阅读记录。保留旧会话引用及文档云解析。手机本机资源版本 246，配套电脑客户端 1.2.162。
 - 2.4.234 修复 DS-Flash 联网时只输出预告就结束的问题，支持直接续聊旧会话。修复引用回放和多轮云文档超限，改进云解析推荐。手机本机资源版本 243，配套电脑客户端 1.2.161。
 - 2.4.233（重要更新）新增文档云解析的本地推荐和逐份确认保护。联网记录移到结论前。宽表支持横屏全屏查看、智能换行和退出后恢复阅读位置。手机本机资源版本 241，配套电脑客户端 1.2.160。
