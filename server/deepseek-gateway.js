@@ -3,16 +3,9 @@
 /**
  * DeepSeek 网关（本地反向代理）
  *
- * Claude Code 只会声明 Anthropic 自己的服务端工具（web_search_20250305 等），
- * 也不支持在 Messages 请求里内联 PDF/Office 文档。这个网关夹在 Claude Code 与
- * DeepSeek 的 Anthropic 兼容端点之间：
- *
- *   1. 给「带客户端工具」的主请求追加 DeepSeek 私有服务端工具
- *      deepseek_web_search（思考模式下为深度思考搜索）与 deepseek_read_url（阅读链接）。
- *      思考关闭时 DeepSeek 不允许 deepseek_web_search 和客户端工具同用，只追加 read_url。
- *   2. 原文件仅由经过确认的附件入口上传。CLI 发来的 Read 结果、历史文档和
- *      计数请求都不能代替用户授权。对话只恢复已确认、当前账号有效的文件引用。
- *      新上传默认 24 小时过期，WORKBENCH_DS_FILES_TTL_SECONDS 可调整有效期。
+ * 只处理工作台已确认的文档、文档隐私保护及旧会话兼容。
+ * 搜索、读取网页和多轮工具调用完全由 Claude Code 负责。
+ * 新上传文件默认 24 小时过期，WORKBENCH_DS_FILES_TTL_SECONDS 可调整有效期。
  *
  * 不依赖任何 npm 包。
  */
@@ -27,10 +20,6 @@ const { pipeline } = require('node:stream/promises');
 
 const MAX_BODY_BYTES = 200 * 1024 * 1024;
 const FILES_BETA = 'files-api-2025-04-14';
-const DS_TOOLS = [
-  { type: 'deepseek_web_search', name: 'deepseek_web_search' },
-  { type: 'deepseek_read_url', name: 'deepseek_read_url' }
-];
 const DOCUMENTS = {
   'application/pdf': 'pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
@@ -51,17 +40,26 @@ const USER_DATA_EXT = new Set(['xls', 'xlsx', 'txt', 'md', 'csv', 'json']);
 const MAX_DOCUMENTS = 20;
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 
-// 深搜在思考阶段执行。强制先写正文可能让模型只给预告就结束。
+// 仅用于清理 --resume 保存的旧版工作台规则。新会话由界面根据工具事件展示进度。
 const PROGRESS_DETAIL = '就在第一次调用工具前用正文（用户可见）写一句不超过 20 字的中文说明要做什么；' +
   '之后每完成一个关键阶段或准备收尾时再说一句，不要每个工具调用都说，也不要把进度只写进思考；' +
   '不需要工具的纯问答不用写。子代理直接返回结果，不用写这类短话。';
-const TOOL_PROGRESS_GUIDE = '联网搜索和阅读网页时，直接调用工具，不要在调用前输出正文。其他任务需要调用工具时，' + PROGRESS_DETAIL;
+const WEB_FIRST = '联网搜索和阅读网页时，直接调用工具，不要在调用前输出正文。';
+const LOCAL_PROGRESS = '其他任务需要调用工具时，' + PROGRESS_DETAIL;
+const LEGACY_PATCH = WEB_FIRST + '网页打不开时优先用已有资料，必要时换一个来源，勿反复重试。仅有摘要须说明未读原文。' + LOCAL_PROGRESS;
 
 // --resume 会沿用旧系统提示快照。仅匹配工作台的完整旧段落，不改历史消息和自定义提示。
 const GUIDE_ANCHOR = '【次要】（小问题，用户未及时回答就按第一个选项继续）。';
-const OLD_GUIDE = GUIDE_ANCHOR + '只要本轮需要调用工具，' + PROGRESS_DETAIL;
-function refreshProgressGuide(body) {
-  const update = text => text.replace(OLD_GUIDE, GUIDE_ANCHOR + TOOL_PROGRESS_GUIDE);
+const LEGACY_GUIDE = GUIDE_ANCHOR + '只要本轮需要调用工具，' + PROGRESS_DETAIL;
+const RELEASED_GUIDE = GUIDE_ANCHOR + WEB_FIRST + LOCAL_PROGRESS;
+function stripLegacyProgressGuide(body) {
+  const update = text => {
+    if (!text.includes(PROGRESS_DETAIL)) return text;
+    for (const guide of [LEGACY_GUIDE, RELEASED_GUIDE, GUIDE_ANCHOR + LEGACY_PATCH]) {
+      if (text.includes(guide)) return text.replace(guide, GUIDE_ANCHOR);
+    }
+    return text;
+  };
   if (typeof body.system === 'string') body.system = update(body.system);
   else if (Array.isArray(body.system)) {
     for (const b of body.system) {
@@ -88,24 +86,6 @@ function cliSettingsRevision(settings) {
 
 function isFlash(model) {
   return /^deepseek-(?:v4-)?flash(?:-vision-exp)?(?:\[1m\])?$/i.test(String(model || ''));
-}
-
-// 单独粘贴的网址直接优先阅读。带问题的链接仍允许深搜，明确前缀可以指定阅读方式。
-function asksReadOnly(messages) {
-  if (!Array.isArray(messages)) return false;
-  // Claude Code 首轮会在用户消息后追加一条 Environment 系统消息。
-  const last = messages.findLast(m => m?.role !== 'system');
-  if (last?.role !== 'user') return false;
-  const blocks = typeof last.content === 'string' ? [{ type: 'text', text: last.content }] : last.content;
-  if (!Array.isArray(blocks) || blocks.some(b => b?.type === 'tool_result')) return false;
-  const text = blocks.filter(b => b?.type === 'text').map(b => String(b.text || '').trim())
-    .filter(s => s && !/^<system-reminder>[\s\S]*<\/system-reminder>$/.test(s));
-  if (text.length !== 1) return false;
-  const value = text[0];
-  if (/^(?:【只读链接】|\[只读链接\]|只读链接[：:])/.test(value) && /https?:\/\//i.test(value)) return true;
-  if (blocks.some(b => b?.type !== 'text') || !/^https?:\/\/[^\s<>"']+$/i.test(value) ||
-      /https?:\/\//i.test(value.slice(8))) return false;
-  try { return !!new URL(value).hostname; } catch { return false; }
 }
 
 // /files 只接受 1 小时至 30 天。无效配置回到 24 小时，永不无期限上传。
@@ -177,7 +157,7 @@ function buildUpstreamUrl(base, incomingUrl) {
 
 function createDeepSeekGateway({
   getConfig, cacheFile, resolveAttachments, log = (...a) => console.log('[gateway]', ...a), debug = false,
-  webMode = process.env.WORKBENCH_DS_WEB_MODE, ttlSeconds = process.env.WORKBENCH_DS_FILES_TTL_SECONDS,
+  ttlSeconds = process.env.WORKBENCH_DS_FILES_TTL_SECONDS,
   // 测试可替换两个网络出口，无需连接任何外部服务。
   filesFetch = globalThis.fetch, requestUpstream
 }) {
@@ -386,41 +366,6 @@ function createDeepSeekGateway({
     return docs;
   }
 
-  function isThinkingEnabled(body) {
-    const t = body.thinking;
-    if (!t) return true; // DeepSeek 思考模式默认打开
-    if (typeof t === 'string') return t !== 'disabled';
-    return t.type !== 'disabled';
-  }
-
-  /** 返回要注入的模式：'both'（思考开启）、'read_url'（思考关闭）或 null（不注入）。 */
-  function injectMode(body) {
-    if (!Array.isArray(body.tools) || body.tools.length === 0) return null;
-    const tools = body.tools.filter(t => t && typeof t === 'object');
-    if (tools.length !== body.tools.length) return null;
-    const hasClientTool = tools.some(t => !t.type);
-    const hasServerTool = tools.some(t => !!t.type);
-    if (!hasClientTool || hasServerTool) return null; // 不碰 Claude Code 自己的服务端工具子请求
-    const model = String(body.model || '');
-    if (!isFlash(model) || webMode === 'off') return null; // 目前只有 flash 支持这套对话工具
-    const tc = body.tool_choice;
-    if (tc != null) {
-      if (tc === 'none') return null;
-      if (tc !== 'auto' && !(typeof tc === 'object' && tc.type === 'auto')) return null;
-    }
-    if (webMode === 'read_url' || asksReadOnly(body.messages)) return 'read_url';
-    return isThinkingEnabled(body) ? 'both' : 'read_url';
-  }
-
-  function injectTools(body, mode) {
-    refreshProgressGuide(body);
-    const names = new Set(body.tools.map(t => t && t.name));
-    for (const tool of DS_TOOLS) {
-      if (mode === 'read_url' && tool.type !== 'deepseek_read_url') continue;
-      if (!names.has(tool.name)) body.tools.push({ ...tool });
-    }
-  }
-
   function mergeBeta(headerValue) {
     const parts = String(headerValue || '').split(',').map(s => s.trim()).filter(Boolean);
     if (!parts.includes(FILES_BETA)) parts.push(FILES_BETA);
@@ -503,6 +448,11 @@ function createDeepSeekGateway({
   }
 
   async function handle(req, res) {
+    // 不将来自升级前旧进程的本机钩子或密钥转发给上游。
+    if (req.headers['x-workbench-web-stop'] !== undefined || req.url.startsWith('/_workbench/')) {
+      req.resume();
+      return res.writeHead(404).end();
+    }
     const stopped = new AbortController();
     const signal = AbortSignal.any([stopped.signal, shutdown.signal]);
     res.once('close', () => { if (!res.writableFinished) stopped.abort(); });
@@ -528,7 +478,10 @@ function createDeepSeekGateway({
     try { body = filterDocuments(JSON.parse(raw.toString('utf8'))); }
     catch { return fail(res, 400, '无法检查请求中的文档，已停止转发。'); }
     raw = null;
-    if (Array.isArray(body?.messages)) filterDocumentPreviews(body.messages);
+    if (Array.isArray(body?.messages)) {
+      filterDocumentPreviews(body.messages);
+      stripLegacyProgressGuide(body);
+    }
     if (!isDeepSeekBase(cfg.baseUrl) || req.method !== 'POST' || !(messages || countTokens)) {
       return pass(Buffer.from(JSON.stringify(body), 'utf8'));
     }
@@ -546,9 +499,6 @@ function createDeepSeekGateway({
         if (!account || auth !== cfg.token) throw new Error('文件所属账号与当前请求不一致，请重新开始会话。');
         extra['anthropic-beta'] = mergeBeta(req.headers['anthropic-beta']);
       }
-      const mode = messages && injectMode(body);
-      if (mode) injectTools(body, mode);
-      if (debug && mode) log('注入 DeepSeek 联网工具(' + mode + ')：' + body.messages.length + ' 条消息');
     } catch (e) {
       return fail(res, 400, e.message);
     }
@@ -599,4 +549,4 @@ function createDeepSeekGateway({
   };
 }
 
-module.exports = { createDeepSeekGateway, isDeepSeekBase, isFlash, attachmentTypes, cliSettingsRevision, buildUpstreamUrl, TOOL_PROGRESS_GUIDE };
+module.exports = { createDeepSeekGateway, isDeepSeekBase, isFlash, attachmentTypes, cliSettingsRevision, buildUpstreamUrl };

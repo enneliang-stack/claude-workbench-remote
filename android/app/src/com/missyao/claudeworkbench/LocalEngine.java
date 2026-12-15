@@ -65,7 +65,7 @@ public final class LocalEngine {
             "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/" + ROOTFS_NAME
     };
     private static final int SERVER_PORT = 4712;
-    private static final int ASSET_VERSION = 243;
+    private static final int ASSET_VERSION = 246;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
     private static final String FALLBACK_CLAUDE_VERSION = "2.1.346";
@@ -494,8 +494,7 @@ public final class LocalEngine {
         "public/document-recommendation.js", "public/document-suggestions.js",
         "public/reply-markup.js", "public/katex.min.js", "public/katex.min.css", "public/katex-LICENSE.txt",
         "public/phone-folder-picker.js", "skills/deepseek-tools/SKILL.md",
-        "skills/deepseek-tools/scripts/ds-common.js", "skills/deepseek-tools/scripts/ds-ocr.js",
-        "skills/deepseek-tools/scripts/ds-search.js", "skills/deepseek-tools/scripts/ds-fetch.js"
+        "skills/deepseek-tools/scripts/ds-common.js", "skills/deepseek-tools/scripts/ds-ocr.js"
     };
 
     private static File ensureAssets(Context c, Listener listener, boolean forInstall) throws IOException {

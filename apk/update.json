@@ -1,12 +1,12 @@
 {
-  "versionCode": 275,
-  "versionName": "2.4.234",
+  "versionCode": 276,
+  "versionName": "2.4.235",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.227/ClaudeWorkbench-full.apk",
   "sha256": "3fe50c1efd366bd187dc2577b31c6da3807bbf2a2e65b37b964ae035a5bd153b",
   "fullVersionCode": 268,
   "fullVersionName": "2.4.227",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.234/ClaudeWorkbench-slim.apk",
-  "slimSha256": "79fb06000a1f96b532a03ee2316083f1584232487eae18a3235507a44f15e6ef",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.235/ClaudeWorkbench-slim.apk",
+  "slimSha256": "dba07f584769c0f56e7766e085ca659c28e1d60dcd38b062f341c75835e8f37c",
   "important": false,
-  "notes": "Android 2.4.234\n\n- 修复 DS-Flash 联网时可能只说“我去查”就结束的问题。旧会话也可直接续聊，无需重建。其他任务仍会显示进度。\n- 修复重开带引用的回答时可能丢字、丢空行或重复显示的问题。\n- 多轮云解析累计超过 20 份文档后仍可继续提问。每次请求保留最近 20 份有效引用，更早的附件如需再次读取，请重新选择。历史消息保留。\n- 输入“请勿上传”“仅限本地”等要求时，减少自动勾选云解析的误判。增加对 Word 和 PowerPoint 图表、SmartArt 中敏感文字的检查，手动选择与发送前确认流程保持不变。\n- 修复部分工具的普通参数被误当作文档拦截的问题。\n- 连接电脑使用时，请将电脑工作台同步更新至 1.2.161 并重启。"
+  "notes": "Android 2.4.235\n\n- 搜索和阅读网页改用 Claude Code 原生 WebSearch、WebFetch，支持根据检索结果继续查阅。移除工作台额外添加的搜索工具和强制进度文案。\n- 回答上方新增可展开的联网记录，显示搜索次数、成功读取的网页数和链接。重复页面只计一次，搜索候选、空结果和读取失败分开显示。\n- 旧会话可以直接续聊。保留原有引用、文档云解析及上传确认，升级时保留自行修改过的工具脚本。\n- 连接电脑使用时，请将电脑工作台更新至 1.2.162 并重启。"
 }

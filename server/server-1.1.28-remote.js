@@ -24,7 +24,7 @@ const { createPinnedHistory } = require('./pinned-history.js');
 const { createTranscriptCache } = require('./transcript-cache.js');
 const { createQuotePositions } = require('./quote-positions.js');
 const { createTurnMeta, isPeakTime, createTurnTiming } = require('./turn-meta.js');
-const { createDeepSeekGateway, isDeepSeekBase, cliSettingsRevision, TOOL_PROGRESS_GUIDE } = require('./deepseek-gateway.js');
+const { createDeepSeekGateway, isDeepSeekBase, cliSettingsRevision } = require('./deepseek-gateway.js');
 const { prepareCloudFiles, stripCloudMarker, resolveCloudFiles } = require('./deepseek-attachments.js');
 
 const ROOT = __dirname;
@@ -69,9 +69,8 @@ function ensureBundledSkills() {
   if (preserved.length) console.log('[skills] 保留了 ' + preserved.length + ' 项本地定制');
 }
 
-// ---------------------------------------------------------------- DeepSeek 网关
-// 手机本机同样经过本地网关：注入 DeepSeek 私有联网工具（深度思考搜索、阅读链接），
-// 拦截未确认的文档原件、恢复已授权的云附件（见 deepseek-gateway.js）。上游不是 DeepSeek 时不启用。
+// ---------------------------------------------------------------- DeepSeek 文档网关
+// 拦截未确认的文档原件，恢复已授权的云附件。Claude Code 的工具声明和调用照常透传。
 let deepseekGateway = null;
 let deepseekGatewayPort = 0;
 const launchSettingsFiles = new Set();
@@ -110,15 +109,13 @@ function deepseekGatewayBase() {
   return 'http://127.0.0.1:' + deepseekGatewayPort + suffix;
 }
 
-/** 本次 CLI 启动的临时 --settings 覆盖：为 DeepSeek 工作台设置网关及 WebFetch 兼容选项。 */
+/** 本次 CLI 启动的临时 --settings 覆盖：设置 DeepSeek 文档网关。 */
 function writeLaunchSettings(gatewayBase) {
   const dir = path.join(DATA_DIR, 'temp');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'launch-settings-' + process.pid + '-' + crypto.randomBytes(6).toString('hex') + '.json');
   const settings = { env: { ANTHROPIC_BASE_URL: gatewayBase, WORKBENCH_DOCUMENT_CONSENT: 'required' } };
-  // 仅对本次 DeepSeek 工作台会话生效，尊重已有的显式设置。
-  if (gatewayBase && readClaudeSettings()?.skipWebFetchPreflight == null) settings.skipWebFetchPreflight = true;
-  fs.writeFileSync(file, JSON.stringify(settings), 'utf8');
+  fs.writeFileSync(file, JSON.stringify(settings), { encoding: 'utf8', mode: 0o600 });
   launchSettingsFiles.add(file);
   return file;
 }
@@ -189,7 +186,6 @@ const ASK_GUIDE = [
   '否则不要向用户提问，自行选择合理默认值并在结果里说明。',
   '必须使用 AskUserQuestion 时：把推荐选项放在第一个；在 header 开头标注【重要】',
   '（方向性/不可逆决策，必须等用户回答）或【次要】（小问题，用户未及时回答就按第一个选项继续）。',
-  TOOL_PROGRESS_GUIDE,
   '审查代码或排查故障时，确认问题须指出触发条件和对应证据；证据不足标为待验证，若影响修法再做最小核验。'
 ].join('');
 
@@ -1911,8 +1907,12 @@ function createTranscriptParser() {
         for (const b of c) {
           if (!b) continue;
           if (b.type === 'tool_result') {
-            const blk = toolBlocks.get(b.tool_use_id);
-            if (blk) {
+            const call = toolBlocks.get(b.tool_use_id);
+            if (call) {
+              const { blk, entry } = call;
+              if (blk.name === 'WebSearch' || blk.name === 'WebFetch') {
+                recordWebActivity(entry, b, blk, nativeWebDetail(o, c));
+              }
               blk.result = truncate(toolResultText(b.content), 20000);
               blk.isError = !!b.is_error;
               const ts = Date.parse(o.timestamp) || blk.ts || 0;
@@ -2069,7 +2069,7 @@ function createTranscriptParser() {
             turnStart: turnStartTs
           };
           entry.blocks.push(blk);
-          toolBlocks.set(b.id, blk);
+          toolBlocks.set(b.id, { blk, entry });
         }
       }
       if (!entry.blocks.length && !entry.webActivity) entry.blocks.push({ type: 'text', text: '（无内容）', placeholder: true });
@@ -2100,14 +2100,62 @@ function webSource(source) {
   } catch { return null; }
 }
 
+// 原生工具使用外层 tool_use_id 配对。只提取标题、链接和状态，保留 CLI 的原始工具记录。
+function nativeWebDetail(frame, blocks) {
+  // CLI 的结构化数据属于整帧。多条结果共用一帧时不能把它重复分配给每个调用。
+  if (blocks.length > 1 && blocks.filter(b => b?.type === 'tool_result').length !== 1) return null;
+  return frame.tool_use_result ?? frame.toolUseResult;
+}
+
+function nativeWebResult(tool, block, detail) {
+  const search = tool.name === 'WebSearch';
+  const step = { id: tool.id, native: true, action: search ? 'search' : 'read_link', done: true };
+  if (block.is_error) return { ...step, failed: true };
+  if (!search) {
+    // 只有非空的 2xx 结果才算读过，重定向提示、空响应和旧版缺字段的结果不计页数。
+    if (!Number.isInteger(detail?.code)) return { ...step, unverified: true };
+    if (detail.code < 200 || detail.code >= 300 || detail.bytes === 0 ||
+        typeof detail.result !== 'string' || !detail.result.trim()) return { ...step, failed: true };
+    const page = webSource({ url: detail.url || tool.input?.url, title: detail.title });
+    return page ? { ...step, page } : { ...step, unverified: true };
+  }
+  // 即使后端返回 web_search_tool_result_error，CLI 仍可能写 searchCount:1。
+  // 只读结构化结果组，不从查询词、回答正文或工具摘要中猜测网页地址。
+  if (!Array.isArray(detail?.results)) return step;
+  let error = false, hasResults = false;
+  const seen = new Set(), links = [];
+  for (const group of detail.results) {
+    if (typeof group === 'string') {
+      if (/^Web search error:/i.test(group)) error = true;
+      continue;
+    }
+    if (!Array.isArray(group?.content)) continue;
+    hasResults = true;
+    for (const item of group.content) {
+      const source = webSource(item);
+      if (!source) continue;
+      const page = source.url.split('#')[0];
+      if (seen.has(page)) continue;
+      seen.add(page);
+      if (links.length < 10) links.push(source);
+    }
+  }
+  if (!seen.size && error) return { ...step, failed: true };
+  if (hasResults) step.count = seen.size;
+  if (links.length) step.links = links;
+  return step;
+}
+
 // The CLI may send each block twice (stream, then assistant), with input omitted
 // in the latter. Match results by ID, not by position. Keep snapshots immutable.
-function recordWebActivity(owner, block) {
+function recordWebActivity(owner, block, tool, detail) {
   const type = block?.type;
   const addSources = type === 'citations_delta' ? [block.citation] : type === 'text' ? block.citations : null;
+  const clientTool = type === 'tool_use' ? block : type === 'tool_result' ? tool : null;
+  const native = clientTool?.name === 'WebSearch' || clientTool?.name === 'WebFetch';
   const isCall = type === 'server_tool_use';
   const search = type === 'web_search_tool_result';
-  if (!(isCall || search || type === 'web_fetch_tool_result' || Array.isArray(addSources))) return false;
+  if (!(native || isCall || search || type === 'web_fetch_tool_result' || Array.isArray(addSources))) return false;
   const prev = owner.webActivity || { steps: [], sources: [] };
   if (Array.isArray(addSources)) {
     const sources = prev.sources.slice();
@@ -2124,14 +2172,22 @@ function recordWebActivity(owner, block) {
     return true;
   }
   if (isCall && !['deepseek_web_search', 'deepseek_read_url', 'web_search', 'web_fetch'].includes(block.name)) return false;
-  const id = isCall ? block.id : block.tool_use_id;
+  const id = isCall || type === 'tool_use' ? block.id : block.tool_use_id;
   if (typeof id !== 'string' || !/^[a-z0-9_.:-]{1,160}$/i.test(id)) return false;
   const index = prev.steps.findIndex(s => s.id === id);
   if (index < 0 && prev.steps.length >= 80) return false;
   const old = prev.steps[index];
   const deep = block.kind === 'deep_search' || old?.deep === true;
   let step;
-  if (isCall) {
+  if (native) {
+    if (type === 'tool_use') {
+      if (old) return false;
+      step = { id, native: true, action: block.name === 'WebSearch' ? 'search' : 'read_link' };
+    } else {
+      if (tool.id !== id || old?.failed || old?.page || old?.count != null) return false;
+      step = nativeWebResult(tool, block, detail);
+    }
+  } else if (isCall) {
     if (old?.done) return false;
     const name = block.input?.action;
     const action = ['search', 'open_page', 'read_link', 'find_in_page'].includes(name) ? name :
@@ -2140,12 +2196,28 @@ function recordWebActivity(owner, block) {
     step = { id, action, deep };
   } else {
     const items = Array.isArray(block.content) ? block.content : [block.content];
-    const failed = items.some(r => !r || r.error_code || String(r.type).endsWith('_error'));
     const action = search ? 'search' : old?.action === 'find_in_page' ? 'find_in_page' :
       block.kind === 'read_link' || old?.action === 'read_link' ? 'read_link' : 'open_page';
-    step = { id, action, deep, done: true, failed };
-    if (search && !failed) step.count = items.length;
-    if (!search && !failed) step.page = webSource(items[0]);
+    // 只统计可用的网页结果。单项失败不能抹掉同批的有效结果。
+    step = { id, action, deep, done: true, failed: false };
+    if (search) {
+      // 仅留两个候选标题与链接供打开失败时查阅，不保存网页摘要或签名。
+      const links = [];
+      step.count = 0;
+      for (const r of items) {
+        if (r?.type !== 'web_search_result' || r.error_code) continue;
+        const source = webSource(r);
+        if (!source) continue;
+        step.count++;
+        if (links.length < 2 && !links.some(s => s.url === source.url)) links.push(source);
+      }
+      step.failed = items.length > 0 && !step.count;
+      if (links.length) step.links = links;
+    } else {
+      const page = items.find(r => r?.type === 'web_fetch_result' && !r.error_code);
+      if (page) step.page = webSource(page);
+      step.failed = !step.page;
+    }
   }
   if (old && JSON.stringify(old) === JSON.stringify(step)) return false;
   const steps = prev.steps.slice();
@@ -2257,7 +2329,7 @@ function withTurnMeta(messages, convId) {
     if (rec.usageOffpeak) meta.usageOffpeak = rec.usageOffpeak;
     if (rec.stopped === true) meta.stopped = true;
     if (rec.error) meta.error = rec.error;
-    return { ...m, meta };
+    return { ...m, meta, ...(rec.webActivity && { webActivity:rec.webActivity }) };
   });
 }
 
@@ -3354,8 +3426,8 @@ class Runner {
     return block;
   }
 
-  liveWebActivity(block) {
-    if (!this.live || !recordWebActivity(this.live, block)) return;
+  liveWebActivity(block, tool, detail) {
+    if (!this.live || !recordWebActivity(this.live, block, tool, detail)) return;
     this.emit({ t: 'web_activity', turnId: this.live.turnId, webActivity: this.live.webActivity });
   }
 
@@ -3518,7 +3590,7 @@ class Runner {
     ];
     if (conv.model) args.push('--model', conv.model);
     if (conv.effort) args.push('--effort', conv.effort);
-    // 接口指向本地 DeepSeek 网关（注入联网工具、仅解析用户已确认的云附件），仅覆盖本次 CLI 启动。
+    // 接口指向本地 DeepSeek 网关（仅解析用户已确认的云附件），仅覆盖本次 CLI 启动。
     const gatewayBase = deepseekGatewayBase();
     if (!gatewayBase && deepseekGatewayConfig()) {
       throw new Error('文档保护服务未就绪，请重启工作台后重试。为避免发送未确认的文档，已停止本次请求。');
@@ -3734,6 +3806,7 @@ class Runner {
           if (this.live) this.live.blocks.push({ key, type: 'thinking', text: '' });
           this.emit({ t: 'block_start', key, block: { type: 'thinking', thinking: '' } });
         } else if (b.type === 'tool_use') {
+          if (!ev.parent_tool_use_id && (b.name === 'WebSearch' || b.name === 'WebFetch')) this.liveWebActivity(b);
           this.toolByIndex.set(e.index, b.id);
           const key = 'tool:' + b.id;
           if (this.live) {
@@ -3788,6 +3861,7 @@ class Runner {
               this.liveBlock(this.streamText.key)?.text?.endsWith(b.text)) this.streamText.cited = true;
         }
         if (b && b.type === 'tool_use') {
+          if (!ev.parent_tool_use_id && (b.name === 'WebSearch' || b.name === 'WebFetch')) this.liveWebActivity(b);
           const key = 'tool:' + b.id;
           if (b.name === 'CronCreate' || b.name === 'CronDelete') {
             this.pendingCron.set(b.id, { name: b.name, input: b.input || {} });
@@ -3866,6 +3940,9 @@ class Runner {
             const imageCard = this.captureToolImages(
               b.content, toolBlock || { id: b.tool_use_id, name: '', input: {} });
             this.liveSetToolResult(b.tool_use_id, content, b.is_error, imageCard);
+            if (!ev.parent_tool_use_id && (toolBlock?.name === 'WebSearch' || toolBlock?.name === 'WebFetch')) {
+              this.liveWebActivity(b, toolBlock, nativeWebDetail(ev, c));
+            }
             this.emit({
               t: 'tool_result',
               toolUseId: b.tool_use_id,

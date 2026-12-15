@@ -7,7 +7,9 @@ const path = require('node:path');
 const { isFlash, attachmentTypes } = require('./deepseek-gateway.js');
 
 const marker = /\n<wb-cloud-files:([0-9a-f]{32}(?:,[0-9a-f]{32}){0,9})>[ \t\r\n]*$/;
-const stripCloudMarker = text => text.replace(marker, '');
+// 本地试用版曾把随机联网引用写进 CLI 转录。仅清理历史尾标，不再生成或解析检索指令。
+const legacyWebRef = /\n<wb-web:[0-9a-f]{32}>[ \t\r\n]*$/;
+const stripCloudMarker = text => text.replace(marker, '').replace(legacyWebRef, '');
 const MiB = 1024 * 1024;
 
 async function prepareCloudFiles(body, gateway, model, res) {
@@ -90,7 +92,14 @@ function resolveCloudFiles(body, { account, supported }, gateway) {
     let edited = false;
     for (const block of blocks) {
       const match = block?.type === 'text' && typeof block.text === 'string' && block.text.match(marker);
-      if (!match) { result.push(block); continue; }
+      if (!match) {
+        if (block?.type === 'text' && typeof block.text === 'string' && legacyWebRef.test(block.text)) {
+          block.text = block.text.replace(legacyWebRef, '');
+          if (typeof msg.content === 'string') msg.content = block.text;
+        }
+        result.push(block);
+        continue;
+      }
       edited = true;
       const text = stripCloudMarker(block.text);
       const docs = [];

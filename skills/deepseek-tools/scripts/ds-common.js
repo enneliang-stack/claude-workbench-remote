@@ -24,21 +24,22 @@ function loadConfig() {
 }
 
 async function requestTool(name, payload) {
+  // 旧安装或用户自建脚本也可能引用此模块。固定接口，不拼接调用方指定的路径。
+  if (name !== 'ocr' || !(payload instanceof FormData)) throw new Error('仅支持 OCR 文件识别。');
+  if (process.env.WORKBENCH_DOCUMENT_CONSENT === 'required') {
+    throw new Error('工作台不允许脚本直接上传原件。请勾选附件的「云解析」并确认。');
+  }
   const { root, token } = loadConfig();
-  const multipart = payload instanceof FormData;
-  const headers = { authorization: 'Bearer ' + token };
-  if (!multipart) headers['content-type'] = 'application/json';
-  const response = await fetch(root + '/v1/tools/' + name, {
-    method: 'POST', redirect: 'error', headers,
-    body: multipart ? payload : JSON.stringify(payload),
-    signal: AbortSignal.timeout(multipart ? 400000 : 60000)
+  const response = await fetch(root + '/v1/tools/ocr', {
+    method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + token },
+    body: payload, signal: AbortSignal.timeout(400000)
   });
   const prefix = response.ok ? '' : 'HTTP ' + response.status + ' ';
   let result;
   try { result = await response.json(); }
   catch { throw new Error(prefix + 'DeepSeek 返回的内容无法解析。'); }
   if (!response.ok || !result || result.error) {
-    throw new Error(prefix + String(result?.error?.message || 'DeepSeek 工具调用失败。').slice(0, 300));
+    throw new Error(prefix + String(result?.error?.message || 'DeepSeek OCR 调用失败。').slice(0, 300));
   }
   return result;
 }
@@ -54,7 +55,7 @@ function parseArgs(argv) {
       if (eq > 0) { flags[a.slice(2, eq)] = a.slice(eq + 1); continue; }
       const key = a.slice(2);
       const next = argv[i + 1];
-      if (key === 'content' || key === 'json' || key === 'layout' || key === 'help') flags[key] = true;
+      if (key === 'json' || key === 'layout' || key === 'help') flags[key] = true;
       else if (next !== undefined && !next.startsWith('--')) { flags[key] = next; i++; }
       else flags[key] = true;
     } else positional.push(a);

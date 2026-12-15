@@ -2463,6 +2463,7 @@
     S.needsHistoryRender = false;
     deferredBlocks = null;
     const box = $('#messages');
+    const restoreWeb = markup?.rememberWebActivity?.(box);
     // 历史 DOM 重建后旧卡片已不存在，重新按 toolUseId / prompt 认领子代理
     S.subagentClaimed = new Map();
     // 强制贴底或按补页锚点定位时，不需要测量即将移除的旧消息。
@@ -2563,6 +2564,7 @@
         if (finishingTail || !dup) appendUserNodeWithTime(live, echo);
       }
     }
+    restoreWeb?.();
 
     if (anchor) {
       // 往上补了内容：保持当前正在看的那一段不动
@@ -7365,7 +7367,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const blocks = S.live.blocks || [];
     const start = S.live.users?.at(-1)?.afterBlocks || 0;
     let before = null;
-    for (let i = blocks.length - 1; i >= start && blocks[i].type === 'text'; i--) {
+    const waiting = S.live.webActivity.steps?.some(s => s.native && !s.done);
+    for (let i = blocks.length - 1; !waiting && i >= start && blocks[i].type === 'text'; i--) {
       const row = S.liveEls.get(blocks[i].key)?.textEl?.closest('.msg.assistant');
       if (row?.parentNode === box) before = row;
     }
@@ -7377,6 +7380,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (!box || !S.live) return;
     box._historyRows = null;
     const avatarState = liveAvatarAnims(box);
+    const restoreWeb = markup?.rememberWebActivity?.(box);
     box.innerHTML = '';
     S.liveEls.clear();
     resetLiveProcess();
@@ -7445,6 +7449,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     restoreLiveAvatarAnims(box, avatarState);
     reconnectTableViewer();
     if (!S.running) showFinishedLiveTurn();
+    restoreWeb?.();
     // 过程框刚出现时也要贴底，否则只有等下一段白字总结才会被顶上来。
     maybeScroll();
   }
@@ -7542,6 +7547,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       markLiveProcessBreak();
     }
     S.liveEls.set(ev.key, built.ref);
+    if (live.webActivity && (b.type === 'tool_use' || live.blocks.at(-2)?.type !== 'text')) renderLiveWebActivity(box);
     syncLiveCursor(box);
     maybeScroll();
   }

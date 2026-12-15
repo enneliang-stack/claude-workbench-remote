@@ -328,7 +328,9 @@ def build_server():
     for module in ("edit-preview.js", "conversation-move.js", "pinned-history.js", "quote-positions.js", "turn-meta.js", "transcript-cache.js", "bundled-skills.js",
                    "deepseek-gateway.js", "deepseek-attachments.js"):
         shutil.copyfile(SRC_SERVER.with_name(module), OUT / module)
-    # deepseek-tools 技能（Search / Fetch / OCR 脚本）：手机本机 server 启动时复制到 ~/.claude/skills。
+    # 更新已有 assets 时也移除旧检索模块。
+    (OUT / 'deepseek-web.js').unlink(missing_ok=True)
+    # 工作台只随包提供 OCR 辅助脚本。
     src_skill = ROOT / "skills" / "deepseek-tools"
     if not (src_skill / "SKILL.md").is_file():
         raise SystemExit(f"[skill] 缺少 deepseek-tools 技能：{src_skill}")
