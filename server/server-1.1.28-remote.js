@@ -24,7 +24,7 @@ const { createPinnedHistory } = require('./pinned-history.js');
 const { createTranscriptCache } = require('./transcript-cache.js');
 const { createQuotePositions } = require('./quote-positions.js');
 const { createTurnMeta, isPeakTime, createTurnTiming } = require('./turn-meta.js');
-const { createDeepSeekGateway, isDeepSeekBase, cliSettingsRevision } = require('./deepseek-gateway.js');
+const { createDeepSeekGateway, isDeepSeekBase, cliSettingsRevision, TOOL_PROGRESS_GUIDE } = require('./deepseek-gateway.js');
 const { prepareCloudFiles, stripCloudMarker, resolveCloudFiles } = require('./deepseek-attachments.js');
 
 const ROOT = __dirname;
@@ -186,6 +186,7 @@ const ASK_GUIDE = [
   '否则不要向用户提问，自行选择合理默认值并在结果里说明。',
   '必须使用 AskUserQuestion 时：把推荐选项放在第一个；在 header 开头标注【重要】',
   '（方向性/不可逆决策，必须等用户回答）或【次要】（小问题，用户未及时回答就按第一个选项继续）。',
+  TOOL_PROGRESS_GUIDE,
   '审查代码或排查故障时，确认问题须指出触发条件和对应证据；证据不足标为待验证，若影响修法再做最小核验。'
 ].join('');
 

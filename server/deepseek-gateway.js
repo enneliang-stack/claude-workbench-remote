@@ -40,30 +40,42 @@ const USER_DATA_EXT = new Set(['xls', 'xlsx', 'txt', 'md', 'csv', 'json']);
 const MAX_DOCUMENTS = 20;
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 
-// 仅用于清理 --resume 保存的旧版工作台规则。新会话由界面根据工具事件展示进度。
+// 1.2.158 的阶段进度提示。启动新会话和恢复旧系统提示时使用同一份原文。
 const PROGRESS_DETAIL = '就在第一次调用工具前用正文（用户可见）写一句不超过 20 字的中文说明要做什么；' +
   '之后每完成一个关键阶段或准备收尾时再说一句，不要每个工具调用都说，也不要把进度只写进思考；' +
   '不需要工具的纯问答不用写。子代理直接返回结果，不用写这类短话。';
+const TOOL_PROGRESS_GUIDE = '只要本轮需要调用工具，' + PROGRESS_DETAIL;
+
 const WEB_FIRST = '联网搜索和阅读网页时，直接调用工具，不要在调用前输出正文。';
 const LOCAL_PROGRESS = '其他任务需要调用工具时，' + PROGRESS_DETAIL;
 const LEGACY_PATCH = WEB_FIRST + '网页打不开时优先用已有资料，必要时换一个来源，勿反复重试。仅有摘要须说明未读原文。' + LOCAL_PROGRESS;
 
 // --resume 会沿用旧系统提示快照。仅匹配工作台的完整旧段落，不改历史消息和自定义提示。
 const GUIDE_ANCHOR = '【次要】（小问题，用户未及时回答就按第一个选项继续）。';
-const LEGACY_GUIDE = GUIDE_ANCHOR + '只要本轮需要调用工具，' + PROGRESS_DETAIL;
-const RELEASED_GUIDE = GUIDE_ANCHOR + WEB_FIRST + LOCAL_PROGRESS;
-function stripLegacyProgressGuide(body) {
-  const update = text => {
-    if (!text.includes(PROGRESS_DETAIL)) return text;
-    for (const guide of [LEGACY_GUIDE, RELEASED_GUIDE, GUIDE_ANCHOR + LEGACY_PATCH]) {
-      if (text.includes(guide)) return text.replace(guide, GUIDE_ANCHOR);
-    }
-    return text;
-  };
-  if (typeof body.system === 'string') body.system = update(body.system);
+const CURRENT_GUIDE = GUIDE_ANCHOR + TOOL_PROGRESS_GUIDE;
+const LEGACY_GUIDES = [
+  [GUIDE_ANCHOR + WEB_FIRST + LOCAL_PROGRESS, CURRENT_GUIDE],
+  [GUIDE_ANCHOR + LEGACY_PATCH, CURRENT_GUIDE],
+  // 1.2.162–163 没有阶段提示，需同时匹配电脑端或手机端紧随其后的规则。
+  ...[
+    '工具选择：优先用现有能力，不要为一次性任务临时安装工具链。',
+    '审查代码或排查故障时，确认问题须指出触发条件和对应证据；'
+  ].map(next => [GUIDE_ANCHOR + next, CURRENT_GUIDE + next])
+];
+
+function restoreProgressText(text) {
+  if (!text.includes(GUIDE_ANCHOR) || text.includes(CURRENT_GUIDE)) return text;
+  for (const [before, after] of LEGACY_GUIDES) {
+    if (text.includes(before)) return text.replace(before, after);
+  }
+  return text;
+}
+
+function restoreProgressGuide(body) {
+  if (typeof body.system === 'string') body.system = restoreProgressText(body.system);
   else if (Array.isArray(body.system)) {
     for (const b of body.system) {
-      if (b?.type === 'text' && typeof b.text === 'string') b.text = update(b.text);
+      if (b?.type === 'text' && typeof b.text === 'string') b.text = restoreProgressText(b.text);
     }
   }
 }
@@ -480,7 +492,7 @@ function createDeepSeekGateway({
     raw = null;
     if (Array.isArray(body?.messages)) {
       filterDocumentPreviews(body.messages);
-      stripLegacyProgressGuide(body);
+      restoreProgressGuide(body);
     }
     if (!isDeepSeekBase(cfg.baseUrl) || req.method !== 'POST' || !(messages || countTokens)) {
       return pass(Buffer.from(JSON.stringify(body), 'utf8'));
@@ -549,4 +561,4 @@ function createDeepSeekGateway({
   };
 }
 
-module.exports = { createDeepSeekGateway, isDeepSeekBase, isFlash, attachmentTypes, cliSettingsRevision, buildUpstreamUrl };
+module.exports = { createDeepSeekGateway, isDeepSeekBase, isFlash, attachmentTypes, cliSettingsRevision, buildUpstreamUrl, TOOL_PROGRESS_GUIDE };
