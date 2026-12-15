@@ -267,10 +267,17 @@
       style.id = 'wb-web-style';
       style.textContent = `
 .wb-web { box-sizing:border-box; max-width:100%; min-width:0; align-self:stretch; color:var(--fg-2,var(--muted));
-  font-size:13px; line-height:1.55; border:1px solid var(--line); border-radius:10px; background:var(--panel) }
-.wb-web > summary { cursor:pointer; padding:9px 12px; overflow-wrap:anywhere; list-style-position:inside }
-.wb-web > summary::marker,.wb-web > summary:hover { color:var(--accent) }
-.wb-web > .wb-web-list { margin:0 12px 9px; border-top:1px solid var(--line); padding-top:6px }
+  font-size:13px; line-height:1.55; border:0; background:transparent; box-shadow:none }
+.wb-web > summary { cursor:pointer; display:flex; align-items:baseline; gap:8px; width:fit-content;
+  max-width:100%; min-height:24px; padding:2px 0; box-sizing:border-box; list-style:none; overflow-wrap:anywhere;
+  font-variant-numeric:tabular-nums; font-weight:500; user-select:none }
+.wb-web > summary::-webkit-details-marker { display:none }
+.wb-web > summary::before { content:""; flex:none; width:6px; height:6px; box-sizing:content-box;
+  border:solid var(--accent); border-width:1.6px 1.6px 0 0; transform:translateY(-.12em) rotate(45deg) }
+.wb-web[open] > summary::before { transform:translate(1px,-.25em) rotate(135deg) }
+.wb-web > summary:hover { color:var(--accent) }
+.wb-web > .wb-web-list { margin:2px 0 0 16px }
+@media (pointer:coarse) { .wb-web > summary { padding:6px 0; min-height:32px } }
 .wb-web a { display:flex; align-items:baseline; gap:.6em; color:var(--blue,#91b6df); padding:5px 0;
   overflow-wrap:anywhere; text-decoration:none; min-width:0 }
 html[data-theme="light"] .wb-web a { color:#245e99 }
@@ -320,8 +327,9 @@ html[data-theme="light"] .wb-web a { color:#245e99 }
     if (!card) {
       card = node('details', '', 'wb-web');
       card.append(node('summary'), node('div', '', 'wb-web-list'));
-      container.insertBefore(card, before);
     }
+    // Keep the open disclosure when late citations or the final process fold move the answer.
+    if (card.parentNode !== container || card.nextSibling !== before) container.insertBefore(card, before);
     card.firstElementChild.textContent = summary.join(' · ') || '网页查阅记录';
     const rows = [];
     let n = 0;

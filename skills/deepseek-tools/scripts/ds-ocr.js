@@ -12,6 +12,9 @@ const { parseArgs, fail, requestTool } = require('./ds-common.js');
     console.error('用法：node ds-ocr.js <文件路径> [--layout] [--json]');
     process.exit(flags.help ? 0 : 1);
   }
+  if (process.env.WORKBENCH_DOCUMENT_CONSENT === 'required') {
+    fail('工作台不允许脚本直接上传原件。请在本地提取必要文字，或请用户勾选附件的「云解析」并确认。');
+  }
   const file = path.resolve(String(positional[0]));
   const stat = fs.statSync(file);
   if (!stat.isFile() || !stat.size) fail('请选择非空的普通文件。');

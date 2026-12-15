@@ -9,10 +9,10 @@ const stat = p => fs.lstatSync(p, { throwIfNoEntry: false });
 
 // Known hashes from the pre-manifest version. Never assume ownership of an unknown file.
 const previous = {
-  'deepseek-tools/SKILL.md': '544420c13628e8afe95b8ad1565e9c8b5c9ecf8f5550f7f241377bddda08ffdc',
+  'deepseek-tools/SKILL.md': ['544420c13628e8afe95b8ad1565e9c8b5c9ecf8f5550f7f241377bddda08ffdc', '1602300eb548302b62738b0e92e39d4d1665d4fff6fcb2a3832a0594f4b8b987'],
   'deepseek-tools/scripts/ds-common.js': 'c2911f6d1267b85b1c6f1fb6730578981151acb250ef417ae0ac70f13edf68a3',
   'deepseek-tools/scripts/ds-fetch.js': '410c15bda8d17d983e0d0e5d3526bdf118af6405880f10012c5120de3ccc6ec5',
-  'deepseek-tools/scripts/ds-ocr.js': 'c63909996510dc29530f0587d2dd0f413b3d5dd30afad9ead24a1342735a41bf',
+  'deepseek-tools/scripts/ds-ocr.js': ['c63909996510dc29530f0587d2dd0f413b3d5dd30afad9ead24a1342735a41bf', 'b3a02963c9878ce7193dfe82f7c70a1bd0e5ecef51f73a2a387f46daff4ecfe4'],
   'deepseek-tools/scripts/ds-search.js': 'b7b1f105c12af34e2838754867b1f49f862d5471ccb4e6b30cc2f6e5abf8089d'
 };
 
@@ -64,7 +64,7 @@ function syncBundledSkills({ source, target, dataDir, names, warn = console.warn
       const shipped = digest(bytes);
       const local = current ? digest(fs.readFileSync(file)) : null;
       if (local !== shipped) {
-        if (local !== null && local !== (old[key] || previous[key])) {
+        if (local !== null && ![old[key] || previous[key]].flat().includes(local)) {
           result.preserved.push(key);
           continue;
         }

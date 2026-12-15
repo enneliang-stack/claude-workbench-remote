@@ -1663,23 +1663,31 @@ body { line-height: 1.58; }
   -webkit-mask-image: linear-gradient(to right, transparent 0, rgba(0, 0, 0, .14) var(--table-fade-l-soft), #000 var(--table-fade-l), #000 calc(100% - var(--table-fade-r)), rgba(0, 0, 0, .14) calc(100% - var(--table-fade-r-soft)), transparent 100%);
   mask-image: linear-gradient(to right, transparent 0, rgba(0, 0, 0, .14) var(--table-fade-l-soft), #000 var(--table-fade-l), #000 calc(100% - var(--table-fade-r)), rgba(0, 0, 0, .14) calc(100% - var(--table-fade-r-soft)), transparent 100%);
 }
-.table-wrap table { border-collapse: collapse; min-width: 100%; font-size: .88em; }
-.table-wrap th, .table-wrap td {
-  padding: 7px 9px; border-bottom: 1px solid var(--line);
-  text-align: left; vertical-align: top; white-space: nowrap;
+/* 让表体自动换行，短列按内容收紧。特长链接才允许在词中断开。 */
+:is(.table-wrap, .table-pan) table { width: 100%; border-collapse: collapse; table-layout: auto; }
+.table-wrap table { font-size: .88em; }
+:is(.table-wrap, .table-pan) :is(th, td) {
+  padding: 7px 9px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top;
+  white-space: normal; word-break: normal; overflow-wrap: normal; line-break: strict; hyphens: none;
 }
-.table-wrap th {
-  background: #171b21; color: #fff; font-weight: 650;
+:is(.table-wrap, .table-pan) td { text-wrap: pretty; line-height: 1.58; }
+:is(.table-wrap, .table-pan) .td-short { min-width: 5.5em; }
+:is(.table-wrap, .table-pan) .td-phrase { min-width: 7.6em; }
+:is(.table-wrap, .table-pan) .td-detail { min-width: 11em; }
+:is(.table-wrap, .table-pan) :is(.table-token, .td-status, .td-brief) { white-space: nowrap; }
+:is(.table-wrap, .table-pan) .table-long-token { white-space: normal; word-break: normal; overflow-wrap: anywhere; }
+:is(.table-wrap, .table-pan) th {
+  background: #171b21; color: #fff; font-weight: 650; white-space: nowrap;
   line-height: 1.45;
 }
 /* 长标题才换行：先优先在空格处断行并均衡两行；
    脚本发现这样会挤出 3 行以上时，依次尝试自然折行（把屏幕占满）或最小列宽 + 允许整表轻微横滑 */
-.table-wrap th.th-wrap {
-  white-space: normal; word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance;
+:is(.table-wrap, .table-pan) th.th-wrap {
+  white-space: normal; word-break: keep-all; overflow-wrap: normal; text-wrap: balance;
 }
 .table-wrap.table-natural-heads th.th-wrap { word-break: normal; }
-.table-wrap.table-wide-heads th.th-wrap { min-width: 140px; }
-.table-wrap th:not(:last-child), .table-wrap td:not(:last-child) { border-right: 1px solid var(--line); }
+.table-wrap.table-wide-heads th.th-wrap { word-break: normal; min-width: 140px; }
+:is(.table-wrap, .table-pan) :is(th, td):not(:last-child) { border-right: 1px solid var(--line); }
 .table-wrap tr:last-child td { border-bottom: 0; }
 
 /* 横向滚动提示：只在表格确实溢出时出现 */
@@ -1744,6 +1752,78 @@ body { line-height: 1.58; }
   stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; opacity: .85;
 }
 .table-wrap:last-child .table-tip { margin-bottom: 0; }
+
+/* 标题按自然宽度排版，按钮只使用末行剩余的空间。 */
+@supports selector(:has(+ *)) {
+  .table-wrap:has(> .table-expand:not([hidden])) { margin-top: 2px; }
+  .msg.assistant .txt :is(.md-p, hr):has(+ .table-wrap > .table-expand:not([hidden])) { margin-bottom: 0; }
+  :is(.md-h, .md-p:has(> strong:only-child)):has(+ .table-wrap > .table-expand:not([hidden])) {
+    line-height: max(24px, 1.4em); padding-block: 2px 7px; margin-bottom: 0;
+    word-break: normal; overflow-wrap: anywhere;
+  }
+}
+.table-expand.on-title-line { position: absolute; right: 0; bottom: 100%; margin: 0; padding-block: 0 10px; }
+.table-expand {
+  margin: 0 0 3px auto; padding: 4px 5px 4px 10px; min-height: 32px; display: flex;
+  align-items: center; justify-content: center; gap: 5px; font: 500 12px/1.4 system-ui, sans-serif;
+  color: var(--muted); border: 0; border-radius: 7px; background: transparent;
+  cursor: pointer; touch-action: manipulation; user-select: none;
+}
+.table-expand::after { content: "全屏"; }
+.table-expand svg, .table-tools svg {
+  display: block; width: 19px; height: 19px; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.table-expand svg { width: 16px; height: 16px; }
+.table-expand:active, .table-tools button:active { background: var(--line); color: var(--accent); }
+.table-expand:focus-visible, .table-tools button:focus-visible { outline: 2px solid var(--accent); }
+#tableViewer { position: fixed; inset: 0; background: var(--bg); color: var(--text); z-index: 3000; }
+.table-folio {
+  width: 100%; height: 100%; display: flex; flex-direction: column;
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+}
+.table-tools {
+  display: flex; align-items: center; flex: none; gap: 9px; min-height: 50px;
+  padding: 4px 10px 4px 17px;
+  font-size: 15px; user-select: none; background: var(--bg); white-space: nowrap;
+}
+.table-tools .table-icon { color: var(--accent); }
+#tableDimensions { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.table-tools button {
+  width: 42px; height: 40px; border: none; background: transparent; border-radius: 8px; display: grid;
+  place-items: center; cursor: pointer; touch-action: manipulation; padding: 0;
+}
+#tableClose { margin-left: auto; }
+#tableClose svg { width: 22px; height: 22px; }
+#tablePan {
+  /* 外框跟随可视区而非表格内容滚动，短表则自然收至最后一行。 */
+  flex: 0 1 auto; min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch; margin: 2px 14px 12px; outline: 0;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
+  font-size: 12.8px; line-height: 1.6; color: var(--text); /* 固定为原 16px 的 80% */
+  scrollbar-color: var(--scroll-thumb) transparent; scrollbar-width: thin; touch-action: pan-x pan-y;
+  -webkit-user-select: text; user-select: text;
+}
+#tablePan table { border-collapse: separate; border-spacing: 0; background: var(--bg); }
+#tablePan th, #tablePan td { padding: .55em .8em; }
+#tablePan th {
+  position: sticky; top: 0; z-index: 1; background: var(--panel-2); color: var(--text);
+}
+#tablePan tbody tr:last-child td { border-bottom: 0; }
+#tablePan table:not(:has(tbody td)) th { border-bottom: 0; }
+#tablePan tr:nth-child(even) td { background: color-mix(in srgb, var(--panel) 60%, var(--bg)); }
+#tablePan code { font: .94em/1.5 ui-monospace, Consolas, monospace; background: var(--panel-2); border-radius: 4px; padding: 1px 4px; }
+#tablePan a { color: var(--accent); text-decoration: underline; text-underline-offset: .2em; }
+#tablePan img { max-width: 14em; max-height: 10em; object-fit: contain; }
+#tablePan th.th-wrap { word-break: normal; min-width: 8em; }
+/* 在不能申请方向的旧 WebView、分屏窗口等环境里，预览自身仍横向铺满。 */
+@media (orientation: portrait) {
+  .table-folio {
+    position: absolute; left: 100%; top: 0; width: 100vh; width: 100dvh; height: 100vw;
+    transform-origin: 0 0; transform: rotate(90deg);
+    padding: var(--safe-right) var(--safe-bottom) var(--safe-left) var(--safe-top);
+  }
+}
 
 /* 代码块：语言 + 复制 + 换行；diff 行着色 */
 .code-wrap {
@@ -2376,3 +2456,8 @@ html[data-theme="light"] .quote-note-action[data-quote-action="save"] { backgrou
 .mobile-quote-footer .quote-note-action svg { width: 15px; height: 15px; }
 .mobile-quote-card button:focus-visible, .quote-chip button:focus-visible, button.quote-node:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
+
+#attachSheet .smart-document-pref { display:flex; align-items:center; gap:12px; padding:10px 18px 12px; font-size:14px; cursor:pointer; }
+#attachSheet .smart-document-pref input { width:18px; height:18px; flex:none; margin:0; accent-color:var(--accent); }
+#attachSheet .smart-document-pref small { display:block; margin-top:4px; font-size:12px; line-height:1.45; color:var(--muted); }
+.cloud-file-toggle { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }

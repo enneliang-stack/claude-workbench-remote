@@ -86,7 +86,17 @@
     return !!file && !file.isDir && /\.(?:pdf|docx?|pptx?|xlsx?)$/i.test(file.path || file.name || '');
   }
 
-  function cloudFileSelection(files) {
+  // 仅磁盘草稿需要重新判断，原路径的文件可能已被替换。保留手选和旧版明确选择。
+  function restoreDraftFiles(files) {
+    return files.map(f => {
+      if (!f?.smartCandidate || f.cloudManual || !f.cloudAdvice) return f;
+      const restored = { ...f, cloud: false };
+      delete restored.cloudAdvice;
+      return restored;
+    });
+  }
+
+  function cloudFileSelection(files, attachments = files) {
     const selected = files.filter(f => f.cloud === true);
     if (!selected.length) return null;
     if (selected.length > 10) throw new Error('单次最多可选择 10 份云解析文档，请分批发送。');
@@ -100,12 +110,24 @@
       return name;
     });
     if (total > 100 * 1048576) throw new Error('本次云解析文档合计超过 100 MiB，请分批发送。');
+    // 本地确认框按全部附件辨认重名文件。模型只收到原文件名，不附加目录信息。
+    const paths = attachments.map(f => String(f.path || f.name || '').replace(/[\r\n]/g, ' ').split(/[\\/]/));
+    const keys = paths.map(parts => parts.at(-1).toLowerCase());
+    const confirmation = names.map((name, i) => {
+      const f = selected[i], key = name.toLowerCase();
+      const suggested = f.cloudAdvice?.recommended && !f.cloudManual ? '（智能推荐）' : '';
+      if (keys.indexOf(key) === keys.lastIndexOf(key)) return name + suggested;
+      const index = attachments.indexOf(f);
+      const folder = paths[index]?.at(-2);
+      return '附件 ' + (index + 1) + ' · ' + (folder ? folder + '/' : '') + name + suggested;
+    });
     return {
       selected,
       label: '[云解析附件] ' + names.join('、'),
-      prompt: '将以下文档上传到 DeepSeek 解析？\n\n' + names.join('\n') +
+      prompt: '请确认要上传到 DeepSeek 的文档，含隐私的文件请取消勾选。\n\n' +
+        confirmation.join('\n') +
         '\n\nPDF、Word 和 PPT 按页计费。云端默认保留 24 小时，过期后需重新选择。' +
-        'Excel 单个上限 32 MiB，所有文档合计上限 100 MiB。\n\n取消可返回编辑。关闭「云解析」仅发送路径，之后若 Claude Code 读取 PDF，仍可能上传。'
+        'Excel 单个上限 32 MiB，所有文档合计上限 100 MiB。\n\n取消可返回编辑。未勾选的文档不走原件上传通道，本地提取的文字仍可能发送给模型。'
     };
   }
 
@@ -396,6 +418,7 @@
     refSources,
     stripFileRefs,
     canParseCloudFile,
+    restoreDraftFiles,
     cloudFileSelection,
     toTurns,
     extractTerms,

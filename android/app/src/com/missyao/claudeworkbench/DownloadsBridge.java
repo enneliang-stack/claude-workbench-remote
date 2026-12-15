@@ -71,6 +71,12 @@ public class DownloadsBridge {
         this.activity = activity;
     }
 
+    /** 只请求当前工作台的表格横屏预览，不允许网页任意指定屏幕方向。 */
+    @JavascriptInterface
+    public void setTableFullscreen(boolean open) {
+        activity.runOnUiThread(() -> activity.setTableFullscreen(open));
+    }
+
     /** 手机端页面右下角的「返回主页」按钮 */
     @JavascriptInterface
     public void goHome() {

@@ -4,17 +4,8 @@
 // 旧对话、引用摘要或模型返回的路径重新打开本地文件。
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { isFlash } = require('./deepseek-gateway.js');
+const { isFlash, attachmentTypes } = require('./deepseek-gateway.js');
 
-const media = new Map([
-  ['.pdf', 'application/pdf'],
-  ['.doc', 'application/msword'],
-  ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
-  ['.ppt', 'application/vnd.ms-powerpoint'],
-  ['.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
-  ['.xls', 'application/vnd.ms-excel'],
-  ['.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
-]);
 const marker = /\n<wb-cloud-files:([0-9a-f]{32}(?:,[0-9a-f]{32}){0,9})>[ \t\r\n]*$/;
 const stripCloudMarker = text => text.replace(marker, '');
 const MiB = 1024 * 1024;
@@ -41,7 +32,7 @@ async function prepareCloudFiles(body, gateway, model, res) {
     }
     const ext = path.extname(file).toLowerCase();
     const name = path.basename(file);
-    const type = media.get(ext);
+    const type = attachmentTypes.get(ext);
     if (!type) throw new Error('云解析只支持 PDF、Word、PowerPoint 和 Excel 文档。');
     const stat = await fs.lstat(file).catch(() => null);
     if (!stat?.isFile() || !stat.size) throw new Error('文件不存在、为空或无法读取，请重新选择 ' + name);
@@ -66,9 +57,11 @@ async function prepareCloudFiles(body, gateway, model, res) {
         const current = await handle.stat();
         if (!current.isFile() || current.size !== stat.size || current.mtimeMs !== stat.mtimeMs ||
             current.dev !== stat.dev || current.ino !== stat.ino) throw new Error('待发送文件已变化，请重新选择 ' + name);
-        const buffer = await handle.readFile({ signal: controller.signal });
-        if (buffer.length !== stat.size) throw new Error('文件大小已变化，请重新选择 ' + name);
-        data = buffer.toString('base64');
+        data = await handle.readFile({ signal: controller.signal });
+        const after = await handle.stat();
+        if (data.length !== stat.size || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) {
+          throw new Error('文件已变化，请重新选择 ' + name);
+        }
       } finally {
         await handle.close();
       }

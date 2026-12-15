@@ -10,15 +10,10 @@
  *   1. 给「带客户端工具」的主请求追加 DeepSeek 私有服务端工具
  *      deepseek_web_search（思考模式下为深度思考搜索）与 deepseek_read_url（阅读链接）。
  *      思考关闭时 DeepSeek 不允许 deepseek_web_search 和客户端工具同用，只追加 read_url。
- *   2. 把内联 base64 的 document 块（Claude Code 的 Read 读 PDF 时发出的）上传到
- *      DeepSeek Files API，改写成 file_id 引用，并补上 anthropic-beta 头；相同内容
- *      由账户、类型、解析模式和内容哈希缓存 file_id。新上传的文件默认 24 小时过期，
- *      WORKBENCH_DS_FILES_TTL_SECONDS 允许设为 3600 到 2592000 秒。
- *      “【只读链接】https://…” 或 WORKBENCH_DS_WEB_MODE=read_url 只声明阅读链接工具。
- *   3. 声明了 DeepSeek 服务端工具的请求里，tool_result 只允许 text/image。此时把
- *      tool_result 里的 document 块挪到紧随其后的合成 user 消息（实测 DeepSeek 接受）。
+ *   2. 原文件仅由经过确认的附件入口上传。CLI 发来的 Read 结果、历史文档和
+ *      计数请求都不能代替用户授权。对话只恢复已确认、当前账号有效的文件引用。
+ *      新上传默认 24 小时过期，WORKBENCH_DS_FILES_TTL_SECONDS 可调整有效期。
  *
- * 只在上游是 DeepSeek 时改写；其它接口、非 /v1/messages 请求一律原样透传。
  * 不依赖任何 npm 包。
  */
 
@@ -36,14 +31,18 @@ const DS_TOOLS = [
   { type: 'deepseek_web_search', name: 'deepseek_web_search' },
   { type: 'deepseek_read_url', name: 'deepseek_read_url' }
 ];
-const EXT_BY_MIME = {
+const DOCUMENTS = {
   'application/pdf': 'pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
   'application/msword': 'doc',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
   'application/vnd.ms-powerpoint': 'ppt',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
-  'application/vnd.ms-excel': 'xls',
+  'application/vnd.ms-excel': 'xls'
+};
+const attachmentTypes = new Map(Object.entries(DOCUMENTS).map(([type, ext]) => ['.' + ext, type]));
+const EXT_BY_MIME = {
+  ...DOCUMENTS,
   'text/plain': 'txt', 'text/markdown': 'md', 'text/csv': 'csv', 'application/json': 'json',
   'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif',
   'image/bmp': 'bmp', 'image/tiff': 'tiff'
@@ -96,23 +95,29 @@ function fileLifetime(value) {
   return Number.isInteger(seconds) && seconds >= 3600 && seconds <= 2592000 ? seconds : 86400;
 }
 
-function fileSpec(base64, mediaType) {
+function fileSpec(bytes, mediaType) {
   mediaType = String(mediaType || '').split(';')[0].trim().toLowerCase();
   const ext = Object.hasOwn(EXT_BY_MIME, mediaType) && EXT_BY_MIME[mediaType];
   if (!ext) throw new Error('暂不支持该文件类型，请转为 PDF 或纯文本。');
   const purpose = USER_DATA_EXT.has(ext) ? 'user_data'
     : process.env.WORKBENCH_DS_FILES_PURPOSE === 'text_recognition' ? 'text_recognition' : 'rich_layout_recognition';
   const limit = purpose === 'user_data' ? 32 : 100;
-  if (typeof base64 !== 'string' || !base64.length) throw new Error('文件内容为空。');
-  const pad = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
-  if ((pad ? base64.length % 4 !== 0 : base64.length % 4 === 1) ||
-      /[^A-Za-z0-9+/]/.test(base64.slice(0, base64.length - pad))) throw new Error('文件编码不正确。');
-  const size = Math.floor(base64.length * 3 / 4) - pad;
-  if (size < 1 || size > limit * 1024 * 1024) throw new Error('文件为空或超过 ' + limit + ' MiB 上限。');
-  return { mediaType, ext, purpose, base64 };
+  if (!Buffer.isBuffer(bytes)) throw new Error('请提供已确认的文件原始字节，不接受编码文本。');
+  if (!bytes.length || bytes.length > limit * 1024 * 1024) throw new Error('文件为空或超过 ' + limit + ' MiB 上限。');
+  return { mediaType, ext, purpose, bytes };
 }
 
-// 仅在明确的文件失效错误中重新上传。通用 400、上下文超限、网络错误不能触发二次计费。
+// 沿用 1.2.159 的缓存键。分块边界取 3 的倍数，避免在内存中保存整份 Base64 副本。
+function fileDigest(bytes) {
+  const hash = crypto.createHash('sha256');
+  const chunk = 192 * 1024;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    hash.update(bytes.toString('base64', i, Math.min(i + chunk, bytes.length)), 'ascii');
+  }
+  return hash.digest('hex');
+}
+
+// 仅在明确的文件失效错误中清除本地引用。任何错误都不触发原文件再次上传。
 function staleFileIds(errorBytes, ids) {
   let err;
   try { err = JSON.parse(errorBytes.toString('utf8')).error; } catch { return []; }
@@ -220,13 +225,13 @@ function createDeepSeekGateway({
   }
 
   async function postFile(cfg, spec, key, hash, signal) {
-    const { base64, mediaType, ext, purpose } = spec;
+    const { bytes, mediaType, ext, purpose } = spec;
     const form = new FormData();
     form.append('purpose', purpose);
     form.append('expires_after[anchor]', 'created_at');
     form.append('expires_after[seconds]', String(ttl));
     // 解析字段必须全部早于 file。文件名不用用户的本地路径。
-    form.append('file', new Blob([Buffer.from(base64, 'base64')], { type: mediaType }), 'document-' + hash.slice(0, 8) + '.' + ext);
+    form.append('file', new Blob([bytes], { type: mediaType }), 'document-' + hash.slice(0, 8) + '.' + ext);
     const t0 = Date.now();
     const r = await filesFetch(new URL(cfg.baseUrl).origin + '/files', {
       method: 'POST', redirect: 'error',
@@ -252,15 +257,14 @@ function createDeepSeekGateway({
   }
 
   // 相同文档并发只上传一次。单个会话取消不影响其他等待者，全取消时停止上游通信。
-  async function getFile(cfg, spec, signal, cacheOnly = false) {
+  async function getFile(cfg, spec, signal) {
     const account = accountFor(cfg);
     if (!account) throw new Error('未找到当前 DeepSeek 账号，请检查模型设置。');
     signal.throwIfAborted();
-    const hash = sha256(spec.base64);
+    const hash = fileDigest(spec.bytes);
     const key = ['v2', account, spec.purpose, spec.ext, ttl, hash].join(':');
     const cache = loadCache();
-    if (usable(cache[key])) return { ...cache[key], account, cached: true };
-    if (cacheOnly) return null;
+    if (usable(cache[key])) return { ...cache[key], account };
     let job = inflight.get(key);
     if (!job) {
       const controller = new AbortController();
@@ -279,7 +283,7 @@ function createDeepSeekGateway({
     });
     try {
       const data = await Promise.race([job.promise, stopped]);
-      return { ...data, account, cached: false };
+      return { ...data, account };
     } finally {
       signal.removeEventListener('abort', abort);
       if (--job.users === 0 && !job.done) {
@@ -289,113 +293,54 @@ function createDeepSeekGateway({
     }
   }
 
-  async function uploadFileInfo(base64, mediaType, { signal, account } = {}) {
+  async function uploadFileInfo(bytes, mediaType, { signal, account } = {}) {
     const cfg = snapshot();
     if (account && account !== accountFor(cfg)) throw new Error('DeepSeek 账号已切换，请重新选择文件。');
     const combined = signal ? AbortSignal.any([signal, shutdown.signal]) : shutdown.signal;
-    const data = await getFile(cfg, fileSpec(base64, mediaType), combined);
+    const data = await getFile(cfg, fileSpec(bytes, mediaType), combined);
     return { id: data.id, account: data.account, expiresAt: data.expiresAt, reference: data.reference };
   }
 
-  function omitPastDocument(block) {
-    // 原文仍在本地 CLI 转录中。过期、切换账号或切换模型都不能触发历史正文重新上传。
-    delete block.source;
-    delete block.title;
-    delete block.context;
-    delete block.citations;
-    block.type = 'text';
-    block.text = '[此前读取的文档已失效或当前模型不可用。需要原文时，请用户重新选择或明确要求重读。]';
+  // 在解析阶段先清除 CLI 请求中自带的二进制文档和未经工作台确认的文件引用。
+  // 后续只允许 resolveAttachments 从本地随机标记恢复 file_id。保留普通图片、
+  // 文本提取结果和带签名网页中的 text document，避免影响正常对话。
+  function blockedDocument() {
+    return { type: 'text', text: '[工作台已阻止发送文档原件。请在本地提取必要文字，不要上传原件、页面图片或编码内容。如需云解析，请让用户勾选附件并确认。]' };
   }
 
-  function collectDocuments(body, supported) {
+  function filterDocument(_key, block) {
+    if (block?.type === 'document' && block.source?.type !== 'text') return blockedDocument();
+    return block;
+  }
+
+  // 部分 CLI 会把 Read 指定页转成图片返回。只拦截与文档读取 ID 对应的图片。
+  function filterDocumentPreviews(messages) {
+    const ids = new Set();
+    for (const message of messages) {
+      if (!Array.isArray(message?.content)) continue;
+      for (const item of message.content) {
+        if (item?.type === 'tool_use' && item.name === 'Read' && item.id &&
+            /\.(?:pdf|docx?|pptx?|xlsx?)$/i.test(item.input?.file_path || '')) ids.add(item.id);
+        if (item?.type === 'tool_result' && ids.has(item.tool_use_id) && Array.isArray(item.content)) {
+          item.content = item.content.map(b => b?.type === 'image' ? blockedDocument() : b);
+        }
+      }
+    }
+  }
+
+  function collectAttachments(messages) {
     const docs = [];
-    // 一次调用可能返回多个并行工具结果。只允许尾部新输入或连续新工具结果首次上传。
-    const messages = body.messages;
-    const toolResult = m => m?.role === 'user' && Array.isArray(m.content) &&
-      m.content.some(b => b?.type === 'tool_result');
-    let start = messages.findLastIndex(m => m?.role !== 'system');
-    if (toolResult(messages[start])) {
-      for (let i = start - 1; i >= 0; --i) {
-        if (messages[i]?.role === 'system') continue;
-        if (!toolResult(messages[i])) break;
-        start = i;
-      }
-    }
-    function walk(blocks, historical) {
-      if (!Array.isArray(blocks)) return;
-      for (const b of blocks) {
-        if (b?.type === 'tool_result') walk(b.content, historical);
-        if (b?.type !== 'document' || !['base64', 'file'].includes(b.source?.type)) continue;
-        if (!supported) {
-          if (historical) { omitPastDocument(b); continue; }
-          throw new Error('当前模型不支持 DeepSeek 文件输入，请切换至 Flash。');
+    const latest = messages.findLastIndex(m => m?.role !== 'system');
+    messages.forEach((m, i) => {
+      if (m?.role !== 'user' || !Array.isArray(m.content)) return;
+      for (const block of m.content) {
+        if (block?.type === 'document' && block.source?.type === 'file') {
+          docs.push({ block, historical: i < latest });
         }
-        let spec = null;
-        if (b.source.type === 'base64') {
-          try { spec = fileSpec(b.source.data, b.source.media_type); }
-          catch (e) {
-            if (!historical) throw e;
-            omitPastDocument(b);
-            continue;
-          }
-        }
-        docs.push({ block: b, spec, historical });
       }
-    }
-    messages.forEach((m, i) => { if (m?.role === 'user') walk(m.content, i < start); });
+    });
+    if (docs.length > MAX_DOCUMENTS) throw new Error('每个请求（含历史记录）最多可引用 20 个文件。');
     return docs;
-  }
-
-  async function rewriteDocuments(cfg, docs, signal) {
-    // 按历史顺序先查旧文档，再在产生任何新费用之前核对本轮的数量限制。
-    let count = 0;
-    for (const d of docs) {
-      if (d.spec && d.historical) {
-        const file = await getFile(cfg, d.spec, signal, true);
-        if (!file) { omitPastDocument(d.block); continue; }
-        d.block.source = { type: 'file', file_id: file.id };
-      }
-      if (++count > MAX_DOCUMENTS) throw new Error('每个请求（含历史记录）最多可引用 20 个文件。');
-    }
-    for (const d of docs) {
-      if (d.historical || !d.spec) continue;
-      const file = await getFile(cfg, d.spec, signal);
-      d.cached = file.cached;
-      d.block.source = { type: 'file', file_id: file.id };
-    }
-    return count;
-  }
-
-  /**
-   * 声明了 DeepSeek 服务端工具时，tool_result 里只允许 text/image 内容。
-   * 把 tool_result 里的 document 块挪到紧随其后的合成 user 消息里（已实测 DeepSeek 接受）。
-   */
-  function hoistDocumentsFromToolResults(body) {
-    if (!Array.isArray(body.messages)) return false;
-    let moved = false;
-    for (let i = 0; i < body.messages.length; i++) {
-      const msg = body.messages[i];
-      if (!msg || msg.role !== 'user' || !Array.isArray(msg.content)) continue;
-      const docs = [];
-      for (const b of msg.content) {
-        if (!b || b.type !== 'tool_result' || !Array.isArray(b.content)) continue;
-        const keep = [];
-        for (const inner of b.content) {
-          if (inner && inner.type === 'document') docs.push(inner);
-          else keep.push(inner);
-        }
-        if (keep.length !== b.content.length) b.content = keep.length ? keep : [{ type: 'text', text: '文档见后续消息。' }];
-      }
-      if (docs.length) {
-        body.messages.splice(i + 1, 0, {
-          role: 'user',
-          content: [...docs, { type: 'text', text: '（以上是工具读取的文档内容，请结合文档回答。）' }]
-        });
-        moved = true;
-        i++;
-      }
-    }
-    return moved;
   }
 
   function isThinkingEnabled(body) {
@@ -524,54 +469,60 @@ function createDeepSeekGateway({
       return;
     }
 
-    // 同一请求的文档上传、重试和转发共用同一个配置快照。
     const cfg = snapshot();
-    const direct = () => forward(req, res, cfg, raw, {}, signal, null);
-    const pathOnly = String(req.url || '').split('?')[0];
-    const isMessages = req.method === 'POST' && /\/v1\/messages\/?$/.test(pathOnly);
-    if (!isDeepSeekBase(cfg.baseUrl) || !isMessages || !raw.length) return direct();
+    const pass = bytes => forward(req, res, cfg, bytes, {}, signal, null);
+    if (!raw.length) return pass(raw);
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    const messages = /\/v1\/messages\/?$/.test(pathname);
+    const countTokens = /\/v1\/messages\/count_tokens\/?$/.test(pathname);
+    // Files/OCR 只能由工作台已确认的独立入口提交，不能通过 CLI 透明转发。
+    if (/\/(?:files|tools\/ocr)(?:\/|$)/i.test(pathname)) return fail(res, 400, '请勾选云解析附件并确认上传。');
+    if (req.headers['content-encoding'] && req.headers['content-encoding'] !== 'identity') {
+      return fail(res, 400, '无法检查压缩请求中的文档，已停止转发。');
+    }
     let body;
-    try { body = JSON.parse(raw.toString('utf8')); } catch { return direct(); }
-    if (!body || !Array.isArray(body.messages)) return direct();
+    try { body = JSON.parse(raw.toString('utf8'), filterDocument); }
+    catch { return fail(res, 400, '无法检查请求中的文档，已停止转发。'); }
     raw = null;
+    if (Array.isArray(body?.messages)) filterDocumentPreviews(body.messages);
+    if (!isDeepSeekBase(cfg.baseUrl) || req.method !== 'POST' || !(messages || countTokens)) {
+      return pass(Buffer.from(JSON.stringify(body), 'utf8'));
+    }
+    if (!Array.isArray(body?.messages)) return fail(res, 400, '缺少有效的消息列表。');
 
     const extra = {};
     const account = accountFor(cfg);
     const supported = isFlash(body.model);
     let docs;
     try {
-      const attached = resolveAttachments && await resolveAttachments(body, { signal, account, supported });
-      docs = collectDocuments(body, supported);
-      if (docs.length || attached) {
-        // 只有当前 CLI 账号匹配，才可按缓存引用或代表本次请求上传文档。
+      if (resolveAttachments) await resolveAttachments(body, { signal, account, supported });
+      docs = collectAttachments(body.messages);
+      if (docs.length) {
         const auth = req.headers.authorization?.replace(/^Bearer\s+/i, '') || req.headers['x-api-key'];
         if (!account || auth !== cfg.token) throw new Error('文件所属账号与当前请求不一致，请重新开始会话。');
-        const count = await rewriteDocuments(cfg, docs, signal);
-        if (count) extra['anthropic-beta'] = mergeBeta(req.headers['anthropic-beta']);
+        extra['anthropic-beta'] = mergeBeta(req.headers['anthropic-beta']);
       }
-      const mode = injectMode(body);
+      const mode = messages && injectMode(body);
       if (mode) injectTools(body, mode);
-      if (mode || body.tools?.some?.(t => DS_TOOLS.some(d => d.type === t?.type))) {
-        hoistDocumentsFromToolResults(body);
-      }
       if (debug && mode) log('注入 DeepSeek 联网工具(' + mode + ')：' + body.messages.length + ' 条消息');
     } catch (e) {
       return fail(res, 400, e.message);
     }
 
-    // 只重试有原文的缓存项。预上传附件不保存原文，失效后由用户重新选择。
+    // 历史引用失效时，仅移除失效块并重试一次。当前附件失效则请用户重选。
     const recover = async bytes => {
-      const ids = staleFileIds(bytes, new Set(docs.map(d => d.block.source?.file_id).filter(Boolean)));
+      const ids = staleFileIds(bytes, new Set(docs.map(d => d.block.source.file_id)));
       if (!ids.length) return null;
-      const failed = docs.filter(d => ids.includes(d.block.source?.file_id));
-      const current = failed.filter(d => !d.historical);
+      const failed = docs.filter(d => ids.includes(d.block.source.file_id));
       invalidate(account, ids);
-      if (current.some(d => !d.spec)) {
+      if (failed.some(d => !d.historical)) {
         throw Object.assign(new Error('云端附件已过期或已移除，请重新选择文件后发送。'), { status: 400 });
       }
-      if (!current.every(d => d.cached)) return null;
-      for (const d of failed) if (d.historical) omitPastDocument(d.block);
-      if (current.length) await rewriteDocuments(cfg, current, signal);
+      for (const { block } of failed) {
+        delete block.source;
+        block.type = 'text';
+        block.text = '[此前的云解析文档已失效，需要原文时请让用户重新选择并确认。]';
+      }
       return Buffer.from(JSON.stringify(body), 'utf8');
     };
 
@@ -588,9 +539,6 @@ function createDeepSeekGateway({
   return {
     server, uploadFileInfo, lookupReference,
     account: () => accountFor(snapshot()),
-    async uploadFile(base64, mediaType, options) {
-      return (await uploadFileInfo(base64, mediaType, options)).id;
-    },
     listen(port = 0, host = '127.0.0.1') {
       return new Promise((resolve, reject) => {
         server.once('error', reject);
@@ -607,4 +555,4 @@ function createDeepSeekGateway({
   };
 }
 
-module.exports = { createDeepSeekGateway, isDeepSeekBase, isFlash, cliSettingsRevision, buildUpstreamUrl };
+module.exports = { createDeepSeekGateway, isDeepSeekBase, isFlash, attachmentTypes, cliSettingsRevision, buildUpstreamUrl };

@@ -9,6 +9,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -41,6 +42,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
@@ -331,6 +334,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                restoreTableWindow();
                 // 网页内的“重新加载”也要有自己的超时和回调，不继承上次剩余时间。
                 if ("pc".equals(mode) && view.getVisibility() == View.VISIBLE
                         && (pageLoad == null || pageLoad.committed)
@@ -828,6 +832,7 @@ public class MainActivity extends Activity {
     }
 
     public void showHome() {
+        restoreTableWindow();
         dismissSettingsDialog();
         mode = "home";
         downloadOrigin = null;
@@ -3133,7 +3138,95 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- WebView
 
+    // 方向只由表格预览临时接管；WebView 的顶层页面负责维护预览内容和滚动位置。
+    private static final String TABLE_OPEN_JS =
+        "document.documentElement.classList.contains('wb-table-fullscreen')";
+    private static final String CLOSE_TABLE_JS = "window.dispatchEvent(new Event('wb-close-table'));";
+    private boolean tableFullscreen;
+    private int tableRequest;
+    private int originalOrientation;
+    private int originalUiFlags;
+    private int originalBarBehavior;
+    private int visibleBars;
+
+    private boolean isTablePage() {
+        if (webView == null || !webView.isShown() || isFinishing() || isDestroyed()
+                || !("phone".equals(mode) || "pc".equals(mode))) return false;
+        URL expected = downloadOrigin;
+        if (expected == null) return false;
+        try {
+            URL current = new URL(webView.getUrl());
+            String path = current.getPath();
+            return current.getUserInfo() == null && expected.getProtocol().equalsIgnoreCase(current.getProtocol())
+                && expected.getHost().equalsIgnoreCase(current.getHost())
+                && (expected.getPort() < 0 ? expected.getDefaultPort() : expected.getPort())
+                    == (current.getPort() < 0 ? current.getDefaultPort() : current.getPort())
+                && (path.endsWith("/m/index.html") || path.endsWith("/m") || path.endsWith("/m/") || path.endsWith("/m.html"));
+        } catch (java.net.MalformedURLException e) { return false; }
+    }
+
+    void setTableFullscreen(boolean open) {
+        if (!isTablePage()) return;
+        final int request = ++tableRequest;
+        // JS 接口也能被子框架看到。仅响应顶层工作台自己已打开/关闭的预览。
+        webView.evaluateJavascript(TABLE_OPEN_JS, value -> {
+            if (request != tableRequest || !isTablePage() || !Boolean.toString(open).equals(value)
+                    || tableFullscreen == open) return;
+            if (!open) {
+                restoreTableWindow();
+                return;
+            }
+            View decor = getWindow().getDecorView();
+            originalOrientation = getRequestedOrientation();
+            originalUiFlags = decor.getSystemUiVisibility();
+            if (Build.VERSION.SDK_INT >= 30 && decor.getWindowInsetsController() != null) {
+                originalBarBehavior = decor.getWindowInsetsController().getSystemBarsBehavior();
+                WindowInsets insets = decor.getRootWindowInsets();
+                visibleBars = 0;
+                if (insets == null || insets.isVisible(WindowInsets.Type.statusBars())) visibleBars |= WindowInsets.Type.statusBars();
+                if (insets == null || insets.isVisible(WindowInsets.Type.navigationBars())) visibleBars |= WindowInsets.Type.navigationBars();
+            }
+            tableFullscreen = true;
+            hideTableBars();
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        });
+    }
+
+    private void hideTableBars() {
+        View decor = getWindow().getDecorView();
+        if (Build.VERSION.SDK_INT >= 30 && decor.getWindowInsetsController() != null) {
+            WindowInsetsController controller = decor.getWindowInsetsController();
+            controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(WindowInsets.Type.systemBars());
+        } else {
+            decor.setSystemUiVisibility(originalUiFlags | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
+        }
+    }
+
+    private void restoreTableWindow() {
+        tableRequest++;
+        if (!tableFullscreen) return;
+        tableFullscreen = false;
+        View decor = getWindow().getDecorView();
+        if (Build.VERSION.SDK_INT >= 30 && decor.getWindowInsetsController() != null) {
+            WindowInsetsController controller = decor.getWindowInsetsController();
+            controller.setSystemBarsBehavior(originalBarBehavior);
+            controller.show(visibleBars);
+        } else {
+            decor.setSystemUiVisibility(originalUiFlags);
+        }
+        setRequestedOrientation(originalOrientation);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && tableFullscreen) hideTableBars();
+    }
+
     private void showWebView(String url, String newMode) {
+        restoreTableWindow();
         mode = newMode;
         if ("pc".equals(newMode)) {
             pcNetworkKey = currentNetworkKey();
@@ -3170,6 +3263,7 @@ public class MainActivity extends Activity {
     }
 
     private void showLoading(String text) {
+        restoreTableWindow();
         cancelLoadTimeout();
         homeView.setVisibility(View.GONE);
         webView.setVisibility(View.GONE);
@@ -3239,6 +3333,7 @@ public class MainActivity extends Activity {
     }
 
     private void showLoadError() {
+        restoreTableWindow();
         cancelLoadTimeout();
         progress.setVisibility(View.GONE);
         if (loadingText != null) loadingText.setVisibility(View.GONE);
@@ -3346,6 +3441,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (tableFullscreen) {
+            restoreTableWindow();
+            if (webView != null) webView.evaluateJavascript(CLOSE_TABLE_JS, null);
+            return;
+        }
         if (mode == null || "home".equals(mode) || webView == null) {
             super.onBackPressed();
             return;
@@ -3356,6 +3456,8 @@ public class MainActivity extends Activity {
         }
         webView.evaluateJavascript(
             "(function(){" +
+            // 全屏请求可能还在排队。先在页面消费返回，避免同时退出底下的对话。
+            "if(" + TABLE_OPEN_JS + "){" + CLOSE_TABLE_JS + "return 'handled';}" +
             // 手机文件夹选择器不是页面里的 .sheet，先单独处理，避免返回键先关掉底下的新建对话面板。
             "var nf=document.getElementById('phoneFolderNewSheet');" +
             "if(nf&&nf.parentNode){nf.parentNode.removeChild(nf);return 'handled';}" +
@@ -3383,6 +3485,10 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (tableFullscreen) {
+            restoreTableWindow();
+            if (webView != null) webView.evaluateJavascript(CLOSE_TABLE_JS, null);
+        }
         if (intent != null && intent.getBooleanExtra(EXTRA_SHOW_LOG, false)) {
             showLogDialog();
             return;
@@ -3543,6 +3649,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        restoreTableWindow();
         downloadOrigin = null;
         if (activeApkDownload != null) activeApkDownload.cancel();
         cancelLoadTimeout();

@@ -71,7 +71,7 @@ function ensureBundledSkills() {
 
 // ---------------------------------------------------------------- DeepSeek 网关
 // 手机本机同样经过本地网关：注入 DeepSeek 私有联网工具（深度思考搜索、阅读链接），
-// 把内联 PDF 文档转成 Files API 上传（见 deepseek-gateway.js）。上游不是 DeepSeek 时不启用。
+// 拦截未确认的文档原件、恢复已授权的云附件（见 deepseek-gateway.js）。上游不是 DeepSeek 时不启用。
 let deepseekGateway = null;
 let deepseekGatewayPort = 0;
 const launchSettingsFiles = new Set();
@@ -115,7 +115,7 @@ function writeLaunchSettings(gatewayBase) {
   const dir = path.join(DATA_DIR, 'temp');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'launch-settings-' + process.pid + '-' + crypto.randomBytes(6).toString('hex') + '.json');
-  const settings = { env: { ANTHROPIC_BASE_URL: gatewayBase } };
+  const settings = { env: { ANTHROPIC_BASE_URL: gatewayBase, WORKBENCH_DOCUMENT_CONSENT: 'required' } };
   // 仅对本次 DeepSeek 工作台会话生效，尊重已有的显式设置。
   if (gatewayBase && readClaudeSettings()?.skipWebFetchPreflight == null) settings.skipWebFetchPreflight = true;
   fs.writeFileSync(file, JSON.stringify(settings), 'utf8');
@@ -184,6 +184,7 @@ const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const ASK_AUTO_MS = 40000;
 const ASK_MAJOR_MS = 30 * 60 * 1000;
 const ASK_GUIDE = [
+  '工作台只允许已勾选并在发送前确认的附件通过云解析通道上传。其他文档只在本地处理，禁止调用外部服务或通过命令上传原件、分片、页面图片、OCR 或编码内容。仅提取任务必需的文字或统计结果。若用户要求不外发内容，不能把原文打印到对话或工具输出；如需云解析请用户自行勾选并确认。',
   '本客户端由用户在桌面上操作。除非会明显影响最终结果、涉及不可逆操作或存在方向性分歧，',
   '否则不要向用户提问，自行选择合理默认值并在结果里说明。',
   '必须使用 AskUserQuestion 时：把推荐选项放在第一个；在 header 开头标注【重要】',
@@ -944,6 +945,7 @@ function spawnClaude(args, cwd) {
     env: {
       ...process.env,
       // 技能里用这个变量定位安装目录下的 chrome-browser.js，避免写死盘符。
+      WORKBENCH_DOCUMENT_CONSENT: 'required',
       WORKBENCH_CHROME_BROWSER: CHROME_BROWSER_JS,
       // 让 CLI 在 900K 窗口做自动压缩（主要在轮次边界生效）。之前关掉是因为 1M 边缘
       // 压缩会用满 32k 输出预算，DeepSeek 会返回 400；降到 900K 后留出约 148K 余量。
@@ -3507,8 +3509,11 @@ class Runner {
     ];
     if (conv.model) args.push('--model', conv.model);
     if (conv.effort) args.push('--effort', conv.effort);
-    // 接口指向本地 DeepSeek 网关（注入联网工具、把内联 PDF 转成 Files API），仅覆盖本次 CLI 启动。
+    // 接口指向本地 DeepSeek 网关（注入联网工具、仅解析用户已确认的云附件），仅覆盖本次 CLI 启动。
     const gatewayBase = deepseekGatewayBase();
+    if (!gatewayBase && deepseekGatewayConfig()) {
+      throw new Error('文档保护服务未就绪，请重启工作台后重试。为避免发送未确认的文档，已停止本次请求。');
+    }
     let launchSettingsFile = '';
     if (gatewayBase) {
       launchSettingsFile = writeLaunchSettings(gatewayBase);
@@ -4683,6 +4688,8 @@ async function scanBootstrap(nextIndex) {
     stateSaveStatus,
     settings: {
       ...state.settings,
+      smartDocuments: state.settings.smartDocuments !== false,
+      cloudDocumentsAvailable: !!deepseekGatewayBase(),
       // 新建对话用工作台默认值，已有对话的空选择跟随 CLI。
       defaultModel: state.settings.defaultModel || cliModel,
       defaultModelChoice: state.settings.defaultModel || '',
@@ -5195,6 +5202,20 @@ async function handleApi(req, res, url) {
     } catch (e) {
       return json(res, { error: '读取工作台状态失败：' + e.message }, 500);
     }
+  }
+
+  if (p === '/api/document-recommendation' && req.method === 'POST') {
+    if (state.settings.smartDocuments === false || !deepseekGatewayBase()) {
+      return json(res, { recommended: false, reason: '智能推荐未启用或云解析不可用' });
+    }
+    let body;
+    try { body = await readJson(req, 16384); }
+    catch { return json(res, { error: '无法读取文档引用' }, 400); }
+    if (typeof body?.path !== 'string' || !refDigest.canParseCloudFile(body) || !path.isAbsolute(body.path)) {
+      return json(res, { recommended: false, reason: '无法判断此文件，默认不勾选' });
+    }
+    const { recommendDocument } = require('./public/document-recommendation.js');
+    return json(res, await recommendDocument(body.path));
   }
 
   if (p === '/api/upload' && req.method === 'POST') {
@@ -6058,6 +6079,7 @@ async function handleApi(req, res, url) {
 
   if (p === '/api/settings' && req.method === 'POST') {
     const body = await readJson(req);
+    if (typeof body.smartDocuments === 'boolean') state.settings.smartDocuments = body.smartDocuments;
     if (typeof body.defaultPermissionMode === 'string' && PERMISSION_MODES.includes(body.defaultPermissionMode)) {
       state.settings.defaultPermissionMode = body.defaultPermissionMode;
     }

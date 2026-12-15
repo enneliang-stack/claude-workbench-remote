@@ -304,6 +304,7 @@
       }
       if (changed) saveListActivity();
       S.boot = data;
+      documentSuggestions?.boot();
       if (typeof data.subagentDetails === 'boolean') {
         S.subagentSummaryApi = data.subagentDetails;
         S.subagentTimelineApi = data.subagentDetails;
@@ -411,6 +412,7 @@
     const els = [...document.querySelectorAll('.sheet')];
     const viewer = document.getElementById('imgViewer');
     if (viewer) els.push(viewer);
+    if ($('#tableViewer')) els.push($('#tableViewer'));
     sheetObserver = new MutationObserver(records => {
       for (const r of records) {
         const el = r.target;
@@ -445,7 +447,8 @@
   function closeTopSheetFromHistory() {
     if (!sheetStack.length) return false;
     const top = sheetStack.pop();
-    if (top.id === 'imgViewer') closeImageViewer();
+    if (top.id === 'tableViewer') closeTableViewer();
+    else if (top.id === 'imgViewer') closeImageViewer();
     else if (top.id === 'diffSheet') closeDiffSheet();
     else if (top.id === 'folderSheet') closeFolderPicker();
     else if (top.id === 'newFolderSheet') closeNewFolderDialog();
@@ -1097,7 +1100,8 @@
     })).filter(im => im.data) : [];
     // 已上传的手机文件也有工作区路径，重开页面后可直接重试，不必再选文件。
     const files = (d.files || []).filter(f => f && f.path).map(f => ({
-      id: f.id, name: f.name, size: f.size || 0, path: f.path, source: f.source, status: '', cloud: f.cloud === true
+      id: f.id, name: f.name, size: f.size || 0, path: f.path, source: f.source, status: '', cloud: f.cloud === true,
+      smartCandidate: !!f.smartCandidate, cloudManual: !!f.cloudManual, cloudAdvice: f.cloudAdvice
     }));
     return {
       text: d.text || '',
@@ -1312,7 +1316,7 @@
           text: p.text || '',
           images,
           refs: p.refs || [],
-          files: p.files || [],
+          files: window.ClaudeRefDigest?.restoreDraftFiles?.(p.files || []) || p.files || [],
           quotes: numberMobileQuotes(Array.isArray(p.quotes) ? p.quotes.filter(q => q?.id != null) : [])
         };
         S.drafts.set(id, d);
@@ -1327,6 +1331,7 @@
     S.pendingImages = d ? d.images.slice() : [];
     S.pendingRefs = d ? d.refs.slice() : [];
     S.pendingFiles = d && d.files ? d.files.slice() : [];
+    if (S.pendingFiles.length) queueMicrotask(() => documentSuggestions?.refresh());
     S.pendingQuotes = d && d.quotes ? d.quotes.slice() : [];
     indexMobileQuotes(id, S.pendingQuotes);
     S.refSel = new Map(S.pendingRefs.map(r => [r.id, r]));
@@ -1340,6 +1345,7 @@
 
   async function openConv(id, push = true) {
     if (S.convId !== id) {
+      closeTableViewer();
       closeImageViewer();
       closeDiffSheet();
     }
@@ -1409,6 +1415,7 @@
   }
 
   function closeChat(push = true) {
+    closeTableViewer();
     closeImageViewer();
     closeDiffSheet();
     closeChatSettings();
@@ -1520,7 +1527,8 @@
     }
     // 用户正在看历史时，不重建消息 DOM：重建后位置很难完全对上，
     // 等滚回底部（或重新打开对话）再对齐，避免结束时页面跳动
-    if (keepScroll && (readingHistory || !isNearBottom())) deferHistoryRender();
+    const previewingLiveTable = activeTableView?.root?.closest('#liveTurn');
+    if (keepScroll && !previewingLiveTable && (readingHistory || !isNearBottom())) deferHistoryRender();
     else renderMessages(!keepScroll);
     renderPanels();
     if (S.running) { syncProgressFromLive(); startLivePolling(); }
@@ -1571,6 +1579,7 @@
 
   /** 推理档位放在对话设置里，用滑条调节，松手立即生效 */
   function updateQuickEffort() {
+    if (S.pendingFiles.length) documentSuggestions?.refresh();
     const sel = $('#setEffort');
     if (!sel) return;
     const cur = effortPreview ?? currentEffortValue();
@@ -2532,6 +2541,7 @@
     box.appendChild(live);
     if (S.live) renderLiveTurn();
     else {
+      reconnectTableViewer();
       // 没有运行中的实时区了：旧 liveEls/过程引用指向已脱离文档的节点，顺手释放。
       S.liveEls.clear();
       resetLiveProcess();
@@ -2976,6 +2986,7 @@
     } else if (steers.length) {
       for (const s of steers) wrap.appendChild(steerInlineNode(s));
     }
+    if (m.webActivities || m.webActivity) markup?.renderWebActivity?.(wrap, m.webActivities || [m.webActivity]);
     let stoppedShown = false;
     for (const c of conclusions) {
       const node = blockNode(c.block);
@@ -2986,7 +2997,6 @@
         wrap.appendChild(turnMetaNode(c.meta, m.blocks));
       }
     }
-    if (m.webActivities || m.webActivity) markup?.renderWebActivity?.(wrap, m.webActivities || [m.webActivity]);
     const errorText = (m.meta && m.meta.error) || m.userError || '';
     if (errorText && !(m.meta?.stopped || m.userStopped)) {
       wrap.appendChild(el('div', 'err-block', errorText));
@@ -6080,6 +6090,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const tb = rows.map(r => '<tr>' + head.map((_, i) =>
       `<td${styles[i] || ''}>${inline(r[i] || '')}</td>`).join('') + '</tr>').join('');
     return `<div class="table-wrap">` +
+      '<button type="button" class="table-expand" aria-label="横屏全屏查看表格" aria-haspopup="dialog" aria-controls="tableViewer" hidden>' +
+        '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5"/></svg></button>' +
       `<div class="table-box">` +
         `<div class="table-scroll" tabindex="0" role="region" aria-label="表格">` +
           `<table><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table>` +
@@ -6317,6 +6329,187 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     tableStates.forEach(other => other.hideTip());
   }
 
+  // 用实际可读文字判断列宽。尽量保留单词、日期、版本号和标识符，不改复制出来的正文。
+  function prepareTableCells(table) {
+    if (!table || table.dataset.wrapping) return;
+    table.dataset.wrapping = '1';
+    for (const cell of table.querySelectorAll('td, th')) {
+      const text = cell.textContent.trim();
+      // 短数据列按需占宽，说明列留出数个完整词的宽度，防止多列压成竖排。
+      if (cell.tagName === 'TD') {
+        const units = text.length + (text.match(/[^\x00-\x7f]/g) || []).length;
+        if (units <= 20 && /^(?:✅|☑|✓|✔|❌|✗|✘|⚠|🟢|🟡|🔴|🟠)/u.test(text)) cell.classList.add('td-status');
+        else if (units >= 30) cell.classList.add('td-detail');
+        else if (units >= 15) cell.classList.add('td-phrase');
+        else if (units >= 9 && units > text.length) cell.classList.add('td-short');
+        else if (units <= 8 && text.length > 1) cell.classList.add('td-brief');
+      }
+      if (!/[a-z0-9]/i.test(text)) continue;
+      const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (!node.parentElement.closest('wb-math, .katex, math')) nodes.push(node);
+      }
+      for (const node of nodes) {
+        const word = /[A-Za-z0-9][A-Za-z0-9_@#.:+%/=?&~\-]*/g;
+        const str = node.data;
+        let last = 0, part;
+        for (const match of str.matchAll(word)) {
+          const value = match[0];
+          // 普通单词由浏览器自然断行；短复合词禁止在 - / . 等位置断开。
+          if (value.length < 30 && !/[-./:_]/.test(value)) continue;
+          part ||= document.createDocumentFragment();
+          if (match.index > last) part.append(str.slice(last, match.index));
+          part.append(el('span', value.length >= 30 ? 'table-long-token' : 'table-token', value));
+          last = match.index + value.length;
+        }
+        if (part) { part.append(str.slice(last)); node.replaceWith(part); }
+      }
+    }
+  }
+
+  // 预览用独立的表格节点，原会话可以继续接收流式消息和重绘。
+  let activeTableView = null;
+  function setViewerTable(view, wrap) {
+    const table = wrap.querySelector('table');
+    if (!table) return;
+    const pan = $('#tablePan');
+    const copy = table.cloneNode(true);
+    for (const el of copy.querySelectorAll('[id]')) el.removeAttribute('id');
+    const left = pan.scrollLeft, top = pan.scrollTop;
+    pan.replaceChildren(copy);
+    pan.scrollLeft = left;
+    pan.scrollTop = top;
+    $('#tableDimensions').textContent = (copy.tBodies[0]?.rows.length || 0) + ' 行 · ' +
+      (copy.tHead?.rows[0]?.cells.length || 0) + ' 列';
+    view.wrap = wrap;
+  }
+
+  // 结束或重连会重建整条回答。压缩历史可能去掉工具块，导致同一条消息的块序号变化。
+  function reconnectTableViewer() {
+    const view = activeTableView;
+    if (!view?.root || view.conv !== S.convId || view.wrap.isConnected) return;
+    const { quoteLive: key, quoteRow: row } = view.root.dataset;
+    if (!key) return;
+    const id = row || key.match(/^(.+):\d+$/)?.[1];
+    const selector = '.txt[data-quote-live="' + CSS.escape(key) + '"]' +
+      (id ? ',.txt[data-quote-row="' + CSS.escape(id) + '"]' : '');
+    const prefix = view.wrap.querySelector('table').textContent;
+    let match;
+    for (const root of $('#messages').querySelectorAll(selector)) {
+      const wrap = root.querySelectorAll('.table-wrap')[view.index];
+      if (!wrap || !wrap.querySelector('table').textContent.startsWith(prefix)) continue;
+      if (match) return;
+      match = wrap;
+    }
+    if (match) {
+      view.root = match.closest('.txt');
+      setViewerTable(view, match);
+    }
+  }
+
+  function openTableViewer(st) {
+    const viewer = $('#tableViewer');
+    if (!viewer || activeTableView || !st.wrap.isConnected) return;
+    const box = $('#messages');
+    const root = st.wrap.closest('.txt');
+    const left = st.hinting ? 0 : st.scroller.scrollLeft;
+    st.cancelHint();
+    st.scroller.scrollLeft = left;
+    const view = activeTableView = {
+      conv: S.convId, root, index: root ? [...root.querySelectorAll('.table-wrap')].indexOf(st.wrap) : -1,
+      offset: st.wrap.getBoundingClientRect().top - box.getBoundingClientRect().top,
+      width: window.innerWidth, left, readingHistory, native: false, locked: false
+    };
+    $('#app').inert = true;
+    document.documentElement.classList.add('wb-table-fullscreen');
+    viewer.hidden = false;
+    setViewerTable(view, st.wrap);
+    $('#tableClose').focus({ preventScroll: true });
+    try {
+      if (window.AndroidDownloads?.setTableFullscreen) {
+        window.AndroidDownloads.setTableFullscreen(true);
+        view.native = true;
+        return;
+      }
+    } catch { /* 受限 WebView 使用网页预览 */ }
+    // 浏览器可能不支持锁定方向。此时仅旋转预览，不旋转聊天页。
+    if (viewer.requestFullscreen && !document.fullscreenElement) {
+      let request;
+      try { request = viewer.requestFullscreen({ navigationUI: 'hide' }); }
+      catch { return; }
+      Promise.resolve(request).then(async () => {
+        if (activeTableView !== view || document.fullscreenElement !== viewer) return;
+        if (screen.orientation?.lock) {
+          await screen.orientation.lock('landscape');
+          if (activeTableView === view) view.locked = true;
+          else if (!activeTableView) screen.orientation.unlock();
+        }
+      }).catch(() => {});
+    }
+  }
+
+  function closeTableViewer() {
+    const view = activeTableView;
+    if (!view) return;
+    activeTableView = null;
+    const viewer = $('#tableViewer');
+    document.documentElement.classList.remove('wb-table-fullscreen');
+    if (view.native) {
+      try { window.AndroidDownloads.setTableFullscreen(false); } catch { /* 已退出 WebView */ }
+    }
+    if (view.locked) { try { screen.orientation.unlock(); } catch { /* 系统已解锁 */ } }
+    if (document.fullscreenElement === viewer) document.exitFullscreen().catch(() => {});
+    viewer.hidden = true;
+    $('#tablePan').replaceChildren();
+    $('#app').inert = false;
+    const box = $('#messages');
+    // 恢复时窗口宽度和 ResizeObserver 可能不同步。先还原表格工具行高度，
+    // 再定位锚点，避免浏览器为重新出现的全屏按钮额外滚动一行。
+    let frame = 0;
+    const stop = () => {
+      window.removeEventListener('resize', schedule);
+      box.removeEventListener('pointerdown', stop);
+      box.removeEventListener('wheel', stop);
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+    const restore = () => {
+      if (activeTableView || view.conv !== S.convId || !view.wrap.isConnected) return stop();
+      if (Math.abs(window.innerWidth - view.width) > 20) return;
+      view.wrap._tableState?.update(true);
+      view.wrap.querySelector('.table-scroll').scrollLeft = view.left;
+      view.wrap.querySelector('.table-expand')?.focus({ preventScroll: true });
+      box.scrollTop += view.wrap.getBoundingClientRect().top - box.getBoundingClientRect().top - view.offset;
+      readingHistory = view.readingHistory;
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        restore();
+        frame = requestAnimationFrame(restore);
+      });
+    };
+    const timer = setTimeout(stop, 1200);
+    window.addEventListener('resize', schedule);
+    box.addEventListener('pointerdown', stop);
+    box.addEventListener('wheel', stop, { passive: true });
+    schedule();
+  }
+
+  function setupTableViewer() {
+    const viewer = $('#tableViewer');
+    if (!viewer) return;
+    $('#tableClose').onclick = closeTableViewer;
+    window.addEventListener('wb-close-table', closeTableViewer);
+    window.addEventListener('pagehide', closeTableViewer);
+    document.addEventListener('fullscreenchange', () => {
+      if (activeTableView && !activeTableView.native && !document.fullscreenElement) closeTableViewer();
+      else if (!activeTableView && document.fullscreenElement === viewer) document.exitFullscreen().catch(() => {});
+    });
+  }
+
   function createTableState(wrap, scroller) {
     const tip = wrap.querySelector('.table-tip');
     const ind = wrap.querySelector('.table-ind');
@@ -6324,6 +6517,12 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const btnPrev = wrap.querySelector('.table-nav.prev');
     const btnNext = wrap.querySelector('.table-nav.next');
     const table = scroller.querySelector('table');
+    const expand = wrap.querySelector('.table-expand');
+    const previous = wrap.previousElementSibling;
+    const title = previous?.matches('.md-h') || (previous?.matches('.md-p') &&
+      previous.childElementCount === 1 && previous.firstElementChild.tagName === 'STRONG')
+      ? previous : null;
+    prepareTableCells(table);
     const st = {
       wrap, scroller,
       alive: true,
@@ -6378,7 +6577,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       };
       const prevLeft = scroller.scrollLeft;
       wrap.classList.remove('table-natural-heads', 'table-wide-heads');
-      if (maxLines() <= 2) { if (prevLeft) scroller.scrollLeft = prevLeft; return; }
+      if (maxLines() <= 2 && !tableHasOverflow(scroller)) {
+        if (prevLeft) scroller.scrollLeft = prevLeft;
+        return;
+      }
       wrap.classList.add('table-natural-heads');
       if (maxLines() <= 2) { if (prevLeft) scroller.scrollLeft = prevLeft; return; }
       wrap.classList.remove('table-natural-heads');
@@ -6386,7 +6588,23 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (prevLeft) scroller.scrollLeft = prevLeft;
     };
 
-    st.update = () => {
+    // 标题始终用整行排版。仅在实际字形右边还有按钮宽度及 10px 间隔时同排。
+    // 使用标题原有的行框，按钮仍属于表格，所以改变位置不会反过来改变标题换行。
+    function placeExpand() {
+      if (!title || !expand || expand.hidden || !wrap.isConnected) return;
+      const edge = wrap.getBoundingClientRect();
+      const target = expand.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(title);
+      const lines = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+      const rightLimit = edge.right - target.width - 10;
+      const last = lines[lines.length - 1];
+      const fits = !!last && target.width > 0 && lines.every(r =>
+        r.bottom <= last.top || r.top >= last.bottom || r.right <= rightLimit);
+      expand.classList.toggle('on-title-line', fits);
+    }
+
+    st.update = (remeasure = false) => {
       if (!st.alive) return;
       st.fitHeaders();
       const max = scroller.scrollWidth - scroller.clientWidth;
@@ -6399,6 +6617,13 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         state = atL && atR ? '' : atL ? 'right' : atR ? 'left' : 'both';
       }
       wrap.classList.toggle('is-scrollable', scrollable);
+      // 几个像素的边界溢出只保留滑动；有明显隐藏内容才给全屏入口。
+      if (expand) {
+        const show = max >= Math.min(32, Math.max(16, scroller.clientWidth * .08));
+        const changed = expand.hidden === show;
+        if (changed) expand.hidden = !show;
+        if (show && (changed || remeasure)) placeExpand();
+      }
       if ((wrap.dataset.scroll || '') !== state) {
         if (state) wrap.dataset.scroll = state;
         else wrap.removeAttribute('data-scroll');
@@ -6478,6 +6703,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (tableResizeObserver) {
         tableResizeObserver.unobserve(scroller);
         if (table) tableResizeObserver.unobserve(table);
+        if (title) tableResizeObserver.unobserve(title);
       }
       if (tableVisibleObserver) tableVisibleObserver.unobserve(wrap);
       tableStates.delete(st);
@@ -6508,6 +6734,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const amount = Math.max(150, Math.round(scroller.clientWidth * 0.62));
       scroller.scrollBy({ left: dir * amount, behavior: TABLE_MOTION_REDUCED ? 'auto' : 'smooth' });
     };
+    if (expand) expand.addEventListener('click', () => openTableViewer(st));
     if (btnNext) {
       btnNext.addEventListener('pointerdown', cancelHintOnTouch);
       btnNext.addEventListener('click', () => step(1));
@@ -6520,21 +6747,23 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (typeof ResizeObserver === 'function') {
       if (!tableResizeObserver) {
         tableResizeObserver = new ResizeObserver(entries => {
-          for (const entry of entries) {
-            const owner = entry.target.closest ? entry.target.closest('.table-wrap') : null;
-            const state = owner && owner._tableState;
-            if (state && state.alive) state.update();
+          const states = new Set();
+          for (const { target } of entries) {
+            const owner = target.closest('.table-wrap') || target.nextElementSibling;
+            if (owner?._tableState?.alive) states.add(owner._tableState);
           }
+          for (const state of states) state.update(true);
         });
       }
       tableResizeObserver.observe(scroller);
       if (table) tableResizeObserver.observe(table);
+      if (title) tableResizeObserver.observe(title);
     }
 
     tableStates.add(st);
     wrap._tableState = st;
     if (tip && tableScrollLearned) tip.classList.add('is-hidden');
-    st.update();
+    st.update(true);
 
     // 历史消息会先在离屏节点里渲染再插入页面，此时宽度还是 0；
     // 所以先观察可见性，等真正可见、进入 startHint 时再判断是否溢出。
@@ -6569,6 +6798,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (wrap._tableState) continue;
       const scroller = wrap.querySelector('.table-scroll');
       if (scroller) createTableState(wrap, scroller);
+    }
+    const view = activeTableView;
+    if (view && view.root === root && !view.wrap.isConnected && wraps[view.index]) {
+      setViewerTable(view, wraps[view.index]);
     }
   }
 
@@ -7126,6 +7359,19 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return sameHistoryRows(rows, historyForRender());
   }
 
+  function renderLiveWebActivity(box) {
+    if (!box || !S.live?.webActivity) return;
+    // 在最后一次工具调用或插话之后定位结论，和历史页的 groupCut 一致。
+    const blocks = S.live.blocks || [];
+    const start = S.live.users?.at(-1)?.afterBlocks || 0;
+    let before = null;
+    for (let i = blocks.length - 1; i >= start && blocks[i].type === 'text'; i--) {
+      const row = S.liveEls.get(blocks[i].key)?.textEl?.closest('.msg.assistant');
+      if (row?.parentNode === box) before = row;
+    }
+    markup?.renderWebActivity?.(box, [S.live.webActivity], S.running, before);
+  }
+
   function renderLiveTurn() {
     const box = $('#liveTurn');
     if (!box || !S.live) return;
@@ -7188,7 +7434,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
     }
 
-    if (S.running && S.live.webActivity) markup?.renderWebActivity?.(box, [S.live.webActivity], true);
+    if (S.running) renderLiveWebActivity(box);
     refreshLiveProcessMeta();
     const last = blocks[blocks.length - 1];
     if (last && last.type === 'tool_use') {
@@ -7197,6 +7443,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     syncLiveSubagentSummaryMobile();
     syncLiveCursor(box);
     restoreLiveAvatarAnims(box, avatarState);
+    reconnectTableViewer();
     if (!S.running) showFinishedLiveTurn();
     // 过程框刚出现时也要贴底，否则只有等下一段白字总结才会被顶上来。
     maybeScroll();
@@ -7210,10 +7457,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (S.liveProcessBody) {
       box.querySelectorAll(':scope > .image-view').forEach(card => S.liveProcessBody.appendChild(card));
     }
-    if (S.live.webActivity) {
-      const card = markup?.renderWebActivity?.(box, [S.live.webActivity]);
-      if (card) box.appendChild(card);
-    }
+    renderLiveWebActivity(box);
     const files = aggregateEdits((S.live.blocks || []).filter(b => b.done || b.result != null));
     if (files.length) {
       box.querySelectorAll(':scope > .edit-card').forEach(n => n.remove());
@@ -7522,7 +7766,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       case 'web_activity': {
         if (!S.live || (ev.turnId && S.live.turnId && ev.turnId !== S.live.turnId)) break;
         S.live.webActivity = ev.webActivity;
-        markup?.renderWebActivity?.($('#liveTurn'), [ev.webActivity], true);
+        renderLiveWebActivity($('#liveTurn'));
         maybeScroll();
         break;
       }
@@ -9675,6 +9919,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   const MAX_PENDING_FILES = 10;
 
+  let documentSuggestions;
   function renderPendingFiles() {
     const box = $('#pendingFiles');
     box.innerHTML = '';
@@ -9690,8 +9935,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         toggle.type = 'button';
         toggle.title = f.cloud ? '取消云解析，保留路径引用' : '发送时上传到 DeepSeek 解析';
         toggle.setAttribute('aria-pressed', String(!!f.cloud));
+        documentSuggestions?.describe(toggle, f);
         toggle.onclick = () => {
           if (S.sending) return;
+          f.cloudManual = true;
           f.cloud = !f.cloud;
           renderPendingFiles();
           if (S.convId) saveDraft(S.convId);
@@ -9715,7 +9962,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   function phoneFileDraft(file) {
     return {
       id: 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      name: file.name || '文件', size: file.size || 0, file, source: 'phone', status: ''
+      name: file.name || '文件', size: file.size || 0, file, source: 'phone', status: '', smartCandidate: true
     };
   }
 
@@ -9747,7 +9994,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         name: f.name || '文件',
         size: f.size || 0,
         path: f.path,
-        source: 'pc',
+        source: 'pc', smartCandidate: true,
         status: ''
       });
       added++;
@@ -10102,7 +10349,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
 
       files = sent.files = files.filter(f => S.pendingFiles.includes(f));
-      const cloud = files.some(f => f.cloud) ? window.ClaudeRefDigest.cloudFileSelection(files) : null;
+      const forCloud = files.filter(f => documentSuggestions?.useCloud(f, text) ?? (f.cloud && !f.cloudAdvice));
+      const cloud = forCloud.length ? window.ClaudeRefDigest.cloudFileSelection(forCloud, files) : null;
       if (cloud) {
         if (text.startsWith('/')) throw new Error('斜杠命令不能附带云解析文档。');
         if (!window.confirm(cloud.prompt)) return;
@@ -10113,7 +10361,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (needsUpload) toast('正在上传文件…');
       for (const f of files) {
         if (f.path) {
-          if (!f.cloud) filePaths.push(f.path);
+          if (!forCloud.includes(f)) filePaths.push(f.path);
           continue;
         }
         if (!f.file) continue;
@@ -10127,7 +10375,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         persistDraftNow(sendConvId, true);
         if (!sameView()) return;
         renderPendingFiles();
-        if (!f.cloud) filePaths.push(data.path);
+        if (!forCloud.includes(f)) filePaths.push(data.path);
       }
 
       if (filePaths.length) {
@@ -10239,7 +10487,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         }
       }
       S.sends.delete(sendConvId);
-      if (S.convId === sendConvId) updateSendState();
+      if (S.convId === sendConvId) {
+        if (S.pendingFiles.length) documentSuggestions?.refresh();
+        updateSendState();
+      }
     }
   }
 
@@ -11711,6 +11962,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
     syncViewportHeight();
     setupMobileQuoteNote();
+    setupTableViewer();
     setupSheetBackHandling();
     setupSelectionToolbar();
 
@@ -11735,6 +11987,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
+        if (activeTableView) { e.preventDefault(); closeTableViewer(); return; }
         if (mobileQuoteNote) {
           if (!e.isComposing && !mobileQuoteNote.composing && e.keyCode !== 229) closeMobileQuoteNote();
           return;
@@ -11888,6 +12141,17 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       return;
     }
     bind();
+    documentSuggestions = window.WorkbenchSuggestions?.create({
+      files: () => S.pendingFiles, settings: () => S.boot?.settings,
+      model: conversationModelMobile, input: $('#input'), notify: message => toast(message),
+      sending: () => !!S.sending,
+      request: (route, body) => api('/api' + route, { method: 'POST', body: JSON.stringify(body) }),
+      patch: (file, changes) => {
+        Object.assign(file, changes);
+        renderPendingFiles();
+        if (S.convId) saveDraft(S.convId);
+      }
+    });
     // 问题很长时用户会滑动面板看选项；滑动也算在操作，重置自动继续倒计时
     const panelsBox = $('#panels');
     if (panelsBox) panelsBox.addEventListener('scroll', () => noteAskActivity(), { passive: true });
@@ -11961,6 +12225,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   /** App 原生返回键统一入口：先关最上面的弹层，再退对话，最后才退页面。 */
   window.__workbenchBack = () => {
+    if (activeTableView) { closeTableViewer(); return 'handled'; }
     if (S.status.open && S.status.details && sheetStack[sheetStack.length - 1]?.id === 'statusSheet') {
       backFromStatusDetails();
       return 'handled';
