@@ -1,12 +1,12 @@
 {
-  "versionCode": 279,
-  "versionName": "2.4.238",
+  "versionCode": 280,
+  "versionName": "2.4.239",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.227/ClaudeWorkbench-full.apk",
   "sha256": "3fe50c1efd366bd187dc2577b31c6da3807bbf2a2e65b37b964ae035a5bd153b",
   "fullVersionCode": 268,
   "fullVersionName": "2.4.227",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.238/ClaudeWorkbench-slim.apk",
-  "slimSha256": "a441c8fb34d0fe5f9c7c894591959d6bd2c44d73cfca2d4708a7a9cb8ba90731",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.239/ClaudeWorkbench-slim.apk",
+  "slimSha256": "9c87dbfb1f9dffd90daf611689f36989371e50b85d81c06a75a96baca6fb1fe8",
   "important": false,
-  "notes": "Android 2.4.238\n\n- 提交选项或文字后，对话中会显示问题和回答，自动选择会单独标明。任务结束后，展开「过程」可在对应的提问步骤查看问答。\n- 联网搜索次数和已读页数会收进「过程」，显示在最后一次搜索或读页之后。重新打开对话时保留顺序和来源链接。\n- 使用 App 连接电脑时，请将电脑工作台更新至 1.2.165 并重新打开工作台。"
+  "notes": "Android 2.4.239\n\n- 修复部分网络环境下 WebFetch 无法读取网页的问题。手机本机模式会跳过 Anthropic 域名安全预检，请只访问可信链接。HTTPS 证书校验仍然生效。\n- 减少加载对话记录时的重复查询，保留跨消息问答和自动选择标记。\n- 手机远程模式由电脑读取网页，请将电脑工作台升级至 1.2.166 并重新打开。"
 }

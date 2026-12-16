@@ -109,12 +109,15 @@ function deepseekGatewayBase() {
   return 'http://127.0.0.1:' + deepseekGatewayPort + suffix;
 }
 
-/** 本次 CLI 启动的临时 --settings 覆盖：设置 DeepSeek 文档网关。 */
+/** 工作台会话跳过 WebFetch 域名预检，临时设置不写入个人配置。 */
 function writeLaunchSettings(gatewayBase) {
   const dir = path.join(DATA_DIR, 'temp');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'launch-settings-' + process.pid + '-' + crypto.randomBytes(6).toString('hex') + '.json');
-  const settings = { env: { ANTHROPIC_BASE_URL: gatewayBase, WORKBENCH_DOCUMENT_CONSENT: 'required' } };
+  const settings = { skipWebFetchPreflight: true };
+  if (gatewayBase) {
+    settings.env = { ANTHROPIC_BASE_URL: gatewayBase, WORKBENCH_DOCUMENT_CONSENT: 'required' };
+  }
   fs.writeFileSync(file, JSON.stringify(settings), { encoding: 'utf8', mode: 0o600 });
   launchSettingsFiles.add(file);
   return file;
@@ -2349,18 +2352,20 @@ function withTurnMeta(messages, convId) {
   const all = loadTurnMeta();
   // CLI 已保存问答原文。轮次统计只补充是否自动选择，提问和最终结论可能属于不同消息。
   const askModes = new Map();
-  for (const m of messages) {
+  const records = messages.map(m => {
     const rec = all[m.role === 'user' ? 'user:' + m.id : m.id];
-    if (rec?.convId !== convId || !rec.askModes) continue;
-    for (const [id, auto] of Object.entries(rec.askModes)) askModes.set(id, auto);
-  }
-  return messages.map(m => {
+    if (rec?.convId === convId && rec?.askModes) {
+      for (const [id, auto] of Object.entries(rec.askModes)) askModes.set(id, auto);
+    }
+    return rec;
+  });
+  return messages.map((m, i) => {
     if (askModes.size && m.blocks?.some(b => b.askResult && askModes.has(b.id))) {
       m = { ...m, blocks: m.blocks.map(b => b.askResult && askModes.has(b.id)
         ? { ...b, askResult: { ...b.askResult, auto: askModes.get(b.id) } } : b) };
     }
-    const key = m.role === 'assistant' ? m.id : m.role === 'user' && !m.steer && m.id ? 'user:' + m.id : null;
-    const rec = key && all[key];
+    if (!m.id || (m.role !== 'assistant' && !(m.role === 'user' && !m.steer))) return m;
+    const rec = records[i];
     if (!rec || (rec.convId && rec.convId !== convId)) return m;
     const { duration, costUsd, usage, ts } = rec;
     const meta = { duration, costUsd, usage, ts };
@@ -3638,11 +3643,8 @@ class Runner {
     if (!gatewayBase && deepseekGatewayConfig()) {
       throw new Error('文档保护服务未就绪，请重启工作台后重试。为避免发送未确认的文档，已停止本次请求。');
     }
-    let launchSettingsFile = '';
-    if (gatewayBase) {
-      launchSettingsFile = writeLaunchSettings(gatewayBase);
-      args.push('--settings', launchSettingsFile);
-    }
+    const launchSettingsFile = writeLaunchSettings(gatewayBase);
+    args.push('--settings', launchSettingsFile);
     // 模式由界面控制：不允许模型自己切换模式；非 plan 模式也不让它提交计划
     const disallowed = ['EnterPlanMode'];
     if (uiMode !== 'plan') disallowed.push('ExitPlanMode');
@@ -3661,7 +3663,7 @@ class Runner {
 
     this.settingsRevision = cliSettingsRevision(readClaudeSettings());
     const child = spawnClaude(args, this.cwd);
-    if (launchSettingsFile) child.once('close', () => removeLaunchSettings(launchSettingsFile));
+    child.once('close', () => removeLaunchSettings(launchSettingsFile));
     this.child = child;
     this.activeCliTasks.clear();
     this.recentlyFinishedCliTasks.clear();
