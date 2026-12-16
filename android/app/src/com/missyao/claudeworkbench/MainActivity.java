@@ -37,6 +37,7 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.UnderlineSpan;
+import android.util.Base64;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -95,7 +96,8 @@ public class MainActivity extends Activity {
     private static final String PREF_PC_RECONNECT = "pc_reconnect";
     private static final String UPDATE_MANIFEST_URL =
         "https://raw.githubusercontent.com/enneliang-stack/claude-workbench-remote/main/apk/update.json";
-    private static final String UPDATE_MIRROR_PREFIX = "https://ghfast.top/";
+    private static final String UPDATE_MANIFEST_API =
+        "https://api.github.com/repos/enneliang-stack/claude-workbench-remote/contents/apk/update.json?ref=main";
 
     private static final String HIDE_TIPS_JS =
         "(function(){try{if(document.getElementById('apkHideTips'))return;"
@@ -2504,7 +2506,7 @@ public class MainActivity extends Activity {
                     if (isFinishing() || isDestroyed() || !showUpdateResult) return;
                     showUpdateResult = false;
                     showInfoDialog("检查 APP 更新失败", "无法读取更新清单：\n" + e.getMessage()
-                        + "\n\n请确认网络能访问 GitHub，或稍后再试。", "知道了");
+                        + "\n\n已尝试多个更新线路，请检查网络连接，或稍后再试。", "知道了");
                 });
             }
         }, "check-update").start();
@@ -2595,12 +2597,12 @@ public class MainActivity extends Activity {
 
     private String fetchUpdateText(String url) throws Exception {
         Exception last = null;
-        for (String u : mirroredUpdateUrls(url)) {
+        for (String u : UpdateMirrors.forManifest(url, UPDATE_MANIFEST_API)) {
             HttpURLConnection con = null;
             try {
                 con = (HttpURLConnection) new URL(u).openConnection();
-                con.setConnectTimeout(12000);
-                con.setReadTimeout(20000);
+                con.setConnectTimeout(8000);
+                con.setReadTimeout(15000);
                 con.setInstanceFollowRedirects(true);
                 con.setRequestProperty("User-Agent", "ClaudeWorkbench/2.4 (Android)");
                 con.setRequestProperty("Cache-Control", "no-cache");
@@ -2612,6 +2614,14 @@ public class MainActivity extends Activity {
                     int n;
                     while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                     String text = out.toString("UTF-8");
+                    if (u.startsWith("https://api.github.com/")) {
+                        JSONObject envelope = new JSONObject(text);
+                        String content = envelope.optString("content", "");
+                        if (content.isEmpty() || !"base64".equalsIgnoreCase(envelope.optString("encoding", ""))) {
+                            throw new java.io.IOException("更新清单接口返回异常");
+                        }
+                        text = new String(Base64.decode(content, Base64.DEFAULT), StandardCharsets.UTF_8);
+                    }
                     if (!text.trim().startsWith("{")) {
                         throw new java.io.IOException("更新清单格式错误");
                     }
@@ -2623,16 +2633,13 @@ public class MainActivity extends Activity {
                 if (con != null) con.disconnect();
             }
         }
-        throw last == null ? new java.io.IOException("网络不可用") : last;
-    }
-
-    private String[] mirroredUpdateUrls(String url) {
-        if (url.startsWith("https://github.com/")
-                || url.startsWith("https://raw.githubusercontent.com/")
-                || url.startsWith("https://objects.githubusercontent.com/")) {
-            return new String[]{UPDATE_MIRROR_PREFIX + url, url};
+        if (last instanceof java.net.SocketTimeoutException) {
+            throw new java.io.IOException("连接超时，请检查网络后重试");
         }
-        return new String[]{url};
+        if (last instanceof java.net.UnknownHostException) {
+            throw new java.io.IOException("无法解析更新服务器地址，请检查网络后重试");
+        }
+        throw last == null ? new java.io.IOException("网络不可用") : last;
     }
 
     private void downloadUpdate(String url, String versionName, String sha) {
@@ -2687,7 +2694,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             Exception last = null;
             File ready = null;
-            for (String u : mirroredUpdateUrls(url)) {
+            for (String u : UpdateMirrors.forDownload(url)) {
                 if (task.isCanceled()) break;
                 try {
                     ready = task.fetch(u, dir, sha, pct -> runOnUiThread(() -> {

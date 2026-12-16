@@ -11,12 +11,13 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 已发布 APK（2.4.240 精简版，2.4.227 完整版）
+## 已发布 APK（2.4.241 精简版，2.4.227 完整版）
 
 - [下载完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.227/ClaudeWorkbench-full.apk)（208,601,332 字节，约 199 MiB）。首次使用手机本机环境时安装，内置 Claude Code 2.1.346、Alpine 和 47 个离线依赖。
   SHA-256 `3fe50c1efd366bd187dc2577b31c6da3807bbf2a2e65b37b964ae035a5bd153b`
-- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.240/ClaudeWorkbench-slim.apk)（9,302,863 字节）。适合手机本机环境已准备好的用户覆盖更新。
-  SHA-256 `afc484d2549dfa9789a8d92bf8a8bc6cbeae76c621fcb615271a1b20ac5df9e8`
+- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.241/ClaudeWorkbench-slim.apk)（9,302,863 字节）。适合手机本机环境已准备好的用户覆盖更新。
+  SHA-256 `d89c632ef3955ddf9ab930ecf5aacb56eb4797638a0ecfb65a750a50b46b9860`
+- 2.4.241（重要更新）检查 APP 更新和下载安装包新增多条备用线路（GitHub 代理、官方接口和 CDN），连接失败时自动切换，修复部分网络下读取更新清单或下载超时。下载后仍校验 SHA-256。手机本机资源版本 253，配套电脑客户端 1.2.172。
 - 2.4.240（重要更新）上传附件期间移除待发文件会停止本次发送并保留草稿；切换会话后已上传的文件仍保存在原草稿中，回来发送无需重复上传。云解析准备失败后，仅为原会话仍在使用的空闲进程恢复回收计时。手机本机资源版本 253，配套电脑客户端 1.2.172。
 - 2.4.239 修复 WebFetch 域名预检服务不可达时的读页问题，减少重复读取对话记录。手机本机资源版本 252，配套电脑客户端 1.2.166。
 - 2.4.237（重要更新）恢复工具调用前和关键阶段的进度说明，旧会话可直接续聊。联网记录仍收进「过程」。手机本机资源版本 250，配套电脑客户端 1.2.164。
