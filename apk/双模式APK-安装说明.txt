@@ -2,16 +2,16 @@ Claude 工作台 · 双模式 APK（电脑远程 + 手机本地 + 无障碍手�
 ====================================================================
 
 精简包（已装环境更新）：ClaudeWorkbench-slim.apk（2.4.241，9,302,863 字节）
-完整包（新用户/未装环境）：ClaudeWorkbench-full.apk（208,601,332 字节，内置 Claude Code 2.1.346）
+完整包（新用户/未装环境）：ClaudeWorkbench-full.apk（208,663,477 字节，内置 Claude Code 2.1.346）
 包名：com.missyao.claudeworkbench
 精简包版本：2.4.241（versionCode 282）
-完整包版本：2.4.227（versionCode 268）
+完整包版本：2.4.241（versionCode 282）
 最低系统：Android 8.0（API 26）
 架构：仅 arm64（近几年的 64 位安卓手机）
 签名：和旧版同一签名，可以直接覆盖安装；
       手机上原来的电脑端地址会保留。
 精简包 SHA-256：d89c632ef3955ddf9ab930ecf5aacb56eb4797638a0ecfb65a750a50b46b9860
-完整包 SHA-256：3fe50c1efd366bd187dc2577b31c6da3807bbf2a2e65b37b964ae035a5bd153b
+完整包 SHA-256：7466d9b78526b4578f0ed57c8d34750487abcd36d6a88af4245df2c93e1132c5
 发布到 GitHub Release 时分别命名为 ClaudeWorkbench-full.apk / ClaudeWorkbench-slim.apk。
 
 2.4.241（2026-12-17，重要更新）
@@ -20,6 +20,7 @@ Claude 工作台 · 双模式 APK（电脑远程 + 手机本地 + 无障碍手�
 - 下载完成后仍校验 SHA-256，校验通过才会打开安装器。
 - 包含 2.4.240 的附件撤销、切换会话不重复上传及云解析失败后的空闲进程回收修复。
 - 手机连接电脑时，请将电脑工作台更新至 1.2.172 并重新打开。
+- 完整包同步更新至 2.4.241（versionCode 282），内置 Claude Code 2.1.346、Alpine 和 47 个离线依赖，新用户可直接安装完整包。
 
 2.4.240（2026-12-17，重要更新）
 ---------------------------------------
