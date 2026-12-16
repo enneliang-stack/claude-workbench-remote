@@ -4356,12 +4356,23 @@ class Runner {
 
   async start(conv, text, images = [], clientMs, cloud) {
     if (this.busy) throw new Error('上一条消息还在处理中');
+    this.clearIdle();
     const previous = this.child;
     const timing = createTurnTiming(clientMs);
-    await this.ensure(conv);
-    const activeChild = this.child;
-    const cloudSuffix = cloud ? await this.prepareTurnFiles(cloud.body, cloud.res) : '';
-    if (cloud && (this.child !== activeChild || this.stopping)) throw new Error('会话已变化，请确认后重新发送。');
+    let activeChild = previous;
+    let cloudSuffix = '';
+    try {
+      await this.ensure(conv);
+      activeChild = this.child;
+      if (cloud) cloudSuffix = await this.prepareTurnFiles(cloud.body, cloud.res);
+      if (cloud && (this.child !== activeChild || this.stopping)) throw new Error('会话已变化，请确认后重新发送。');
+    } catch (e) {
+      if (activeChild && this.child === activeChild && !activeChild.killed && runners.get(this.id) === this &&
+          !this.busy && !this.stopping && !this.idleTimer) {
+        this.scheduleIdleKill();
+      }
+      throw e;
+    }
     timing.ready(previous === this.child);
     if (this.busy) throw new Error('上一条消息还在处理中');
     if (!this.child) throw new Error('Claude 进程启动失败');

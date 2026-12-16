@@ -10023,6 +10023,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   const MAX_PENDING_FILES = 10;
+  const pendingFileUploads = new WeakMap();
 
   let documentSuggestions;
   function renderPendingFiles() {
@@ -10054,6 +10055,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       x.type = 'button';
       x.title = '移除';
       x.onclick = () => {
+        pendingFileUploads.get(f)?.abort();
         S.pendingFiles = S.pendingFiles.filter(xf => xf.id !== f.id);
         saveDraft(S.convId);
         renderPendingFiles();
@@ -10115,6 +10117,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   function uploadPendingFile(f, convId) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
+      xhr.onloadend = () => {
+        if (pendingFileUploads.get(f) === xhr) pendingFileUploads.delete(f);
+      };
       xhr.open('POST', '/api/upload?id=' + encodeURIComponent(convId));
       xhr.timeout = 120000;
       xhr.ontimeout = () => reject(new Error('上传超时，网络太慢'));
@@ -10132,7 +10137,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         else reject(new Error((data && data.error) || ('HTTP ' + xhr.status)));
       };
       xhr.onerror = () => reject(new Error('上传失败，请检查网络'));
+      xhr.onabort = () => reject(new Error('附件已移除，消息未发送，请核对草稿后重新发送'));
       xhr.send(f.file);
+      pendingFileUploads.set(f, xhr);
     });
   }
 
@@ -10410,6 +10417,18 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     autoGrow();
   }
 
+  function assertSendSelectionIntact(sent, batchItems = []) {
+    const removed = sent.images.some(image => !S.pendingImages.includes(image)) ||
+      sent.refs.some(ref => !S.pendingRefs.some(item => item.id === ref.id)) ||
+      sent.files.some(file => !S.pendingFiles.includes(file)) ||
+      batchItems.some(item => !S.pendingImages.includes(item) && !S.pendingFiles.includes(item));
+    if (removed) {
+      saveDraft(S.convId);
+      persistDraftNow(S.convId, true);
+      throw new Error('待发送内容已变化，消息未发送，请核对草稿后重新发送');
+    }
+  }
+
   async function sendMessage() {
     const sentAt = performance.now();
     const sendConvId = S.convId;
@@ -10436,8 +10455,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         await Promise.all(batches.map(batch => batch.done));
         if (!sameView()) return;
         if (batches.some(batch => batch.failed)) throw new Error('有图片未能加入，消息未发送，请核对附件');
+        const batchItems = batches.flatMap(batch => batch.items);
+        assertSendSelectionIntact(sent, batchItems);
         // 长截图走文件通道。按引用匹配，既不重复首张，也不带上等待期间新选的内容。
-        const selected = new Set([...sent.images, ...files, ...batches.flatMap(batch => batch.items)]);
+        const selected = new Set([...sent.images, ...files, ...batchItems]);
         sent.images = S.pendingImages.filter(item => selected.has(item));
         files = sent.files = S.pendingFiles.filter(item => selected.has(item));
       }
@@ -10453,7 +10474,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         if (!sameView()) return;
       }
 
-      files = sent.files = files.filter(f => S.pendingFiles.includes(f));
+      assertSendSelectionIntact(sent);
       const forCloud = files.filter(f => documentSuggestions?.useCloud(f, text) ?? (f.cloud && !f.cloudAdvice));
       const cloud = forCloud.length ? window.ClaudeRefDigest.cloudFileSelection(forCloud, files) : null;
       if (cloud) {
@@ -10473,13 +10494,15 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         f.status = '准备上传…';
         renderPendingFiles();
         const data = await uploadPendingFile(f, sendConvId);
+        // 保存到原会话的附件对象，切走后不继续发送，也不让用户回来时重复上传。
         f.path = data.path;
         f.name = data.name || f.name;
         f.status = '已上传';
         if (S.convId === sendConvId) storeDraft(sendConvId, composerDraft());
         persistDraftNow(sendConvId, true);
+        if (S.convId === sendConvId) renderPendingFiles();
         if (!sameView()) return;
-        renderPendingFiles();
+        assertSendSelectionIntact(sent);
         if (!forCloud.includes(f)) filePaths.push(data.path);
       }
 
@@ -10493,6 +10516,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (settingsSave) {
         await settingsSave;
         if (!sameView()) return;
+        assertSendSelectionIntact(sent);
       }
       const selected = new Set(quotes.map(q => q.id));
       sent.quotes = numberMobileQuotes(S.pendingQuotes.filter(q => selected.has(q.id)));
@@ -10501,7 +10525,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (sent.quotes.length) finalText = withQuoteBlocks(finalText, sent.quotes);
       const payload = { id: sendConvId, text: finalText };
       if (cloud) {
-        if (cloud.selected.some(f => !f.path || !S.pendingFiles.includes(f))) throw new Error('附件已变化，请确认后重新发送。');
+        if (cloud.selected.some(f => !f.path)) throw new Error('附件已变化，请确认后重新发送。');
         payload.cloudConsent = true;
         payload.cloudFiles = cloud.selected.map(f => f.path);
         toast('正在发送云解析文档，请稍候…');
@@ -10525,6 +10549,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         } catch (e) {
           if (e.status !== 409 || !/还在处理中/.test(e.message)) throw e;
           if (!sameView()) return;
+          assertSendSelectionIntact(sent);
           send.ended = false;
           sentSteer = true;
         }
@@ -10537,6 +10562,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           if (!sameView()) return;
           await resumeSync(true);
           if (!sameView()) return;
+          assertSendSelectionIntact(sent);
           S.running = false;
           S.needsResumeSync = false;
           renderMessages(true);

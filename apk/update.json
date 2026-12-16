@@ -1,12 +1,12 @@
 {
-  "versionCode": 280,
-  "versionName": "2.4.239",
+  "versionCode": 281,
+  "versionName": "2.4.240",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.227/ClaudeWorkbench-full.apk",
   "sha256": "3fe50c1efd366bd187dc2577b31c6da3807bbf2a2e65b37b964ae035a5bd153b",
   "fullVersionCode": 268,
   "fullVersionName": "2.4.227",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.239/ClaudeWorkbench-slim.apk",
-  "slimSha256": "9c87dbfb1f9dffd90daf611689f36989371e50b85d81c06a75a96baca6fb1fe8",
-  "important": false,
-  "notes": "Android 2.4.239\n\n- 修复部分网络环境下 WebFetch 无法读取网页的问题。手机本机模式会跳过 Anthropic 域名安全预检，请只访问可信链接。HTTPS 证书校验仍然生效。\n- 减少加载对话记录时的重复查询，保留跨消息问答和自动选择标记。\n- 手机远程模式由电脑读取网页，请将电脑工作台升级至 1.2.166 并重新打开。"
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.240/ClaudeWorkbench-slim.apk",
+  "slimSha256": "afc484d2549dfa9789a8d92bf8a8bc6cbeae76c621fcb615271a1b20ac5df9e8",
+  "important": true,
+  "notes": "Android 2.4.240\n\n- 上传附件期间移除待发文件会停止本次发送并保留草稿，不会继续上传或带出已移除的内容。\n- 切换会话后，已上传的文件仍保存在原草稿中，回来发送时无需重复上传。\n- 云解析准备失败后，仅为原会话仍在使用的空闲进程恢复回收计时，后台任务继续受保护。\n- 手机远程模式配套电脑工作台 1.2.172，请将电脑工作台更新至 1.2.172 并重新打开。"
 }
