@@ -252,6 +252,50 @@
     };
   }
 
+  function node(tag, text, cls) {
+    const el = document.createElement(tag);
+    if (text) el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+  }
+
+  function askResultNode(result) {
+    if (!Array.isArray(result?.questions) || !result.answers) return null;
+    const record = node('dl', '', 'ask-result');
+    const label = result.auto == null ? '回答' : result.auto ? '自动选择' : '你的回答';
+    for (const q of result.questions) {
+      const text = q?.question;
+      const answer = result.answers[text];
+      if (!text || typeof answer !== 'string' || !answer.trim()) continue;
+      const value = node('dd');
+      value.append(node('span', label, 'ask-result-label'), node('span', answer, 'ask-result-value'));
+      record.append(node('dt', text), value);
+    }
+    return record.childElementCount ? record : null;
+  }
+
+  // 历史中每条助手消息单独计数，实时快照则包含整轮的所有块。
+  function webPosition(messages) {
+    let offset = 0, position = null, fallback = 0;
+    for (const m of messages) {
+      const blocks = m.blocks || [];
+      const web = m.webActivity;
+      if (web) {
+        const last = web.steps?.at(-1);
+        const tool = last?.native ? blocks.findLastIndex(b =>
+          b.type === 'tool_use' && (b.id === last.id || b.key === 'tool:' + last.id)) : -1;
+        if (tool >= 0) position = offset + tool + 1;
+        else if (Number.isInteger(web.afterBlocks)) {
+          position = offset + Math.max(0, Math.min(blocks.length, web.afterBlocks));
+        }
+        // 仅有引用的消息不能覆盖较早的实际查阅位置。
+        if (last || position == null) fallback = offset + blocks.findLastIndex(b => b.type !== 'text') + 1;
+      }
+      offset += blocks.length;
+    }
+    return position ?? fallback;
+  }
+
   // 页面重建（特别是手机收到 run_end 后的历史回填）也要保留正在查看的记录。
   // 只传递当前 DOM 里的工具 ID，不把展开状态写入会话或跨设备存储。
   function rememberWebActivity(root) {
@@ -336,12 +380,6 @@ html[data-theme="light"] .wb-web a { color:#245e99 }
 .wb-web a:focus-visible,.wb-web summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px }`;
       document.head.appendChild(style);
     }
-    const node = (tag, text, cls) => {
-      const el = document.createElement(tag);
-      if (text) el.textContent = text;
-      if (cls) el.className = cls;
-      return el;
-    };
     const actions = [...steps.values()];
     const complete = actions.filter(s => s.done && !s.failed);
     const searches = complete.filter(s => s.action === 'search' && (s.native || s.count > 0));
@@ -453,7 +491,7 @@ html[data-theme="light"] .wb-web a { color:#245e99 }
     }
   }
 
-  window.ReplyMarkup = { prepare, splitRow, tableStyles, replaceCodeSpans, replaceMarkdownTargets, buildWebActivity, renderWebActivity, rememberWebActivity };
+  window.ReplyMarkup = { prepare, splitRow, tableStyles, replaceCodeSpans, replaceMarkdownTargets, buildWebActivity, renderWebActivity, rememberWebActivity, webPosition, askResultNode };
   if (!window.customElements || customElements.get('wb-math')) return;
 
   // Local KaTeX 0.19.1 (see katex-LICENSE.txt). Load once, only when a formula is actually shown.

@@ -367,6 +367,20 @@ html[data-theme="light"] .sheet.conv-actions { background: transparent; }
 .steer-inline { display: flex; justify-content: flex-end; }
 .steer-inline .msg.user { max-width: 86%; }
 .process-body .steer-inline { margin: 7px 0; }
+.ask-result {
+  margin: 0; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel);
+  font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.ask-result dt { font-weight: 600; }
+.ask-result dd { margin: 4px 0 0; display: flex; align-items: baseline; gap: 8px; }
+.ask-result dd + dt { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.ask-result-label { color: var(--accent); font-size: 12px; flex: none; }
+.ask-result-value { min-width: 0; }
+.process-body > .ask-result {
+  padding: 8px 2px; border: 0; background: transparent;
+  font-size: 13px;
+}
 .msg.assistant img {
   max-width: 100%; border-radius: 10px; display: block; margin-top: 6px;
 }

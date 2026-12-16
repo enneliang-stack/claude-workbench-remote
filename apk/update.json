@@ -1,12 +1,12 @@
 {
-  "versionCode": 278,
-  "versionName": "2.4.237",
+  "versionCode": 279,
+  "versionName": "2.4.238",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.227/ClaudeWorkbench-full.apk",
   "sha256": "3fe50c1efd366bd187dc2577b31c6da3807bbf2a2e65b37b964ae035a5bd153b",
   "fullVersionCode": 268,
   "fullVersionName": "2.4.227",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.237/ClaudeWorkbench-slim.apk",
-  "slimSha256": "115906c4ae7fdf2843a76ad3a9d35d3a100253f77defe1b9e3a4e2c0319f833b",
-  "important": true,
-  "notes": "Android 2.4.237（重要更新）\n\n- 恢复阶段性总结。需要调用工具时，工作台会提示模型在首次调用前用一句话说明计划，并在完成关键阶段或准备收尾时简短说明进展。纯问答和子代理无需额外说明。\n- 旧会话可以直接续聊。保留原生联网搜索和网页阅读，任务结束后仍可在「过程」中查看查阅记录。\n- 使用 App 连接电脑时，请将电脑工作台更新至 1.2.164 并重新打开工作台。"
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.238/ClaudeWorkbench-slim.apk",
+  "slimSha256": "a441c8fb34d0fe5f9c7c894591959d6bd2c44d73cfca2d4708a7a9cb8ba90731",
+  "important": false,
+  "notes": "Android 2.4.238\n\n- 提交选项或文字后，对话中会显示问题和回答，自动选择会单独标明。任务结束后，展开「过程」可在对应的提问步骤查看问答。\n- 联网搜索次数和已读页数会收进「过程」，显示在最后一次搜索或读页之后。重新打开对话时保留顺序和来源链接。\n- 使用 App 连接电脑时，请将电脑工作台更新至 1.2.165 并重新打开工作台。"
 }

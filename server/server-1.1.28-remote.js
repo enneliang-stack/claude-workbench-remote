@@ -1916,6 +1916,12 @@ function createTranscriptParser() {
               }
               blk.result = truncate(toolResultText(b.content), 20000);
               blk.isError = !!b.is_error;
+              if (blk.name === 'AskUserQuestion' && !blk.isError) {
+                const detail = nativeWebDetail(o, c);
+                const result = answeredQuestions(blk.input.questions || detail?.questions,
+                  detail?.answers || blk.input.answers);
+                if (result) blk.askResult = result;
+              }
               const ts = Date.parse(o.timestamp) || blk.ts || 0;
               const hasTs = ts > 0;
               const gapOk = !hasTs || !imageLastTs ||
@@ -2083,6 +2089,21 @@ function createTranscriptParser() {
   return { line, snapshot };
 }
 
+// 只保留实际回答的题目，按提问顺序显示，避免从 CLI 的说明文字猜测答案。
+function answeredQuestions(questions, answers, auto) {
+  if (!Array.isArray(questions) || !answers || typeof answers !== 'object') return null;
+  const pairs = [];
+  for (const q of questions) {
+    const text = q?.question;
+    if (typeof text !== 'string' || !text.trim() || !Object.hasOwn(answers, text)) continue;
+    const answer = answers[text];
+    if (typeof answer === 'string' && answer.trim()) pairs.push([text, answer]);
+  }
+  if (!pairs.length) return null;
+  return { questions: pairs.map(([question]) => ({ question })), answers: Object.fromEntries(pairs),
+    ...(auto != null && { auto }) };
+}
+
 // Web activity is presentation metadata, never an executable client tool. Collect only
 // bounded, safe display fields. Raw results can contain full documents and signatures.
 function webSource(source) {
@@ -2223,7 +2244,16 @@ function recordWebActivity(owner, block, tool, detail) {
   if (old && JSON.stringify(old) === JSON.stringify(step)) return false;
   const steps = prev.steps.slice();
   steps[index < 0 ? steps.length : index] = step;
-  owner.webActivity = { ...prev, steps };
+  // 以调用出现的顺序定位。并行结果和稍后补齐的引用不能把汇总移到结论后面。
+  const activity = { ...prev, steps };
+  if (!old) {
+    activity.afterBlocks = owner.blocks.length + (type === 'tool_use' ? 1 : 0);
+    // 桌面收尾会移除空思考和空正文。深搜没有工具行，用前一条可见块定位。
+    if (!native && owner.blocks.at(-1)?.key) {
+      activity.afterKey = owner.blocks.findLast(b => b.type === 'tool_use' || b.text?.trim())?.key || '';
+    } else delete activity.afterKey;
+  }
+  owner.webActivity = activity;
   return true;
 }
 
@@ -2317,7 +2347,18 @@ const transcriptCache = createTranscriptCache(createTranscriptParser);
 
 function withTurnMeta(messages, convId) {
   const all = loadTurnMeta();
+  // CLI 已保存问答原文。轮次统计只补充是否自动选择，提问和最终结论可能属于不同消息。
+  const askModes = new Map();
+  for (const m of messages) {
+    const rec = all[m.role === 'user' ? 'user:' + m.id : m.id];
+    if (rec?.convId !== convId || !rec.askModes) continue;
+    for (const [id, auto] of Object.entries(rec.askModes)) askModes.set(id, auto);
+  }
   return messages.map(m => {
+    if (askModes.size && m.blocks?.some(b => b.askResult && askModes.has(b.id))) {
+      m = { ...m, blocks: m.blocks.map(b => b.askResult && askModes.has(b.id)
+        ? { ...b, askResult: { ...b.askResult, auto: askModes.get(b.id) } } : b) };
+    }
     const key = m.role === 'assistant' ? m.id : m.role === 'user' && !m.steer && m.id ? 'user:' + m.id : null;
     const rec = key && all[key];
     if (!rec || (rec.convId && rec.convId !== convId)) return m;
@@ -3042,6 +3083,7 @@ function compactToolBlock(b, lazyEdits) {
     isError: b.isError
   };
   if (toolId) out.id = toolId;
+  if (b.askResult) out.askResult = b.askResult;
   const edit = lazyEdits && compactEdit(b);
   if (edit) Object.assign(out, edit);
   else if (b.input != null) out.input = compactToolInput(b.input);
@@ -4118,11 +4160,15 @@ class Runner {
   startAsk(requestId, req) {
     const input = req.input || {};
     const questions = Array.isArray(input.questions) ? input.questions : [];
+    const toolUseId = req.tool_use_id || this.live?.blocks.findLast(b =>
+      b.name === 'AskUserQuestion' && !b.done && !b.askResult &&
+      b.input?.questions?.length === questions.length &&
+      questions.every((q, i) => q?.question === b.input.questions[i]?.question))?.id || requestId;
     const autoAnswers = this.askAutoAnswers(questions);
     const major = this.askIsMajor(questions) || !autoAnswers;
     const meta = {
       requestId,
-      toolUseId: req.tool_use_id || null,
+      toolUseId,
       questions,
       major,
       autoAt: major ? null : Date.now() + ASK_AUTO_MS,
@@ -4213,7 +4259,7 @@ class Runner {
       return true;
     }
 
-    const finalAnswers = {};
+    const finalAnswers = Object.create(null);
     for (const q of meta.questions) {
       const text = String((q && q.question) || '');
       let value = answers && typeof answers[text] === 'string' ? answers[text].trim() : '';
@@ -4235,8 +4281,18 @@ class Runner {
         }
       }
     });
+    const result = answeredQuestions(meta.questions, finalAnswers, !!opts.auto);
+    if (result && this.live) {
+      const key = 'tool:' + meta.toolUseId;
+      const block = this.liveBlock(key);
+      if (block) block.askResult = result;
+      else this.live.blocks.push({ key, type: 'tool_use', id: meta.toolUseId, name: 'AskUserQuestion',
+        input: { questions: meta.questions }, done: true, askResult: result });
+    }
     this.emit({
       t: 'ask_resolved',
+      toolUseId: meta.toolUseId,
+      questions: result?.questions || [],
       requestId,
       answers: finalAnswers,
       auto: !!opts.auto,
@@ -4408,7 +4464,9 @@ class Runner {
     if (!keyAssistantId && !userId) return;
     // 按轮记录实际使用的模型和档位，历史统计刷新后仍能保留当时的值。
     const model = this.currentTurnModel();
+    const asks = this.live?.blocks?.filter(b => b.askResult && b.id) || [];
     recordTurnMeta(this.id, {
+      ...(asks.length && { askModes: Object.fromEntries(asks.map(b => [b.id, !!b.askResult.auto])) }),
       ...(keyAssistantId ? { assistantId: keyAssistantId } : { userId }),
       ...(stopped && { stopped: true }),
       ...(error && { error }),

@@ -2300,7 +2300,7 @@
     });
     let lastSteerAt = 0;
     for (const s of g.steers || []) lastSteerAt = Math.max(lastSteerAt, s.at || 0);
-    return Math.max(lastNonText, lastSteerAt - 1);
+    return Math.max(lastNonText, lastSteerAt - 1, (g.webAt || 0) - 1);
   }
 
   /** 这一组在最后一个过程块或最后一次插话之后有没有最终文字。 */
@@ -2353,7 +2353,7 @@
         const texts = blocks.filter(b => b.type === 'text');
         cur.blocks.push(...blocks);
         if (m.webActivity) (cur.webActivities ||= []).push(m.webActivity);
-        cur.segments.push({ texts, meta: m.meta || null });
+        cur.segments.push({ texts, meta: m.meta || null, blocks, webActivity: m.webActivity });
         if (m.ts) cur.ts = m.ts;
         if (m.meta) cur.meta = mergeMeta(cur.meta, m.meta);
       } else if (m.steer) {
@@ -2381,6 +2381,7 @@
     // 中间插话产生的白字结论收进过程。
     for (const item of out) {
       if (item.role !== 'assistant' || !item.segments) continue;
+      if (item.webActivities) item.webAt = markup?.webPosition?.(item.segments);
       const cut = groupCut(item);
       item.cut = cut;
       const tail = [];
@@ -5372,7 +5373,11 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     sum.append(label, meta);
 
     const body = el('div', 'process-body');
-    if (web) body.appendChild(web);
+    if (web) {
+      // 折叠时保留来源的展开状态，真正展开时只在正确的位置显示。
+      web.hidden = true;
+      body.appendChild(web);
+    }
     let built = false;
     // 历史里的过程默认合上：正文等用户真正展开时再建 DOM，
     // 避免翻历史时为每条旧命令都生成节点、解析 Markdown 和图片。
@@ -5433,8 +5438,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         }
       };
 
+      // 预挂载的联网记录用于恢复展开状态，构建过程时再移到最后一次查阅之后。
+      const webAt = web ? Math.min(group?.webAt ?? blocks.length, blocks.length) : -1;
       let si = 0;
       for (let i = 0; i < blocks.length; i++) {
+        if (i === webAt) {
+          flushPending();
+          body.appendChild(web);
+        }
         while (si < steers.length && (steers[si].at || 0) <= i) {
           flushPending();
           body.appendChild(steerInlineNode(steers[si]));
@@ -5470,9 +5481,17 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           body.appendChild(imageCardNode(b.images));
           continue;
         }
-        if (b.type === 'tool_use') pendingTools.push(b);
+        if (b.type === 'tool_use') {
+          pendingTools.push(b);
+          if (b.askResult) {
+            flushPending();
+            appendAskResult(body, b.askResult);
+          }
+        }
       }
       flushPending();
+      if (webAt === blocks.length) body.appendChild(web);
+      if (web) web.hidden = false;
       while (ei < events.length) {
         updateSubagentSummaryElMobile(events[ei].el);
         body.appendChild(events[ei].el);
@@ -7199,6 +7218,41 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     maybeScroll();
   }
 
+  function appendAskResult(box, result) {
+    const record = markup?.askResultNode?.(result);
+    if (box && record) {
+      record._askResult = result;
+      box.appendChild(record);
+    }
+  }
+
+  // 同一次提交的 HTTP 确认和 SSE 广播到达顺序不固定，按工具调用只记一次。
+  function recordAskResult(live, ev, pending) {
+    if (!live || ev.cancelled || !ev.answers) return;
+    const prompt = pending?.requestId === ev.requestId ? pending : null;
+    const id = ev.toolUseId || prompt?.toolUseId || prompt?.requestId;
+    let block = id && live.blocks.find(b => b.key === 'tool:' + id || b.id === id);
+    if (!block && !prompt) return;
+    const questions = ev.questions || prompt?.questions || block?.input?.questions;
+    if (!questions?.length || block?.askResult) return;
+    if (!block) {
+      // 非流式 CLI 可能只发出提问请求，没有对应的 block_start。
+      const key = 'tool:' + id;
+      block = { key, type: 'tool_use', name: 'AskUserQuestion', id, input: { questions }, done: true };
+      live.blocks.push(block);
+    }
+    block.askResult = { questions, answers: ev.answers, auto: !!ev.auto };
+    return block.askResult;
+  }
+
+  function showAskResult(ev) {
+    const result = recordAskResult(S.live, ev, S.pendingAsk);
+    if (!result || deferredBlocks) return;
+    appendAskResult($('#liveTurn'), result);
+    markLiveProcessBreak();
+    maybeScroll();
+  }
+
   // ---------------------------------------------------------------- 实时一轮
 
   function ensureLive() {
@@ -7326,6 +7380,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   function appendLiveToolToProcess(b, node) {
+    // 连续查阅可以合成一组，后面的普通工具必须留在联网汇总之后。
+    const isWeb = name => name === 'WebSearch' || name === 'WebFetch';
+    if (!isWeb(b.name) && S.liveGroupEl?._names?.some(isWeb)) markLiveProcessBreak();
     const group = ensureLiveProcessGroup('tool');
     group._groupBody.appendChild(node);
     const name = String(b.name || '');
@@ -7363,19 +7420,35 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return sameHistoryRows(rows, historyForRender());
   }
 
-  function renderLiveWebActivity(box) {
-    if (!box || !S.live?.webActivity) return;
-    if (!S.running) {
-      const web = markup?.buildWebActivity?.([S.live.webActivity], box.querySelector('.wb-web'));
-      if (!web) return;
-      // 旧深搜可能只有查阅记录和正文，没有工具块可用于创建过程。
-      if (!S.liveProcessEl) {
-        ensureLiveProcess(box, box.querySelector(':scope > .msg.assistant'));
-        S.liveProcessMeta.textContent = '';
-      }
-      S.liveProcessBody.prepend(web);
-      return;
+  function foldLiveRecords(box) {
+    const web = S.live.webActivity && markup?.buildWebActivity?.([S.live.webActivity], box.querySelector('.wb-web'));
+    const answers = new Map([...box.querySelectorAll(':scope > .ask-result')].map(n => [n._askResult, n]));
+    if (!web && !answers.size) return;
+    // 旧深搜或非流式提问可能只有记录和正文，没有工具块可用于创建过程。
+    if (!S.liveProcessEl) {
+      ensureLiveProcess(box, box.querySelector(':scope > .msg.assistant'));
+      S.liveProcessMeta.textContent = '';
     }
+    const webAt = web ? markup.webPosition([S.live]) : -1;
+    let anchor = null;
+    const place = node => {
+      if (anchor) anchor.after(node);
+      else S.liveProcessBody.prepend(node);
+      anchor = node;
+    };
+    if (webAt === 0) place(web);
+    S.live.blocks.forEach((b, i) => {
+      const ref = S.liveEls.get(b.key);
+      const row = ref?.tool || ref?.thinkingRow;
+      if (row) anchor = row.closest('.activity-group') || row;
+      const record = answers.get(b.askResult);
+      if (record) place(record);
+      if (i + 1 === webAt) place(web);
+    });
+  }
+
+  function renderLiveWebActivity(box) {
+    if (!box || !S.live?.webActivity || !S.running) return;
     // 在最后一次工具调用或插话之后定位结论，和历史页的 groupCut 一致。
     const blocks = S.live.blocks || [];
     const start = S.live.users?.at(-1)?.afterBlocks || 0;
@@ -7400,6 +7473,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
     const users = S.live.users || [];
     const blocks = S.live.blocks || [];
+    const webAt = S.live.webActivity ? markup?.webPosition?.([S.live]) : -1;
     // 实时轮次接在历史后面：从历史最后一条用户输入开始算间隔。
     const prevActivity = lastRenderedLiveActivity(box);
     let lastTs = prevActivity.ts;
@@ -7412,6 +7486,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
 
     for (let i = 0; i <= blocks.length; i++) {
+      if (i === webAt) markLiveProcessBreak();
       for (const u of byPos.get(i) || []) {
         const at = parseChatTime(u.ts);
         const label = at && !u.steer ? chatTimeLabelAt(lastTs, lastDay, at) : '';
@@ -7442,6 +7517,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         markLiveProcessBreak();
       }
       S.liveEls.set(b.key, built.ref);
+      if (b.askResult) {
+        appendAskResult(box, b.askResult);
+        markLiveProcessBreak();
+      }
       const toolId = b.id || (b.key && b.key.startsWith('tool:') ? b.key.slice(5) : '');
       if (b.type === 'tool_use' && Array.isArray(b.images) && b.images.length) {
         const card = imageCardNode(b.images);
@@ -7475,7 +7554,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (S.liveProcessBody) {
       box.querySelectorAll(':scope > .image-view').forEach(card => S.liveProcessBody.appendChild(card));
     }
-    renderLiveWebActivity(box);
+    foldLiveRecords(box);
     const files = aggregateEdits((S.live.blocks || []).filter(b => b.done || b.result != null));
     if (files.length) {
       box.querySelectorAll(':scope > .edit-card').forEach(n => n.remove());
@@ -7785,6 +7864,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       case 'web_activity': {
         if (!S.live || (ev.turnId && S.live.turnId && ev.turnId !== S.live.turnId)) break;
         S.live.webActivity = ev.webActivity;
+        if (!ev.webActivity?.steps?.at(-1)?.native && ev.webActivity?.afterBlocks === S.live.blocks.length) {
+          markLiveProcessBreak();
+        }
         renderLiveWebActivity($('#liveTurn'));
         maybeScroll();
         break;
@@ -7874,6 +7956,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
 
       case 'ask_resolved':
+        showAskResult(ev);
         if (S.pendingAsk?.requestId !== ev.requestId) break;
         finishPrompt(true);
         if (ev.cancelled) toast('问题已取消');
@@ -8052,8 +8135,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       } else if (ev.t === 'user_echo') {
         (live.users ||= []).push({ ...ev.message, afterBlocks: blocks.length });
       } else if (ev.t === 'permission' || ev.t === 'permission_resolved') live.permission = S.pendingPerm;
-      else if (ev.t === 'ask' || ev.t === 'ask_resolved') live.ask = S.pendingAsk;
-      else if (ev.t === 'compact_boundary' && ev.post) data.contextTokens = Number(ev.post);
+      else if (ev.t === 'ask' || ev.t === 'ask_resolved') {
+        if (ev.t === 'ask_resolved') recordAskResult(live, ev, live.ask);
+        live.ask = S.pendingAsk;
+      } else if (ev.t === 'compact_boundary' && ev.post) data.contextTokens = Number(ev.post);
       live.seq = ev.seq;
     }
   }
@@ -8651,7 +8736,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
     let answers = null;
     if (!cancel) {
-      answers = {};
+      answers = Object.create(null);
       for (let i = 0; i < ev.questions.length; i++) {
         const q = ev.questions[i];
         const sel = [...((S.askSel && S.askSel[i]) || [])];
@@ -8677,6 +8762,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       });
       if (!isCurrent()) return;
       confirmPromptReply(reply);
+      if (!cancel) showAskResult({ ...ev, answers });
       finishPrompt(true);
       if (cancel) toast('问题已取消');
     } catch (e) {
