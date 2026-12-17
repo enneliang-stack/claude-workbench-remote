@@ -6,14 +6,13 @@ import java.util.List;
 /** App 更新清单和安装包的备用下载线路，按优先级排列。 */
 final class UpdateMirrors {
     private static final String RAW_PREFIX = "https://raw.githubusercontent.com/";
+    // 只保留实测可用的代理线路；失效的 ghfast.top 已移除，避免不可达时白等连接超时。
+    // 清单不使用 jsDelivr 等 @main CDN：CDN 会缓存旧清单，把有新版本误判成已是最新。
     private static final String[] PROXIES = {
         "https://gh-proxy.com/",
         "https://gh-proxy.org/",
-        "https://ghfast.top/"
-    };
-    private static final String[] CDNS = {
-        "https://cdn.jsdelivr.net/gh/",
-        "https://gcore.jsdelivr.net/gh/"
+        "https://ghproxy.monkeyray.net/",
+        "https://gh-proxy.cc/"
     };
 
     private UpdateMirrors() {}
@@ -24,13 +23,12 @@ final class UpdateMirrors {
             || url.startsWith("https://objects.githubusercontent.com/");
     }
 
-    /** 清单优先走代理和实时接口，CDN 作后排，直连放最后。 */
+    /** 清单优先走代理和实时接口，直连放最后。 */
     static String[] forManifest(String url, String apiUrl) {
         if (!isGitHub(url)) return new String[]{url};
         List<String> urls = new ArrayList<>();
         addProxies(urls, url);
         add(urls, apiUrl);
-        addCdns(urls, url);
         add(urls, url);
         return urls.toArray(new String[0]);
     }
@@ -46,18 +44,6 @@ final class UpdateMirrors {
 
     private static void addProxies(List<String> urls, String url) {
         for (String prefix : PROXIES) add(urls, prefix + url);
-    }
-
-    private static void addCdns(List<String> urls, String url) {
-        if (!url.startsWith(RAW_PREFIX)) return;
-        String[] parts = url.substring(RAW_PREFIX.length()).split("/", 4);
-        if (parts.length != 4 || parts[0].isEmpty() || parts[1].isEmpty()
-                || parts[2].isEmpty() || parts[3].isEmpty()) {
-            return;
-        }
-        for (String base : CDNS) {
-            add(urls, base + parts[0] + "/" + parts[1] + "@" + parts[2] + "/" + parts[3]);
-        }
     }
 
     private static void add(List<String> urls, String url) {

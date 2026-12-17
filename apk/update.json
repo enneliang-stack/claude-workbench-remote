@@ -1,12 +1,12 @@
 {
-  "versionCode": 282,
-  "versionName": "2.4.241",
+  "versionCode": 283,
+  "versionName": "2.4.242",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.241/ClaudeWorkbench-full.apk",
   "sha256": "7466d9b78526b4578f0ed57c8d34750487abcd36d6a88af4245df2c93e1132c5",
   "fullVersionCode": 282,
   "fullVersionName": "2.4.241",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.241/ClaudeWorkbench-slim.apk",
-  "slimSha256": "d89c632ef3955ddf9ab930ecf5aacb56eb4797638a0ecfb65a750a50b46b9860",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-slim.apk",
+  "slimSha256": "5467ce4fbe2dbd71a24608882611514bd962f111db58bd4feacfb0e3f84d8080",
   "important": true,
-  "notes": "Android 2.4.241（重要更新）\n\n- 检查 APP 更新和下载安装包新增多条备用线路（GitHub 代理、官方接口和 CDN），连接失败时自动切换，修复部分网络下读取更新清单超时。下载后仍校验 SHA-256。\n- 上传附件期间移除待发文件会停止本次发送并保留草稿；切换会话后，已上传的文件仍保存在原草稿中，回来发送时无需重复上传。\n- 云解析准备失败后，仅为原会话仍在使用的空闲进程恢复回收计时，后台任务继续受保护。\n- 手机远程模式配套电脑工作台 1.2.172，请将电脑工作台更新至 1.2.172 并重新打开。\n- 完整包（内置离线环境）同步更新至 2.4.241，新用户可直接安装完整包。"
+  "notes": "Android 2.4.242（重要更新）\n\n- 优化检查 APP 更新和下载安装包的备用线路：移除失效的 ghfast.top，清单不再使用会缓存旧数据的 CDN，改用实测可用的 GitHub 代理、官方接口和直连；连接失败自动切换，下载后仍校验 SHA-256。\n- 手机远程模式配套电脑工作台 1.2.172，请将电脑工作台更新至 1.2.172 并重新打开。\n- 新用户首次安装请继续使用 2.4.241 完整包（内置离线环境）。"
 }
