@@ -11,13 +11,13 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 已发布 APK（2.4.242 精简版，2.4.241 完整版）
+## 已发布 APK（2.4.242 精简版，2.4.242 完整版）
 
-- [下载完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.241/ClaudeWorkbench-full.apk)（208,663,477 字节，约 199 MiB）。首次使用手机本机环境时安装，内置 Claude Code 2.1.346、Alpine 和 47 个离线依赖。
-  SHA-256 `7466d9b78526b4578f0ed57c8d34750487abcd36d6a88af4245df2c93e1132c5`
+- [下载完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk)（208,663,477 字节，约 199 MiB）。首次使用手机本机环境时安装，内置 Claude Code 2.1.346、Alpine 和 47 个离线依赖。
+  SHA-256 `882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311`
 - [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-slim.apk)（9,302,863 字节）。适合手机本机环境已准备好的用户覆盖更新。
   SHA-256 `5467ce4fbe2dbd71a24608882611514bd962f111db58bd4feacfb0e3f84d8080`
-- 2.4.242（重要更新）优化检查 APP 更新和下载安装包的备用线路：移除失效的 ghfast.top，清单不再使用会缓存旧数据的 CDN，改用实测可用的 GitHub 代理、官方接口和直连；连接失败自动切换，下载后仍校验 SHA-256。手机本机资源版本 253，配套电脑客户端 1.2.172。
+- 2.4.242（重要更新）优化检查 APP 更新和下载安装包的备用线路：移除失效的 ghfast.top，清单不再使用会缓存旧数据的 CDN，改用实测可用的 GitHub 代理、官方接口和直连；连接失败自动切换，下载后仍校验 SHA-256。手机本机资源版本 253，配套电脑客户端 1.2.172。完整包（内置环境与 Claude Code 2.1.346）同步更新至 2.4.242。
 - 2.4.241（重要更新）检查 APP 更新和下载安装包新增多条备用线路（GitHub 代理、官方接口和 CDN），连接失败时自动切换，修复部分网络下读取更新清单或下载超时。下载后仍校验 SHA-256。手机本机资源版本 253，配套电脑客户端 1.2.172。完整包（内置环境与 Claude Code 2.1.346）同步更新至 2.4.241。
 - 2.4.240（重要更新）上传附件期间移除待发文件会停止本次发送并保留草稿；切换会话后已上传的文件仍保存在原草稿中，回来发送无需重复上传。云解析准备失败后，仅为原会话仍在使用的空闲进程恢复回收计时。手机本机资源版本 253，配套电脑客户端 1.2.172。
 - 2.4.239 修复 WebFetch 域名预检服务不可达时的读页问题，减少重复读取对话记录。手机本机资源版本 252，配套电脑客户端 1.2.166。

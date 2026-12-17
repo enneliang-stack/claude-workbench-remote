@@ -1,12 +1,12 @@
 {
   "versionCode": 283,
   "versionName": "2.4.242",
-  "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.241/ClaudeWorkbench-full.apk",
-  "sha256": "7466d9b78526b4578f0ed57c8d34750487abcd36d6a88af4245df2c93e1132c5",
-  "fullVersionCode": 282,
-  "fullVersionName": "2.4.241",
+  "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk",
+  "sha256": "882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311",
+  "fullVersionCode": 283,
+  "fullVersionName": "2.4.242",
   "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-slim.apk",
   "slimSha256": "5467ce4fbe2dbd71a24608882611514bd962f111db58bd4feacfb0e3f84d8080",
   "important": true,
-  "notes": "Android 2.4.242（重要更新）\n\n- 优化检查 APP 更新和下载安装包的备用线路：移除失效的 ghfast.top，清单不再使用会缓存旧数据的 CDN，改用实测可用的 GitHub 代理、官方接口和直连；连接失败自动切换，下载后仍校验 SHA-256。\n- 手机远程模式配套电脑工作台 1.2.172，请将电脑工作台更新至 1.2.172 并重新打开。\n- 新用户首次安装请继续使用 2.4.241 完整包（内置离线环境）。"
+  "notes": "Android 2.4.242（重要更新）\n\n- 优化检查 APP 更新和下载安装包的备用线路：移除失效的 ghfast.top，清单不再使用会缓存旧数据的 CDN，改用实测可用的 GitHub 代理、官方接口和直连；连接失败自动切换，下载后仍校验 SHA-256。\n- 手机远程模式配套电脑工作台 1.2.172，请将电脑工作台更新至 1.2.172 并重新打开。\n- 完整包（内置离线环境）同步更新至 2.4.242，新用户可直接安装完整包。"
 }
