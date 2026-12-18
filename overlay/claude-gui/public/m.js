@@ -5,14 +5,28 @@
  * 实际任务仍由本机的 claude 进程执行。复用 server.js 的 /api/* 接口。
  */
 (async () => {
+  // Android 11 预装 WebView 可能没有 replaceChildren，兼容路径只用于工作台内的元素。
+  if (!Element.prototype.replaceChildren) {
+    Object.defineProperty(Element.prototype, 'replaceChildren', { configurable: true, writable: true,
+      value(...nodes) { this.textContent = ''; this.append(...nodes); } });
+  }
   const retryDelay = () => new Promise(resolve => setTimeout(resolve, 600));
+  // 新版 App 只给主文档授权。与离线模块加载并行，旧版 App 和普通浏览器无需等待。
+  const nativeReady = window.WorkbenchNative && window === top && !window.AndroidDownloads
+    ? new Promise(resolve => {
+        const done = () => { clearTimeout(timer); window.removeEventListener('workbench-bridge-ready', done); resolve(); };
+        const timer = setTimeout(done, 8000);
+        window.addEventListener('workbench-bridge-ready', done);
+        window.WorkbenchNative.attach();
+      }) : null;
   const artifacts = await import('/artifact-files.js?v=20261214f').catch(async err => {
     if (err.name !== 'TypeError') return null;
     // 同一页面内失败的模块 URL 可能被记住，重试时保留版本号并换一个请求地址。
     await retryDelay();
     return import('/artifact-files.js?v=20261214f&retry=1').catch(() => null);
   });
-  if (!artifacts) {
+  if (nativeReady) await nativeReady;
+  if (!artifacts || (nativeReady && !window.AndroidDownloads)) {
     document.getElementById('pageLoadError').hidden = false;
     return;
   }
@@ -891,7 +905,7 @@
   function positionConvActions(row) {
     const layer = $('#convActions');
     if (layer.hidden || !actionConversation) return;
-    row ||= document.querySelector('#convList .conv-row[data-conv-id="' + CSS.escape(actionConversation.id) + '"]');
+    if (!row) row = document.querySelector('#convList .conv-row[data-conv-id="' + CSS.escape(actionConversation.id) + '"]');
     if (!row) { layer.hidden = true; return; }
     const rect = row.getBoundingClientRect();
     const card = layer.firstElementChild;
@@ -1065,7 +1079,9 @@
   // ---------------------------------------------------------------- 会话
 
   function showChat(on) {
-    $('#listScreen').hidden = on;
+    const list = $('#listScreen');
+    list.classList.toggle('returning', !on && list.hidden);
+    list.hidden = on;
     $('#chatScreen').hidden = !on;
     $('#scrollDown').hidden = true;
     if (!on) {
@@ -1092,17 +1108,24 @@
       && typeof AndroidDownloads.loadDraft === 'function');
   }
 
-  function draftPack(d, withImages) {
+  // 未上传的 File 在页面重建后失效。只保存名称和大小，恢复时明确提示重新选择。
+  function missingAttachment(item, image = false) {
+    return { id: item.id || 'lost-' + Math.random().toString(36).slice(2), name: item.name || (image ? '图片' : '文件'),
+      size: item.size || 0, missing: image ? 'image' : 'file', status: '需重选' };
+  }
+
+  function draftPack(d, withImages, missingImages = []) {
     const imgs = withImages ? (d.images || []).map(im => ({
       media_type: im.media_type || '',
       data: im.data || '',
       name: im.name || '图片'
     })).filter(im => im.data) : [];
     // 已上传的手机文件也有工作区路径，重开页面后可直接重试，不必再选文件。
-    const files = (d.files || []).filter(f => f && f.path).map(f => ({
+    const files = (d.files || []).filter(Boolean).map(f => f.missing ? f : !f.path ? missingAttachment(f) : ({
       id: f.id, name: f.name, size: f.size || 0, path: f.path, source: f.source, status: '', cloud: f.cloud === true,
       smartCandidate: !!f.smartCandidate, cloudManual: !!f.cloudManual, cloudAdvice: f.cloudAdvice
     }));
+    for (const image of missingImages) files.push(missingAttachment(image, true));
     return {
       text: d.text || '',
       refs: d.refs || [],
@@ -1171,7 +1194,7 @@
       indexes.every((index, i) => index === i) &&
       (!withImages || (snapshot.native && snapshot.revision !== 'legacy' && nativeDraftStore()));
     const writeEdit = () => draftRawWrite(editId, {
-      ...draftPack(d, false), revision: snapshot.revision,
+      ...draftPack(d, false, images.filter((_, i) => !Number.isInteger(indexes[i]))), revision: snapshot.revision,
       imageIndexes: indexes.filter(Number.isInteger)
     });
     if (images.length && canReuse && writeEdit()) return;
@@ -1188,7 +1211,7 @@
       // 超限时仍可沿用上一份快照中未被移除的图片。
       if (snapshot && writeEdit()) return;
     }
-    if (draftRawWrite(id, draftPack(d, false))) {
+    if (draftRawWrite(id, draftPack(d, false, images))) {
       draftImageSnapshots.delete(id);
       if (snapshot) draftRawClear(editId);
     }
@@ -1331,6 +1354,7 @@
     S.pendingImages = d ? d.images.slice() : [];
     S.pendingRefs = d ? d.refs.slice() : [];
     S.pendingFiles = d && d.files ? d.files.slice() : [];
+    if (S.pendingFiles.some(f => f.missing)) toast('部分附件未恢复，点“需重选”的附件重新选择', 'err');
     if (S.pendingFiles.length) queueMicrotask(() => documentSuggestions?.refresh());
     S.pendingQuotes = d && d.quotes ? d.quotes.slice() : [];
     indexMobileQuotes(id, S.pendingQuotes);
@@ -1433,6 +1457,7 @@
     }
     if (S.status.open) closeStatusSheet();
     S.convId = null;
+    readingAnchor = null;
     S.conv = null;
     S.live = null;
     deferredBlocks = null;
@@ -1707,7 +1732,7 @@
     const btn = $('#sendBtn');
     btn.textContent = running ? '插话' : '发送';
     btn.classList.toggle('steer', running);
-    btn.title = running ? '插话：当前步骤结束后生效' : '发送';
+    btn.title = running ? '插话：当前步骤结束后生效' : '';
     // 插话提示放在按钮 title 里，输入框只留短占位，避免 placeholder 换行把输入框撑高
     $('#input').placeholder = running ? '插话…' : '发消息…';
     autoGrow();
@@ -1740,7 +1765,7 @@
       }
       finishingTail.nodes.push(box);
       finishingTail.minRows += S.live.users?.length && S.live.blocks?.length ? 2 : 1;
-      finishingTail.stopped ||= !!S.live.stopMeta;
+      finishingTail.stopped = finishingTail.stopped || !!S.live.stopMeta;
       for (const b of S.live.blocks || []) {
         if (b.type === 'text' && b.text?.trim()) {
           finishingTail.answer = b.text.trim();
@@ -2364,10 +2389,10 @@
           }
         }
         blocks.forEach((b, index) => mobileQuoteBlockIds.set(b, { row: m.id || '', block: index }));
-        (cur.quoteRows ||= []).push(m.id);
+        (cur.quoteRows = cur.quoteRows || []).push(m.id);
         const texts = blocks.filter(b => b.type === 'text');
         cur.blocks.push(...blocks);
-        if (m.webActivity) (cur.webActivities ||= []).push(m.webActivity);
+        if (m.webActivity) (cur.webActivities = cur.webActivities || []).push(m.webActivity);
         cur.segments.push({ texts, meta: m.meta || null, blocks, webActivity: m.webActivity });
         if (m.ts) cur.ts = m.ts;
         if (m.meta) cur.meta = mergeMeta(cur.meta, m.meta);
@@ -2475,6 +2500,22 @@
   }
 
   const NEAR_BOTTOM_PX = 100;
+  let readingAnchor = null;
+
+  // 加载更早的消息时序号会重排，按原消息 ID 恢复。图片/公式稍晚撑开时沿用同一锚点。
+  function settleReadingAnchor() {
+    const a = readingAnchor;
+    if (!a || !readingHistory || !a.node.isConnected || performance.now() > a.until) {
+      readingAnchor = null;
+      return;
+    }
+    const box = $('#messages');
+    const delta = a.node.getBoundingClientRect().top - box.getBoundingClientRect().top - a.offset;
+    if (Math.abs(delta) > 1) {
+      box.scrollTop += delta;
+      lastScrollTop = box.scrollTop;
+    }
+  }
 
   function renderMessages(forceBottom = false, anchor = null) {
     S.needsHistoryRender = false;
@@ -2490,7 +2531,8 @@
     const oldGap = keepPosition ? box.scrollHeight - oldTop - box.clientHeight : 0;
     const wasNear = oldGap < NEAR_BOTTOM_PX;
     let liveVisible = false, scrollAnchor = null;
-    if (keepPosition && !wasNear) {
+    readingAnchor = null;
+    if (keepPosition && (readingHistory || !wasNear)) {
       const bounds = box.getBoundingClientRect();
       const boxTop = bounds.top;
       // 用户正在看历史时只按已渲染消息做锚点，不再测量旧的实时区（可能很大且马上被替换）。
@@ -2501,7 +2543,7 @@
       for (const node of nodes) {
         const r = node.getBoundingClientRect();
         if (r.bottom > boxTop + 1) {
-          scrollAnchor = { mi: node.dataset.mi, offset: r.top - boxTop };
+          scrollAnchor = { id: node.dataset.quoteRow, mi: node.dataset.mi, offset: r.top - boxTop };
           break;
         }
       }
@@ -2600,18 +2642,18 @@
       readingHistory = false;
       lastScrollTop = box.scrollTop;
     } else {
-      const anchorNode = scrollAnchor
-        ? box.querySelector('[data-mi="' + scrollAnchor.mi + '"]')
-        : null;
       box.scrollTop = oldTop;
-      if (anchorNode) {
-        const delta = (anchorNode.getBoundingClientRect().top - box.getBoundingClientRect().top)
-          - scrollAnchor.offset;
-        box.scrollTop = Math.max(0, box.scrollTop + delta);
-      }
-      // 整段历史重建后继续保持“用户在看历史”的状态，后续状态更新不再回底
       readingHistory = true;
       lastScrollTop = box.scrollTop;
+      if (scrollAnchor) {
+        const { id, mi, offset } = scrollAnchor;
+        const node = id ? [...box.querySelectorAll('[data-mi]')].find(n =>
+          n.dataset.quoteRow === id || n.quoteRows?.includes(id)) : box.querySelector('[data-mi="' + mi + '"]');
+        if (node) {
+          readingAnchor = { node, offset, until: performance.now() + 1800 };
+          settleReadingAnchor();
+        }
+      }
     }
     rememberRenderedBase();
     scheduleProcessCollapseUpdate();
@@ -3488,7 +3530,6 @@
     const selectable = list.length > 0;
     $('#downloadsSelect').hidden = !selectable;
     $('#downloadsSelect').textContent = S.downloadSelecting ? '完成' : '多选';
-    $('#downloadsSelect').title = S.downloadSelecting ? '完成多选' : '多选';
     const note = $('#downloadsNote');
     if (S.downloadsReadFailed) {
       note.textContent = list.length ? '下载记录读取失败，显示上次读取的列表。' : '下载记录读取失败，请重试。';
@@ -5664,6 +5705,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return localImageUrl(p).replace(/&/g, '&amp;');
   }
 
+  const cleanImagePath = markup?.imagePathWithoutParams || (path => path.split(/[?#]/)[0]);
   const MARKDOWN_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif|svg|bmp)$/i;
 
   function markdownHttpImageSrc(p) {
@@ -5694,7 +5736,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       return `<img class="md-image md-image-data" src="${src}" alt="${safeAlt}" loading="lazy" decoding="async">`;
     }
     if (/^blob:/i.test(p)) return null;
-    const clean = p.replace(/^file:\/\//i, '').split(/[?#]/)[0];
+    const clean = cleanImagePath(p.replace(/^file:\/\//i, ''));
     if (!MARKDOWN_IMAGE_EXT.test(clean)) return null;
     return `<img class="md-image" src="${localImageSrc(clean)}" alt="${safeAlt}" loading="lazy" decoding="async">`;
   }
@@ -5703,8 +5745,6 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   // 模型经常在结论里直接写图片路径（尤其是行内代码，如 `D:\a\route.png`），
   // 这里把这类路径自动补成预览图，直接显示在对应段落下面。
-  const AUTO_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif|svg|bmp)$/i;
-
   /** 结论文字里的一段内容 → 本地图片路径；不是图片返回空串 */
   function autoImagePath(raw, allowRelative) {
     let p = String(raw || '').trim();
@@ -5716,12 +5756,12 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
     }
     p = p.replace(/[。，；：、,;:!?)\]}>】》）]+$/, '').trim();
-    const clean = p.split(/[?#]/)[0];
-    if (!AUTO_IMAGE_EXT.test(clean)) return '';
+    const clean = cleanImagePath(p);
+    if (!MARKDOWN_IMAGE_EXT.test(clean)) return '';
     if (/[<>{}|*"]/.test(clean)) return '';
     if (!/^(?:[A-Za-z]:[\\/]|\\\\)/.test(clean) &&
       (!allowRelative || !/[\\/]/.test(clean))) return '';
-    return p;
+    return clean;
   }
 
   function enhanceConclusionImages(root) {
@@ -5747,7 +5787,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const SENT_END = /[。！？；\n]/;
     const lastHolder = new Map();
     const absInText = /(?:[A-Za-z]:[\\/]|\\\\|\/(?:sdcard|storage\/emulated|workspace|root|tmp|opt)\/)[^\s`'"“”‘’<>|*，。；：、（）【】《》]+/g;
-    const isBareImage = s => !/[\\/]/.test(s) && AUTO_IMAGE_EXT.test(s);
+    const isBareImage = s => !/[\\/]/.test(s) && MARKDOWN_IMAGE_EXT.test(s);
     const blockOf = node => {
       const el = node && node.nodeType === 3 ? node.parentElement : node;
       return el && el.closest ? el.closest('.md-p, .md-list, blockquote, table, .md-h') : null;
@@ -5771,7 +5811,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       return /[\\/]$/.test(dir) ? dir + name : dir + sep + name;
     };
     const imageRank = p => {
-      const ext = (String(p).split(/[?#]/)[0].match(/\.([A-Za-z0-9]+)$/) || [])[1];
+      const ext = (String(p).match(/\.([A-Za-z0-9]+)$/) || [])[1];
       // 展示意图从强到弱：动图 > 矢量展示图 > 截图/渲染 > 照片/导出 > 转码图 > 原始位图
       const rank = { gif: 0, svg: 1, png: 2, jpg: 3, jpeg: 4, webp: 5, bmp: 6 };
       return rank[String(ext || '').toLowerCase()] ?? 9;
@@ -6013,7 +6053,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         const name = m[0];
         const start = m.index;
         const end = start + name.length;
-        if (!AUTO_IMAGE_EXT.test(name.split(/[?#]/)[0])) continue;
+        if (!MARKDOWN_IMAGE_EXT.test(name)) continue;
         if (abs.some(a => start < a.end && end > a.start)) continue;
         if (!isBareImage(name)) continue;
         if (!itemStartsWith(listItemText(host), name)) continue;
@@ -6113,7 +6153,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const stash = [];
     const put = html => '\u0001' + (stash.push(html) - 1) + '\u0001';
     const restore = value => value.replace(/\u0001(\d+)\u0001/g, (_, i) => stash[i] || '');
-    const emphasis = value => value.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    // 不让相邻数字间的乘号参与强调配对（如 1920*1080*3）。
+    const emphasis = value => value.replace(/(\d)\*(?=\d)/g, '$1&#42;').replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[^\w])__([^_\n]+)__(?!\w)/g, '$1<strong>$2</strong>')
       .replace(/~~([^~\n]+)~~/g, '<s>$1</s>')
       .replace(/(^|[^*])\*(?!\s)([^*\n]*[^\s*])\*(?!\*)/g, '$1<em>$2</em>')
@@ -6127,16 +6168,12 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         put,
         image: attrs => mdAllowImages ? markdownImageHtml(escapeHtml(attrs.alt || ''), attrs.src) : null,
         iframe: attrs => {
-          const src = String(attrs.src || '').trim();
-          if (!src) return null;
-          if (/^(?:[a-z][a-z0-9+.-]*:)/i.test(src) && !/^file:\/\//i.test(src)) return null;
-          if (/^\/\//.test(src)) return null;
-          const clean = src.replace(/^file:\/\//i, '').split(/[?#]/)[0];
-          if (!/\.html?$/i.test(clean)) return null;
+          const target = markup.previewTarget?.(attrs.src);
+          if (!target) return null;
           let height = parseInt(attrs.height, 10);
           if (!Number.isFinite(height) || height < 120) height = 0;
           if (height > 1200) height = 1200;
-          return `<span class="md-iframe" data-iframe-src="${escapeHtml(src)}" data-iframe-height="${height || ''}" data-iframe-title="${escapeHtml(attrs.title || '')}"></span>`;
+          return `<span class="md-iframe" data-iframe-src="${escapeHtml(target.path)}" data-iframe-suffix="${escapeHtml(target.suffix)}" data-iframe-height="${height || ''}" data-iframe-title="${escapeHtml(attrs.title || '')}"></span>`;
         }
       });
     }
@@ -6296,6 +6333,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const cache = streaming && opts.cache;
     const previous = cache?.inline;
     const next = cache ? (cache.inline = new Map()) : null;
+    // 同一文本块只保留上一帧完整的表格 HTML。标记与公式内容共同参与比较。
+    const prevTables = cache?.tables;
+    if (cache) cache.tables = null;
     const inline = line => {
       const source = cache ? keyFor(line) : line;
       // 同一公式独占一行或置于列表里时，排版模式可能不同。
@@ -6461,17 +6501,23 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const table = tableHead(i);
       if (table) {
         const { head, sep } = table;
-        const styles = markup?.tableStyles?.(sep) || [];
         const start = i;
         i += 2;
-        const rows = [];
         while (i < lines.length && lines[i].includes('|') && !startsBlock(lines[i])) {
-          const cells = splitTableRow(lines[i]);
-          if (!cells) break;
-          rows.push(cells);
+          // 只有转义或代码中的竖线不属于表格。
+          if (!lines[i].trimStart().startsWith('|') && !splitTableRow(lines[i])) break;
           i++;
         }
-        push(tableHtml(head, rows, styles, inline), 'table\0' + lines.slice(start, i).join('\n'));
+        const raw = 'table\0' + lines.slice(start, i).join('\n');
+        const expanded = keyFor(raw);
+        const key = raw === expanded ? raw : raw + '\0' + expanded;
+        let html = prevTables?.get(key);
+        if (html == null) {
+          const rows = lines.slice(start + 2, i).map(splitTableRow);
+          html = tableHtml(head, rows, markup?.tableStyles?.(sep) || [], inline);
+        }
+        if (cache) (cache.tables = cache.tables || new Map()).set(key, html);
+        blocks.push({ html, key });
         continue;
       }
 
@@ -6575,7 +6621,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           const value = match[0];
           // 普通单词由浏览器自然断行；短复合词禁止在 - / . 等位置断开。
           if (value.length < 30 && !/[-./:_]/.test(value)) continue;
-          part ||= document.createDocumentFragment();
+          if (!part) part = document.createDocumentFragment();
           if (match.index > last) part.append(str.slice(last, match.index));
           part.append(el('span', value.length >= 30 ? 'table-long-token' : 'table-token', value));
           last = match.index + value.length;
@@ -7126,6 +7172,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (node.dataset.iframeState) continue;
       node.dataset.iframeState = 'loading';
       const raw = node.dataset.iframeSrc || '';
+      const suffix = node.dataset.iframeSuffix || '';
       const title = node.dataset.iframeTitle || '';
       const height = Number(node.dataset.iframeHeight) || 0;
       try {
@@ -7143,7 +7190,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         frame.setAttribute('referrerpolicy', 'no-referrer');
         frame.setAttribute('title', info.name || title || '网页预览');
         if (height) frame.style.height = Math.min(800, Math.max(220, height)) + 'px';
-        frame.src = info.url;
+        const previewUrl = info.url + suffix;
+        frame.src = previewUrl;
         const actions = el('span', 'md-html-embed-actions');
         const expand = el('button', '', '放大');
         expand.type = 'button';
@@ -7153,7 +7201,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         };
         const reload = el('button', '', '刷新');
         reload.type = 'button';
-        reload.onclick = () => { frame.src = info.url + (info.url.includes('?') ? '&' : '?') + 'r=' + Date.now(); };
+        reload.onclick = () => { frame.src = markup.refreshPreviewUrl(previewUrl); };
         actions.append(expand, reload);
         bar.append(label, actions);
         card.append(bar, frame);
@@ -7179,8 +7227,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (copy && pre) {
         copy.onclick = async () => {
           const ok = await copyText(pre.textContent || '');
-          copy.textContent = ok ? '已复制' : '复制失败';
-          setTimeout(() => { copy.textContent = '复制'; }, 1500);
+          if (markup?.copyFeedback) markup.copyFeedback(copy, ok);
+          else toast(ok ? '已复制' : '复制失败', ok ? '' : 'err');
         };
       }
       if (wrapBtn && pre) {
@@ -7198,7 +7246,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         const slug = btn.dataset.mdAnchor || '';
         const scope = btn.closest('.txt') || root;
         const target = scope.querySelector('#md-h-' + CSS.escape(slug)) || document.getElementById('md-h-' + slug);
-        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (target) target.scrollIntoView({ behavior: TABLE_MOTION_REDUCED ? 'instant' : 'smooth', block: 'center' });
       };
     });
     root.querySelectorAll('img').forEach(img => {
@@ -7241,9 +7289,17 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (keep === keys.length && keep === prev.length) return;
     }
     // 一次分片可能同时补完上一段并开始下一段。未变前缀的公式、选区及代码换行状态都保留。
+    let enhance = true;
     if (streaming && keep && node.childElementCount === prev.length) {
-      while (node.childElementCount > keep) node.lastElementChild.remove();
-      if (keep < keys.length) node.insertAdjacentHTML('beforeend', blocks.slice(keep).map(b => b.html).join(''));
+      const tail = blocks.slice(keep).map(b => b.html).join('');
+      // 普通尾段更新不扫描已绑定的长表、代码和图片，移除表格仍要释放观察器。
+      enhance = /table-wrap|code-wrap|md-anchor-link|<img\b/.test(tail);
+      while (node.childElementCount > keep) {
+        const last = node.lastElementChild;
+        if (!enhance && tableStates.size && (last.matches('.table-wrap') || last.querySelector('.table-wrap'))) enhance = true;
+        last.remove();
+      }
+      if (tail) node.insertAdjacentHTML('beforeend', tail);
     } else {
       node.innerHTML = blocks.map(b => b.html).join('');
     }
@@ -7253,7 +7309,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       enhanceConclusionImages(node);
       layoutMarkdownImages(node);
     }
-    enhanceRendered(node);
+    if (enhance) enhanceRendered(node);
   }
 
   function formatText(text, opts = {}) {
@@ -7286,17 +7342,20 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function scheduleMarkdownRender(ref) {
     if (!ref || ref._mdTimer) return;
-    // 首段等到下一帧就显示，后续分片仍合并处理。只有空白时不占用首次绘制。
+    // 前台按帧合并；重排成本高时给手势和滚动留出余量。
     const first = !ref.textEl.firstChild && !ref._mdStarted;
     if (first && !/\S/.test(ref.text)) return;
     const paint = () => {
       ref._mdTimer = 0;
       if (!ref.textEl || !ref.textEl.isConnected) return;
       ref._mdStarted = true;
+      const started = performance.now();
       renderMarkdown(ref.textEl, ref.text, { streaming: true, cache: ref });
+      ref._mdCost = performance.now() - started;
       maybeScroll();
     };
-    ref._mdTimer = first && !document.hidden ? requestAnimationFrame(paint) : setTimeout(paint, 60);
+    const delay = document.hidden ? 60 : first ? 0 : Math.min(60, Math.ceil((ref._mdCost || 0) * 3));
+    ref._mdTimer = delay > 16 ? setTimeout(paint, delay) : requestAnimationFrame(paint);
   }
 
   async function copyText(text) {
@@ -7814,7 +7873,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (!box || !S.live?.webActivity || !S.running) return;
     // 在最后一次工具调用或插话之后定位结论，和历史页的 groupCut 一致。
     const blocks = S.live.blocks || [];
-    const start = S.live.users?.at(-1)?.afterBlocks || 0;
+    const start = S.live.users?.[S.live.users.length - 1]?.afterBlocks || 0;
     let before = null;
     const waiting = S.live.webActivity.steps?.some(s => s.native && !s.done);
     for (let i = blocks.length - 1; !waiting && i >= start && blocks[i].type === 'text'; i--) {
@@ -8002,7 +8061,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       markLiveProcessBreak();
     }
     S.liveEls.set(ev.key, built.ref);
-    if (live.webActivity && (b.type === 'tool_use' || live.blocks.at(-2)?.type !== 'text')) renderLiveWebActivity(box);
+    if (live.webActivity && (b.type === 'tool_use' || live.blocks[live.blocks.length - 2]?.type !== 'text')) renderLiveWebActivity(box);
     syncLiveCursor(box);
     maybeScroll();
   }
@@ -8227,7 +8286,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       case 'web_activity': {
         if (!S.live || (ev.turnId && S.live.turnId && ev.turnId !== S.live.turnId)) break;
         S.live.webActivity = ev.webActivity;
-        if (!ev.webActivity?.steps?.at(-1)?.native && ev.webActivity?.afterBlocks === S.live.blocks.length) {
+        const steps = ev.webActivity?.steps;
+        if (!steps?.[steps.length - 1]?.native && ev.webActivity?.afterBlocks === S.live.blocks.length) {
           markLiveProcessBreak();
         }
         renderLiveWebActivity($('#liveTurn'));
@@ -8475,8 +8535,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function mergeLiveEvents(data, events, byKey) {
     const live = data.live;
-    const blocks = live.blocks ||= [];
-    byKey ||= new Map(blocks.map(b => [b.key, b]));
+    const blocks = live.blocks || (live.blocks = []);
+    if (!byKey) byKey = new Map(blocks.map(b => [b.key, b]));
     for (const ev of events) {
       const block = byKey.get(ev.key);
       if (ev.t === 'web_activity') {
@@ -8496,7 +8556,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         const card = byKey.get('tool:' + (ev.imageCardKey || ev.toolUseId));
         if (card && ev.images?.length) card.images = ev.images;
       } else if (ev.t === 'user_echo') {
-        (live.users ||= []).push({ ...ev.message, afterBlocks: blocks.length });
+        (live.users = live.users || []).push({ ...ev.message, afterBlocks: blocks.length });
       } else if (ev.t === 'permission' || ev.t === 'permission_resolved') live.permission = S.pendingPerm;
       else if (ev.t === 'ask' || ev.t === 'ask_resolved') {
         if (ev.t === 'ask_resolved') recordAskResult(live, ev, live.ask);
@@ -9155,7 +9215,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       d.appendChild(im);
       const b = el('button', null, '×');
       b.type = 'button';
-      b.title = '移除';
+      b.title = '';
+      b.setAttribute('aria-label', '移除');
       b.onclick = () => {
         S.pendingImages.splice(i, 1);
         renderPendingImages();
@@ -9176,7 +9237,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const label = el('span', 'lbl', '引用：' + (ref.title || '未命名对话'));
       const x = el('button', null, '×');
       x.type = 'button';
-      x.title = '移除引用';
+      x.title = '';
+      x.setAttribute('aria-label', '移除引用');
       x.onclick = () => {
         S.pendingRefs = S.pendingRefs.filter(r => r.id !== ref.id);
         S.refSel.delete(ref.id);
@@ -10015,7 +10077,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const pos = mobileQuotePosition(mark, line, right, view, size, placed);
       if (block && !pos?.nearCorner && !mark.space?.isConnected) {
         needsSpace.set(mark, Math.ceil(line.height + size + 2));
-        viewportAnchor ||= { range, top: line.top };
+        if (!viewportAnchor) viewportAnchor = { range, top: line.top };
       }
       if (!pos) { btn.hidden = true; continue; }
       btn.hidden = pos.y + size <= view.top || pos.y >= view.bottom;
@@ -10140,8 +10202,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
       changed();
     }, true);
-    box.addEventListener('load', changed, true);
-    document.addEventListener('wb-math-layout', () => { changed(); maybeScroll(); });
+    box.addEventListener('load', () => { changed(); if (readingAnchor) settleReadingAnchor(); }, true);
+    document.addEventListener('wb-math-layout', () => { changed(); settleReadingAnchor(); maybeScroll(); });
     window.addEventListener('resize', changed);
     scheduleMobileQuoteMarkers();
   }
@@ -10387,6 +10449,20 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   const MAX_PENDING_FILES = 10;
   const pendingFileUploads = new WeakMap();
+  const fileCount = files => files.reduce((n, f) => n + (f.missing ? 0 : 1), 0);
+
+  function reselectAttachment(missing) {
+    const owner = S.convId;
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    if (missing.missing === 'image') picker.accept = 'image/*';
+    picker.onchange = () => {
+      if (!picker.files.length || S.convId !== owner || !S.pendingFiles.includes(missing)) return;
+      if (missing.missing === 'image') addImageFiles(picker.files, missing);
+      else addPhoneFiles(picker.files, missing);
+    };
+    picker.click();
+  }
 
   let documentSuggestions;
   function renderPendingFiles() {
@@ -10396,10 +10472,25 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     S.pendingFiles.forEach(f => {
       const chip = el('span', 'ref-chip file-chip');
       chip.title = f.path || f.name || '';
-      chip.appendChild(el('span', 'file-ic', '📄'));
-      chip.appendChild(el('span', 'lbl', f.name || '文件'));
+      if (f.missing) {
+        chip.classList.add('missing-file');
+        chip.onclick = e => {
+          if (!e.target.closest('button')) reselectAttachment(f);
+        };
+      }
+      chip.appendChild(el('span', 'file-ic', f.missing === 'image' ? '🖼' : '📄'));
+      const label = el('span', 'lbl', f.name || '文件');
+      if (f.missing) {
+        label.tabIndex = 0;
+        label.setAttribute('role', 'button');
+        label.setAttribute('aria-label', '重新选择 ' + f.name);
+        label.onkeydown = e => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); reselectAttachment(f); }
+        };
+      }
+      chip.appendChild(label);
       if (f.status) chip.appendChild(el('span', 'file-status', f.status));
-      if (window.ClaudeRefDigest?.canParseCloudFile?.(f)) {
+      if (!f.missing && window.ClaudeRefDigest?.canParseCloudFile?.(f)) {
         const toggle = el('button', 'cloud-file-toggle', f.cloud ? '✓ 云解析' : '云解析');
         toggle.type = 'button';
         toggle.title = f.cloud ? '取消云解析，保留路径引用' : '发送时上传到 DeepSeek 解析';
@@ -10416,7 +10507,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
       const x = el('button', null, '×');
       x.type = 'button';
-      x.title = '移除';
+      x.title = '';
+      x.setAttribute('aria-label', '移除');
       x.onclick = () => {
         pendingFileUploads.get(f)?.abort();
         S.pendingFiles = S.pendingFiles.filter(xf => xf.id !== f.id);
@@ -10436,25 +10528,28 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     };
   }
 
-  function addPhoneFiles(files) {
+  function addPhoneFiles(files, replace) {
     const list = [...(files || [])].filter(Boolean);
-    const room = MAX_PENDING_FILES - S.pendingFiles.length;
-    if (room <= 0) {
-      toast(`最多 ${MAX_PENDING_FILES} 个文件`, 'err');
-      return;
+    let room = MAX_PENDING_FILES - fileCount(S.pendingFiles);
+    let skipped = false;
+    for (const file of list) {
+      if (!room) { skipped = true; break; }
+      const index = replace ? S.pendingFiles.indexOf(replace)
+        : S.pendingFiles.findIndex(f => f.missing === 'file' && f.name === file.name && f.size === file.size);
+      if (index >= 0) S.pendingFiles[index] = phoneFileDraft(file);
+      else S.pendingFiles.push(phoneFileDraft(file));
+      room--;
     }
-    for (const file of list.slice(0, room)) {
-      S.pendingFiles.push(phoneFileDraft(file));
-    }
+    if (S.convId) saveDraft(S.convId);
     renderPendingFiles();
     updateSendState();
-    if (list.length > room) toast(`最多 ${MAX_PENDING_FILES} 个文件，多余的已忽略`, 'err');
+    if (skipped) toast(`最多 ${MAX_PENDING_FILES} 个文件，多余的已忽略`, 'err');
   }
 
   function addPcFiles(files) {
     let added = 0;
     for (const f of files) {
-      if (S.pendingFiles.length >= MAX_PENDING_FILES) {
+      if (fileCount(S.pendingFiles) >= MAX_PENDING_FILES) {
         toast(`最多 ${MAX_PENDING_FILES} 个文件`, 'err');
         break;
       }
@@ -10619,7 +10714,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   // 同一对话可以连续选图；发送只等待点击前已开始的批次。
   const imageBatches = new Map();
-  async function addImageFiles(files) {
+  async function addImageFiles(files, replace) {
     const convId = S.convId;
     const list = [...(files || [])].filter(f => f && /^image\//.test(f.type));
     if (!convId || !list.length) return;
@@ -10628,7 +10723,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const batch = { items: [], failed: false };
     batches.add(batch);
     try {
-      batch.done = prepareImageBatch(convId, list, batch);
+      batch.done = prepareImageBatch(convId, list, batch, replace);
       await batch.done;
     } finally {
       batches.delete(batch);
@@ -10636,7 +10731,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
   }
 
-  async function prepareImageBatch(convId, list, batch) {
+  async function prepareImageBatch(convId, list, batch, replace) {
     let skipped = 0;
     for (const file of list) {
       try {
@@ -10653,12 +10748,16 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         const draft = visible ? composerDraft() : (S.drafts.get(convId) ||
           { text: '', images: [], refs: [], files: [], quotes: [] });
         const target = long ? draft.files : draft.images;
-        if (target.length >= (long ? MAX_PENDING_FILES : MAX_PENDING_IMAGES)) {
+        if (long ? fileCount(target) >= MAX_PENDING_FILES : target.length >= MAX_PENDING_IMAGES) {
           batch.failed = true;
           if (long && visible) toast(`最多 ${MAX_PENDING_FILES} 个文件`, 'err');
           if (!long) skipped++;
           continue;
         }
+        const missing = replace ? draft.files.indexOf(replace) : draft.files.findIndex(f => f.name === item.name &&
+          (long ? f.missing === 'file' && f.size === item.size : f.missing === 'image'));
+        if (replace && missing < 0) continue;
+        if (missing >= 0) draft.files.splice(missing, 1);
         target.push(item);
         batch.items.push(item);
         storeDraft(convId, draft);
@@ -10668,6 +10767,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
             renderPendingFiles();
             toast(`长截图 ${dims.w}×${dims.h}：已按文件发送，模型会直接读取原图`);
           } else {
+            if (missing >= 0) {
+              S.pendingFiles = draft.files;
+              renderPendingFiles();
+            }
             S.pendingImages = draft.images;
             renderPendingImages();
           }
@@ -10796,6 +10899,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const sentAt = performance.now();
     const sendConvId = S.convId;
     if (!sendConvId || S.sending) return;
+    if (S.pendingFiles.some(f => f.missing)) {
+      toast('草稿里有附件需要重新选择，请点附件重选或移除后再发送', 'err');
+      return;
+    }
     const sent = composerDraft();
     const batches = [...(imageBatches.get(sendConvId) || [])];
     const { refs, quotes } = sent;
@@ -11100,6 +11207,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   function markUserScroll() {
+    readingAnchor = null;
     // 手势比已排队的贴底优先，包括刚发送时补的布局帧。
     if (scrollFrame) cancelAnimationFrame(scrollFrame);
     scrollFrame = 0;
@@ -11113,6 +11221,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       // 不再检查“是否接近底部”：过程块可能一次撑高很多，
       // 只要用户没在翻历史，就应该继续跟随到底
     } else {
+      readingAnchor = null;
       readingHistory = false;
     }
     if (scrollFrame && !force) return;

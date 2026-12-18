@@ -133,8 +133,19 @@ public class PhoneRecoveryTest {
                 return 1;
             })), "unbounded slow candidate");
             long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before);
-            check(elapsed >= 300 && elapsed < 2000, "lost 350ms comparison window");
+            check(elapsed >= 130 && elapsed < 1100, "lost bounded TTFB comparison window");
         } finally { release.countDown(); }
+        CountDownLatch slow = new CountDownLatch(1);
+        before = System.nanoTime();
+        try {
+            check("proxy".equals(PcPageProbe.withWarmProxy(() -> {
+                try { slow.await(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+                return null;
+            }, () -> "proxy")), "ready proxy lost to stalled direct");
+            check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before) < 1000, "proxy waited for direct timeout");
+            check("direct".equals(PcPageProbe.withWarmProxy(() -> "direct", () -> null)), "lost direct fallback");
+            check(PcPageProbe.withWarmProxy(() -> null, () -> null) == null, "expected original retry path");
+        } finally { slow.countDown(); }
     }
 
     private static void reinstall(Path tmp) throws Exception {

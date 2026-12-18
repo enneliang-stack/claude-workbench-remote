@@ -1051,6 +1051,7 @@ html[data-theme="light"] .img-viewer {
   -webkit-overflow-scrolling: touch;
 }
 .file-chip .file-ic { flex: 0 0 auto; font-size: 13px; }
+.file-chip.missing-file .file-status { color: var(--accent); font-weight: 600; }
 .file-chip .file-status { flex: 0 0 auto; color: var(--faint); font-size: 10px; }
 .ref-chip.file-chip .cloud-file-toggle {
   flex: none; padding: 4px 6px; border-radius: 999px; font-size: 11px;
@@ -1866,6 +1867,13 @@ body { line-height: 1.58; }
 }
 .code-wrap pre.code.wrap { white-space: pre-wrap; word-break: break-word; }
 .code-wrap .code-copy { position: static; top: auto; right: auto; }
+.code-wrap .code-copy.copy-ok { color: var(--accent); padding-inline: calc(7px - .5em); white-space: nowrap; }
+html[data-theme="light"] .code-wrap .code-copy.copy-ok { padding-inline: calc(6px - .5em); }
+@media (prefers-reduced-motion: no-preference) {
+  .code-tools button, .icon-btn, .conv-row { transition: background-color .1s ease-out, color .1s ease-out; }
+  .icon-btn:active, .conv-row:active { transition-duration: 0s; }
+  #listScreen.returning { animation: status-overview-return .1s ease-out; }
+}
 .code-wrap pre.code .diff-add { background: rgba(76, 195, 138, .13); color: #9ee2bb; }
 .code-wrap pre.code .diff-del { background: rgba(224, 118, 107, .14); color: #f0b1a8; }
 .code-wrap pre.code .diff-hunk { color: #9fc2e8; }

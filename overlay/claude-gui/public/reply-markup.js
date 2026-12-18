@@ -298,13 +298,14 @@
     if (!src.includes('\\')) return src;
     // 绝对/UNC/相对 Windows 路径中的反斜杠是分隔符，不能当成 Markdown 转义吃掉（例如 \.config、\-tool）。
     const ranges = [];
-    const pathRe = /(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/]|\.{1,2}[\\/])[^\s`'"“”‘’<>|*，。；：、（）【】《》]+/g;
+    // 允许目录内有空格；空格后独立出现的反斜杠仍按正文转义。
+    const pathRe = /(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/]|\.{1,2}[\\/])[^\r\n\u0001`'"“”‘’<>|*，。；：、（）【】《》]+/g;
     let pm;
     while ((pm = pathRe.exec(src))) ranges.push([pm.index, pm.index + pm[0].length]);
     let ri = 0;
     return src.replace(/\\([!"#$%&'*+,\-.\/:;<=>?@^_`{|}~&])/g, (whole, ch, offset) => {
       while (ri < ranges.length && ranges[ri][1] <= offset) ri++;
-      if (ranges[ri] && ranges[ri][0] <= offset) return whole;
+      if (ranges[ri] && ranges[ri][0] <= offset && !/\s/.test(src[offset - 1])) return whole;
       return put(escapeText(ch));
     });
   }
@@ -313,6 +314,26 @@
   function stripHtmlComments(text) {
     const src = String(text == null ? '' : text);
     return src.includes('<!--') ? src.replace(/<!--[\s\S]*?-->/g, '') : src;
+  }
+
+  // 文件参数和锚点只传给沙箱页面，磁盘检查只接收路径。保留文件名内部的 #。
+  function previewTarget(raw) {
+    const src = String(raw || '').trim();
+    if (/^[a-z][a-z0-9+.-]*:/i.test(src) && !/^(?:file:\/\/|[a-z]:[\\/])/i.test(src)) return null;
+    if (/^(?:\/\/|\\\\)/.test(src)) return null;
+    const m = src.match(/^(.+?\.html?)([?#].*)?$/i);
+    return m ? { path: m[1], suffix: m[2] || '' } : null;
+  }
+
+  function refreshPreviewUrl(url) {
+    const at = url.indexOf('#');
+    const page = at < 0 ? url : url.slice(0, at);
+    return page + (page.includes('?') ? '&' : '?') + 'r=' + Date.now() + (at < 0 ? '' : url.slice(at));
+  }
+
+  function imagePathWithoutParams(path) {
+    // Windows 文件名可以含 #；只清理已识别图片扩展名后的参数。
+    return path.replace(/(\.(?:png|jpe?g|webp|gif|svg|bmp))[?#].*$/i, '$1');
   }
 
   // Only http(s) and mailto links leave the workbench. Everything else stays text.
@@ -439,8 +460,14 @@
       return put(`<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${raw}</a>`);
     });
     const urlRe = /(^|[^A-Za-z0-9_/])(https?:\/\/[^\s<>"'\u0001，。；：、！？（）【】《》「」『』]+)/gi;
-    out = out.replace(urlRe, (whole, lead, raw) => {
-      const shown = trimUrlTail(raw);
+    out = out.replace(urlRe, (whole, lead, raw, index, line) => {
+      let shown = trimUrlTail(raw);
+      // 收回由外层强调产生的闭合符。没有对应开头时，星号仍属于网址。
+      const end = shown.match(/(\*{1,3}|~~)$/)?.[0];
+      if (end) {
+        const before = line.slice(line.lastIndexOf('\n', index) + 1, index + lead.length);
+        if (before.split(end).length % 2 === 0) shown = trimUrlTail(shown.slice(0, -end.length));
+      }
       if (!shown || shown.length < 9) return whole;
       const url = externalUrl(decodeEntities(shown));
       if (!url) return whole;
@@ -491,20 +518,24 @@
 
   // 历史中每条助手消息单独计数，实时快照则包含整轮的所有块。
   function webPosition(messages) {
+    function lastIndex(blocks, matches) {
+      for (let i = blocks.length - 1; i >= 0; i--) if (matches(blocks[i])) return i;
+      return -1;
+    }
     let offset = 0, position = null, fallback = 0;
     for (const m of messages) {
       const blocks = m.blocks || [];
       const web = m.webActivity;
       if (web) {
-        const last = web.steps?.at(-1);
-        const tool = last?.native ? blocks.findLastIndex(b =>
+        const last = web.steps?.[web.steps.length - 1];
+        const tool = last?.native ? lastIndex(blocks, b =>
           b.type === 'tool_use' && (b.id === last.id || b.key === 'tool:' + last.id)) : -1;
         if (tool >= 0) position = offset + tool + 1;
         else if (Number.isInteger(web.afterBlocks)) {
           position = offset + Math.max(0, Math.min(blocks.length, web.afterBlocks));
         }
         // 仅有引用的消息不能覆盖较早的实际查阅位置。
-        if (last || position == null) fallback = offset + blocks.findLastIndex(b => b.type !== 'text') + 1;
+        if (last || position == null) fallback = offset + lastIndex(blocks, b => b.type !== 'text') + 1;
       }
       offset += blocks.length;
     }
@@ -706,9 +737,20 @@ html[data-theme="light"] .wb-web a { color:#245e99 }
     }
   }
 
-  window.ReplyMarkup = { prepare, splitRow, tableStyles, replaceCodeSpans, replaceMarkdownTargets, buildWebActivity, renderWebActivity, rememberWebActivity, webPosition, askResultNode,
+  // 保持“复制”原有占位，重复点击只重置同一段反馈。
+  function copyFeedback(btn, ok) {
+    clearTimeout(btn._copyReset);
+    btn.classList.toggle('copy-ok', ok);
+    btn.textContent = ok ? '已复制' : '复制失败';
+    btn._copyReset = setTimeout(() => {
+      btn.classList.remove('copy-ok');
+      btn.textContent = '复制';
+    }, 1400);
+  }
+
+  window.ReplyMarkup = { copyFeedback, prepare, splitRow, tableStyles, replaceCodeSpans, replaceMarkdownTargets, buildWebActivity, renderWebActivity, rememberWebActivity, webPosition, askResultNode,
     decodeEntities, externalUrl, extractSafeHtml, linkifyEscaped, slugifyHeading,
-    decodeTextEntities, replaceBackslashEscapes, stripHtmlComments };
+    decodeTextEntities, replaceBackslashEscapes, stripHtmlComments, imagePathWithoutParams, previewTarget, refreshPreviewUrl };
   if (!window.customElements || customElements.get('wb-math')) return;
 
   // Local KaTeX 0.19.1 (see katex-LICENSE.txt). Load once, only when a formula is actually shown.
@@ -830,7 +872,7 @@ html[data-theme="light"] .wb-web a { color:#245e99 }
   customElements.define('wb-math', class extends HTMLElement {
     async connectedCallback() {
       if (this.shadowRoot) return;
-      engine ||= loadMath().catch(() => { engine = null; return false; });
+      if (!engine) engine = loadMath().catch(() => { engine = null; return false; });
       if (await engine && this.isConnected && !this.shadowRoot) typeset(this);
     }
   });

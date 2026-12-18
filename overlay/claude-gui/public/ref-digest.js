@@ -112,13 +112,13 @@
     if (total > 100 * 1048576) throw new Error('本次云解析文档合计超过 100 MiB，请分批发送。');
     // 本地确认框按全部附件辨认重名文件。模型只收到原文件名，不附加目录信息。
     const paths = attachments.map(f => String(f.path || f.name || '').replace(/[\r\n]/g, ' ').split(/[\\/]/));
-    const keys = paths.map(parts => parts.at(-1).toLowerCase());
+    const keys = paths.map(parts => parts[parts.length - 1].toLowerCase());
     const confirmation = names.map((name, i) => {
       const f = selected[i], key = name.toLowerCase();
       const suggested = f.cloudAdvice?.recommended && !f.cloudManual ? '（智能推荐）' : '';
       if (keys.indexOf(key) === keys.lastIndexOf(key)) return name + suggested;
       const index = attachments.indexOf(f);
-      const folder = paths[index]?.at(-2);
+      const folder = paths[index]?.[paths[index].length - 2];
       return '附件 ' + (index + 1) + ' · ' + (folder ? folder + '/' : '') + name + suggested;
     });
     return {

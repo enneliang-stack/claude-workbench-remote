@@ -129,7 +129,7 @@
     const mobile = anchor.format === 'mobile-1';
     const selectors = { md: '.md,.txt', txt: '.md,.txt', 'bubble-text': '.bubble-text,.utext', utext: '.bubble-text,.utext' };
     function endpoint(p, end) {
-      if (!Object.hasOwn(selectors, p.kind) || !Number.isSafeInteger(p.at) || p.at < 0 ||
+      if (!Object.prototype.hasOwnProperty.call(selectors, p.kind) || !Number.isSafeInteger(p.at) || p.at < 0 ||
           typeof p.before !== 'string' || typeof p.after !== 'string') return null;
       const context = p.before + p.after;
       if (!context) return null;

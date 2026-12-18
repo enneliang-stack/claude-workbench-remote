@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="/icon-180.png?v=20261127j">
 <link rel="icon" href="/icon-192.png?v=20261127j" type="image/png">
 <title>Claude Code 工作台</title>
-<link rel="stylesheet" href="/m.css?v=20261218a">
+<link rel="stylesheet" href="/m.css?v=20261219b">
 <link rel="modulepreload" href="/artifact-files.js?v=20261214f">
 </head>
 <body>
@@ -60,7 +60,7 @@
   <!-- 对话详情 -->
   <section id="chatScreen" class="screen" hidden>
     <header class="hd chat-hd">
-      <button id="backBtn" class="icon-btn back" title="返回">‹</button>
+      <button id="backBtn" class="icon-btn back" aria-label="返回">‹</button>
       <div class="chat-title-wrap">
         <div class="chat-title-row">
           <div id="chatTitle" class="chat-title">对话</div>
@@ -96,7 +96,7 @@
       <div id="pendingRefs" class="pending-refs" hidden></div>
       <div id="pendingImages" class="pending-images" hidden></div>
       <div class="composer-row">
-        <button id="attachBtn" type="button" class="attach-btn" title="添加图片" aria-label="添加图片">
+        <button id="attachBtn" type="button" class="attach-btn" title="添加图片、文件或引用" aria-label="添加图片、文件或引用">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 0 1-7-7l8.5-8.5a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3l7.5-7.5"/></svg>
         </button>
         <input id="fileInput" type="file" accept="image/*" multiple hidden>
@@ -113,7 +113,7 @@
     <div class="sheet-card">
       <header class="sheet-hd">
         <b>新对话</b>
-        <button id="sheetClose" class="icon-btn" title="关闭">×</button>
+        <button id="sheetClose" class="icon-btn" aria-label="关闭">×</button>
       </header>
       <div class="sheet-note">选择一个工作文件夹</div>
       <div id="folderList" class="folder-list"></div>
@@ -143,7 +143,7 @@
     <div class="sheet-card">
       <header class="sheet-hd">
         <b>选择工作文件夹</b>
-        <button id="folderSheetClose" class="icon-btn" title="关闭">×</button>
+        <button id="folderSheetClose" class="icon-btn" aria-label="关闭">×</button>
       </header>
       <div class="sheet-note">点文件夹进入下一级，选好位置后点底部按钮；长按 APP 新建的文件夹可删除</div>
       <div class="pc-path">
@@ -177,7 +177,7 @@
     <div class="sheet-card">
       <header class="sheet-hd">
         <b>对话设置</b>
-        <button id="settingsClose" class="icon-btn" title="关闭">×</button>
+        <button id="settingsClose" class="icon-btn" aria-label="关闭">×</button>
       </header>
       <div class="settings-body">
         <div class="set-title-line">
@@ -245,7 +245,7 @@
     <div class="sheet-card">
       <header class="sheet-hd">
         <b>添加</b>
-        <button id="attachClose" class="icon-btn" title="关闭">×</button>
+        <button id="attachClose" class="icon-btn" aria-label="关闭">×</button>
       </header>
       <label class="smart-document-pref">
         <input type="checkbox" id="smartDocumentPreference" checked>
@@ -280,7 +280,7 @@
     <div class="sheet-card">
       <header class="sheet-hd">
         <b>引用其它对话</b>
-        <button id="refClose" class="icon-btn" title="关闭">×</button>
+        <button id="refClose" class="icon-btn" aria-label="关闭">×</button>
       </header>
       <div class="sheet-note" id="refCount">未选择（最多 3 个）</div>
       <div class="ref-search"><input id="refSearch" type="search" placeholder="搜索对话" autocomplete="off" spellcheck="false"></div>
@@ -296,7 +296,7 @@
     <div class="sheet-card">
       <header class="sheet-hd">
         <b>引用电脑上的文件</b>
-        <button id="pcFileClose" class="icon-btn" title="关闭">×</button>
+        <button id="pcFileClose" class="icon-btn" aria-label="关闭">×</button>
       </header>
       <div class="pc-path">
         <button id="pcDrives" type="button" class="file-btn">磁盘</button>
@@ -317,8 +317,8 @@
         <b>已下载文件</b>
         <div class="sheet-hd-actions">
           <button id="downloadsRetry" class="sheet-hd-text-btn" type="button" hidden>重试</button>
-          <button id="downloadsSelect" class="sheet-hd-text-btn" type="button" title="多选">多选</button>
-          <button id="downloadsClose" class="icon-btn" title="关闭">×</button>
+          <button id="downloadsSelect" class="sheet-hd-text-btn" type="button">多选</button>
+          <button id="downloadsClose" class="icon-btn" aria-label="关闭">×</button>
         </div>
       </header>
       <div class="sheet-note" id="downloadsNote" role="status">文件保存在手机 App 的下载目录</div>
@@ -335,7 +335,7 @@
       <header class="sheet-hd">
         <button data-status-back class="icon-btn" type="button" aria-label="返回工作台状态" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
         <b id="statusHeadingMobile">工作台状态</b>
-        <button id="statusClose" class="icon-btn" type="button" title="关闭" aria-label="关闭">×</button>
+        <button id="statusClose" class="icon-btn" type="button" aria-label="关闭">×</button>
       </header>
       <div id="statusBody" class="status-body"></div>
     </div>
@@ -344,11 +344,11 @@
   <div id="agentSheet" class="sheet" hidden>
     <div class="sheet-card" role="dialog" aria-modal="true" aria-label="子智能体">
       <header class="sheet-hd">
-        <button id="agentBackBtn" class="icon-btn agent-back" type="button" title="返回" hidden>‹</button>
+        <button id="agentBackBtn" class="icon-btn agent-back" type="button" aria-label="返回" hidden>‹</button>
         <b id="agentSheetTitle">子智能体</b>
         <span class="agent-sheet-model" id="agentSheetModel"></span>
         <div class="sheet-hd-actions">
-          <button id="agentCloseBtn" class="icon-btn" type="button" title="关闭">×</button>
+          <button id="agentCloseBtn" class="icon-btn" type="button" aria-label="关闭">×</button>
         </div>
       </header>
       <div class="sheet-note" id="agentSheetNote"></div>
@@ -368,7 +368,7 @@
     <div class="sheet-card">
       <header class="sheet-hd">
         <b>引用至其他对话</b>
-        <button id="quoteTargetClose" class="icon-btn" title="关闭">×</button>
+        <button id="quoteTargetClose" class="icon-btn" aria-label="关闭">×</button>
       </header>
       <div class="sheet-note">只带这段原文和出处，不读取对方对话的其它内容。</div>
       <div class="ref-search"><input id="quoteTargetSearch" type="search" placeholder="搜索对话" autocomplete="off" spellcheck="false"></div>
@@ -380,7 +380,7 @@
     <div class="sheet-card diff-card">
       <header class="sheet-hd">
         <b id="diffTitle">改动</b>
-        <button id="diffClose" class="icon-btn" title="关闭">×</button>
+        <button id="diffClose" class="icon-btn" aria-label="关闭">×</button>
       </header>
       <div id="diffMeta" class="diff-meta"></div>
       <div id="diffBody" class="diff-body"></div>
@@ -391,7 +391,7 @@
     <div class="sheet-card">
       <header class="sheet-hd">
         <b id="optionTitle">选择</b>
-        <button id="optionClose" class="icon-btn" title="关闭">×</button>
+        <button id="optionClose" class="icon-btn" aria-label="关闭">×</button>
       </header>
       <div id="optionList" class="option-list"></div>
     </div>
@@ -426,11 +426,11 @@
   </div>
 </div>
 <script>window.__GUI_TOKEN__ = "__TOKEN__";</script>
-<script src="/document-recommendation.js?v=20261215r161"></script>
+<script src="/document-recommendation.js?v=20261219b"></script>
 <script src="/document-suggestions.js?v=20261215r161"></script>
-<script src="/ref-digest.js?v=20261215native"></script>
-<script src="/quote-locator.js?v=20261204-quote-sync"></script>
-<script src="/reply-markup.js?v=20261219a"></script>
-<script src="/m.js?v=20261219a" onerror="document.getElementById('pageLoadError').hidden=false"></script>
+<script src="/ref-digest.js?v=20261219b"></script>
+<script src="/quote-locator.js?v=20261219b"></script>
+<script src="/reply-markup.js?v=20261219b"></script>
+<script src="/m.js?v=20261219b" onerror="document.getElementById('pageLoadError').hidden=false"></script>
 </body>
 </html>

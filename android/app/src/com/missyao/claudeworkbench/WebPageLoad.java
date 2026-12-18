@@ -19,10 +19,18 @@ final class WebPageLoad {
 
     final boolean pc;
     boolean committed;
+    boolean scriptRequested;
     private boolean extended;
 
     WebPageLoad(boolean pc) {
         this.pc = pc;
+    }
+
+    // 慢机可能先开始读取工作台脚本，首帧提交回调才到。共用原有的一次宽限，不延长空白连接。
+    boolean allowScriptGrace() {
+        if (!pc || extended || !scriptRequested) return false;
+        extended = true;
+        return true;
     }
 
     Action check(String state, boolean atDeadline) {

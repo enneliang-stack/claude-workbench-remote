@@ -11,6 +11,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.ToLongFunction;
+import java.util.function.Supplier;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class PcPageProbe {
     private static final byte[][] MARKERS = {
@@ -30,6 +32,35 @@ final class PcPageProbe {
     }
 
     private PcPageProbe() { }
+
+    // 直连探测结束（包括全失败），或已预热的代理先验证成功时返回。
+    // 快速代理探测只读，不启动/停止代理。失败后的完整重试仍归调用方负责。
+    static String withWarmProxy(Supplier<String> direct, Supplier<String> warm) {
+        AtomicReference<String> winner = new AtomicReference<>();
+        CountDownLatch ready = new CountDownLatch(1);
+        Thread probe = new Thread(() -> {
+            try {
+                String url = warm.get();
+                if (url != null && winner.compareAndSet(null, url)) ready.countDown();
+            } catch (RuntimeException ignored) { /* 走原有回退 */ }
+        }, "pc-proxy-check");
+        Thread configured = new Thread(() -> {
+            try {
+                winner.compareAndSet(null, direct.get());
+            } finally { ready.countDown(); }
+        }, "pc-direct-check");
+        probe.setDaemon(true);
+        configured.setDaemon(true);
+        configured.start();
+        probe.start();
+        try { ready.await(); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        finally {
+            probe.interrupt();
+            configured.interrupt();
+        }
+        return winner.get();
+    }
 
     static String fastest(List<String> urls, ToLongFunction<String> probe) {
         if (urls.isEmpty()) return null;
@@ -64,8 +95,8 @@ final class PcPageProbe {
             thread.start();
         }
         try {
-            // 首个成功后最多留 350ms 比较其他地址的 TTFB。全部完成（包括全失败）就立即返回。
-            if (firstOrDone.await(4, TimeUnit.SECONDS)) done.await(350, TimeUnit.MILLISECONDS);
+            // 首个成功后最多留 180ms 比较其他地址的 TTFB。全部完成（包括全失败）就立即返回。
+            if (firstOrDone.await(4, TimeUnit.SECONDS)) done.await(180, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }

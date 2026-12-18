@@ -201,9 +201,9 @@ public class MainActivity extends Activity {
     private Uri captureUri;
     private File captureFile;
     private final List<String> pcUrls = new ArrayList<>();
-    private int pcProbeGeneration = 0;
+    private volatile int pcProbeGeneration = 0;
     private boolean pcProbing = false;
-    private String mode = "home"; // home | pc | phone
+    private volatile String mode = "home"; // home | pc | phone
     private ConnectivityManager.NetworkCallback networkCallback;
     private String lastNetworkKey = "";
     private String pcNetworkKey = "";
@@ -224,6 +224,7 @@ public class MainActivity extends Activity {
     };
     private String currentBaseHost = "";
     private volatile URL downloadOrigin;
+    private PageBridge pageBridge;
 
     URL currentDownloadOrigin() { return downloadOrigin; }
     private int phonePort = 0;
@@ -238,10 +239,7 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private WebPageLoad pageLoad;
     private final Runnable loadTimeout = () -> checkPageLoad(true);
-    private final Runnable checkTimeout = () -> {
-        LocalEngine.log(this, "电脑端页面加载超时，WebView 未响应检查");
-        showLoadError();
-    };
+    private final Runnable checkTimeout = () -> failUnlessLoadingScript("电脑端页面加载超时，WebView 未响应检查");
     private Runnable installPoll;
 
     private String pageThemeJs() {
@@ -316,7 +314,8 @@ public class MainActivity extends Activity {
         s.setSupportZoom(false);
         s.setBuiltInZoomControls(false);
         s.setDisplayZoomControls(false);
-        webView.addJavascriptInterface(new DownloadsBridge(this), "AndroidDownloads");
+        pageBridge = new PageBridge(this);
+        webView.addJavascriptInterface(pageBridge, "WorkbenchNative");
         // App 更新后清一次 WebView 缓存，避免旧的 m.js/m.css 被缓存住（新页面也带 ?v=）。
         int assetTag = LocalEngine.assetVersion();
         SharedPreferences webPrefs = getSharedPreferences("web", MODE_PRIVATE);
@@ -336,6 +335,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                pageBridge.reset();
                 restoreTableWindow();
                 // 网页内的“重新加载”也要有自己的超时和回调，不继承上次剩余时间。
                 if ("pc".equals(mode) && view.getVisibility() == View.VISIBLE
@@ -346,7 +346,17 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onLoadResource(WebView view, String url) {
+                WebPageLoad load = pageLoad;
+                if (load == null || !load.pc || load.scriptRequested || url == null) return;
+                String path = Uri.parse(url).getPath();
+                if (("/m.js".equals(path) || "/artifact-files.js".equals(path) || "/m.css".equals(path))
+                        && isWorkbenchPage()) load.scriptRequested = true;
+            }
+
+            @Override
             public void onPageCommitVisible(WebView view, String url) {
+                bindWorkbenchPage();
                 if (pageLoad != null && WebPageLoad.samePage(url, view.getUrl())) pageLoad.committed = true;
             }
 
@@ -354,10 +364,30 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 if (view.getVisibility() != View.VISIBLE || !WebPageLoad.samePage(url, view.getUrl())) return;
                 if (pageLoad != null) pageLoad.committed = true;
+                bindWorkbenchPage();
                 view.evaluateJavascript(HIDE_TIPS_JS, null);
                 view.evaluateJavascript(pageThemeJs(), null);
                 view.evaluateJavascript(RECONNECT_JS, null);
                 checkPageLoad(false);
+            }
+
+            // 系统回收或渲染进程异常退出时，失效的 WebView 不能继续使用。
+            // 回到主页，让用户主动重连；不要反复自动打开同一个异常页面。
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                if (view != webView) return true;
+                pageBridge.reset();
+                cancelLoadTimeout();
+                pcProbeGeneration++;
+                mode = "home";
+                if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
+                webView = null;
+                view.destroy();
+                if (!isFinishing() && !isDestroyed()) {
+                    Toast.makeText(MainActivity.this, "页面已中断，请重新进入工作台", Toast.LENGTH_SHORT).show();
+                    recreate();
+                }
+                return true;
             }
 
             @Override
@@ -590,10 +620,8 @@ public class MainActivity extends Activity {
 
         if (keyChanged) {
             lastNetworkKey = key;
-            if (!pcNetworkKey.isEmpty() && !key.equals(pcNetworkKey)) {
-                // 网络变了，旧 WebView 连接可能还绑在上一张网卡上；下次进电脑端时整体重建。
-                pcNetworkDirty = true;
-            }
+            // 短暂掉线后回到同一网络，不必重建页面，避免打断输入。
+            pcNetworkDirty = !pcNetworkKey.isEmpty() && !key.equals(pcNetworkKey);
             if (!resumed || !"pc".equals(mode) || "none".equals(key)
                     || pcReconnectScheduled || pcReconnecting) {
                 return;
@@ -601,7 +629,15 @@ public class MainActivity extends Activity {
             pcReconnectScheduled = true;
             handler.postDelayed(() -> {
                 pcReconnectScheduled = false;
-                if ("pc".equals(mode) && !isFinishing()) recreateForPcReconnect(false);
+                if (!"pc".equals(mode) || isFinishing() || isDestroyed()) return;
+                String current = currentNetworkKey();
+                if (!resumed || "none".equals(current)) return;
+                if (pcNetworkKey.equals(current) && !current.isEmpty()) {
+                    pcNetworkDirty = false;
+                    if (!pcProbing && errorView.getVisibility() == View.VISIBLE) openPcMode();
+                    return;
+                }
+                recreateForPcReconnect(false);
             }, 800);
             return;
         }
@@ -942,42 +978,30 @@ public class MainActivity extends Activity {
         mode = "pc";
         showLoading("正在连接电脑端…");
         final int generation = ++pcProbeGeneration;
+        final List<String> candidates = new ArrayList<>(pcUrls);
         new Thread(() -> {
-            // 代理已经在跑、或预热线程已经在连接，就不要再等网络校验。
+            // 同网段已经可用时，外网是否通过系统验证不影响局域网直连。
             Thread pw = tsPrewarmThread;
-            if (!LocalEngine.isTailscaleProxyRunning()
-                    && (pw == null || !pw.isAlive())) {
+            boolean lan = hasReachableLanCandidate(candidates);
+            if (!lan && !LocalEngine.isTailscaleProxyRunning() && (pw == null || !pw.isAlive())) {
                 waitForNetworkReady(1000);
+                lan = hasReachableLanCandidate(candidates);
             }
             final boolean tsEnabled = LocalConfig.tsEnabled(MainActivity.this)
                 && !LocalConfig.tsPcUrl(MainActivity.this).isEmpty();
-            // 配置里有同网段的局域网地址时优先直连局域网；
-            // 不再因为默认网络是蜂窝就直接跳过局域网、绕去内置 Tailscale。
-            boolean lanReachable = hasReachableLanCandidate(pcUrls);
-            // Wi-Fi 刚连上/刚从后台恢复时可能还没分配 IPv4，先等一小会儿再决定。
-            if (!lanReachable && hasPrivateLanUrl(pcUrls) && hasLanTransportWithoutIpv4()) {
-                lanReachable = waitForLanCandidate(pcUrls, 1500);
+            if (!lan && hasPrivateLanUrl(candidates) && hasLanTransportWithoutIpv4()) {
+                lan = waitForLanCandidate(candidates, 1500);
             }
-            final boolean skipLan = !lanReachable;
-            String found = null;
-
-            // 不在同一局域网（蜂窝/别人家 Wi-Fi）且启用了内置 Tailscale 时，
-            // 一边后台预热 tsnet，一边同时探测已配置的地址（例如手机另开了 Tailscale App
-            // 或地址本身可直连），谁先能用就用谁，不再先串行等内置 Tailscale 超时。
-            if (!lanReachable && tsEnabled
-                    && !LocalEngine.isTailscaleProxyRunning()) {
-                startTailscalePrewarm();
-            }
-
-            // 同时探测所有可用地址，谁先返回首字节就用谁；避免只按顺序
-            // 选中一个虽然能用、但延迟更高的地址。
-            found = probeFastestPcUrl(new ArrayList<>(pcUrls), generation, skipLan);
-
-            if (found == null && !skipLan) {
-                // 局域网地址（同网段）首次探测失败时，重试局域网和预热内置 Tailscale 并行；
-                // Wi-Fi 省电唤醒/路由切换时哪种先成功就用哪种。
-                if (tsEnabled && !LocalEngine.isTailscaleProxyRunning()) startTailscalePrewarm();
-                found = retryLanCandidates(new ArrayList<>(pcUrls), generation);
+            if (generation != pcProbeGeneration || !"pc".equals(mode)) return;
+            // 健康的同网段仍然优先，避免在家每次打开都启动代理。
+            final boolean skipLan = !lan;
+            String found = skipLan && tsEnabled
+                ? raceWarmProxy(generation, () -> probeFastestPcUrl(candidates, generation, true))
+                : probeFastestPcUrl(candidates, generation, skipLan);
+            if (found == null && lan && generation == pcProbeGeneration) {
+                found = tsEnabled
+                    ? raceWarmProxy(generation, () -> retryLanCandidates(candidates, generation))
+                    : retryLanCandidates(candidates, generation);
             }
 
             // 配置的地址都不通时，再等/启动内置 tsnet 代理（不依赖 Tailscale App）。
@@ -998,6 +1022,23 @@ public class MainActivity extends Activity {
                 showWebView(target, "pc");
             });
         }, "pc-probe").start();
+    }
+
+    private String raceWarmProxy(int generation, java.util.function.Supplier<String> direct) {
+        if (!LocalEngine.isTailscaleProxyRunning()) startTailscalePrewarm();
+        final Thread warming = tsPrewarmThread;
+        return PcPageProbe.withWarmProxy(direct, () -> {
+            try {
+                if (warming != null && warming.isAlive()) warming.join(5000);
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+            if (generation != pcProbeGeneration || !"pc".equals(mode) ||
+                    !LocalEngine.isTailscaleProxyRunning() || LocalEngine.tsDerpPolicyChanged(this)) return null;
+            String local = LocalConfig.tsLocalUrl(this);
+            return !local.isEmpty() && probePcUrl(local, 1000, 2000) ? local : null;
+        });
     }
 
     /** 内置 Tailscale 刚连上时对端路径可能还没就绪，给几次短重试。 */
@@ -1080,7 +1121,8 @@ public class MainActivity extends Activity {
     }
 
     /** 在后台提前启动内置 tsnet，和地址探测并行，省掉公网 Wi-Fi 的启动等待。 */
-    private void startTailscalePrewarm() {
+    private synchronized void startTailscalePrewarm() {
+        if (isFinishing() || isDestroyed() || LocalEngine.isTailscaleProxyRunning()) return;
         Thread old = tsPrewarmThread;
         if (old != null && old.isAlive()) return;
         Thread t = new Thread(() -> {
@@ -1111,6 +1153,7 @@ public class MainActivity extends Activity {
             if (!LocalConfig.tsEnabled(this) || LocalConfig.tsPcUrl(this).isEmpty()) return;
             if (LocalEngine.isTailscaleProxyRunning()) return;
             // 有同网段 Wi-Fi/以太网时优先 LAN，不在打开 App 时就预热 Tailscale。
+            if (hasPrivateLanUrl(pcUrls) && hasLanTransportWithoutIpv4()) return;
             boolean needTailscale = !hasReachableLanCandidate(pcUrls);
             if (!needTailscale) return;
             handler.postDelayed(this::startTailscalePrewarm, 100);
@@ -1253,8 +1296,6 @@ public class MainActivity extends Activity {
             if (cm == null) return true;
             // 不能只看 activeNetwork：官方 Tailscale App 会占 VPN 通道，
             // 活动网络可能是 100.x 的 VPN，而不是 Wi-Fi。这里单独看 Wi-Fi/以太网。
-            boolean sawLan = false;
-            boolean sawIpv4 = false;
             for (Network n : cm.getAllNetworks()) {
                 NetworkCapabilities caps = cm.getNetworkCapabilities(n);
                 if (caps == null) continue;
@@ -1262,7 +1303,6 @@ public class MainActivity extends Activity {
                         && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
                     continue;
                 }
-                sawLan = true;
                 // 主机名/.local 无法在不确定网络的情况下解析，有局域网网卡就交给短超时探测。
                 if (!numeric) return true;
                 LinkProperties lp = cm.getLinkProperties(n);
@@ -1270,16 +1310,13 @@ public class MainActivity extends Activity {
                 for (LinkAddress la : lp.getLinkAddresses()) {
                     InetAddress local = la.getAddress();
                     if (!(local instanceof Inet4Address)) continue;
-                    sawIpv4 = true;
                     int prefix = la.getPrefixLength();
                     if (prefix < 0 || prefix > 32) continue;
                     long mask = prefix == 0 ? 0L : (0xffffffffL << (32 - prefix)) & 0xffffffffL;
                     if ((ipv4ToLong(local) & mask) == (want & mask)) return true;
                 }
             }
-            // Wi-Fi/以太网还连着但还没拿到 IPv4（刚连上/正在切换）时，交给短超时探测。
-            if (sawLan && !sawIpv4) return true;
-            // 没有 Wi-Fi/以太网网卡，或网段对不上：纯蜂窝下别再白探 LAN。
+            // 未分到 IPv4 时由外层短暂等待；蜂窝或网段不匹配时跳过 LAN。
             return false;
         } catch (Exception e) {
             return true;
@@ -1308,7 +1345,7 @@ public class MainActivity extends Activity {
         return PcPageProbe.fastest(list, url -> {
             boolean lan = isPrivateLanUrl(url);
             // Wi-Fi 从后台省电唤醒时首个请求可能超过 1.5 秒；给局域网更宽裕的读取时间。
-            return PcPageProbe.latency(url, lan ? 1200 : 2000, lan ? 2500 : 2500);
+            return PcPageProbe.latency(url, lan ? 1200 : 2000, 2500);
         });
     }
 
@@ -3237,7 +3274,11 @@ public class MainActivity extends Activity {
     private int originalBarBehavior;
     private int visibleBars;
 
-    private boolean isTablePage() {
+    void bindWorkbenchPage() {
+        if (isWorkbenchPage()) webView.evaluateJavascript(pageBridge.install(webView.getUrl()), null);
+    }
+
+    private boolean isWorkbenchPage() {
         if (webView == null || !webView.isShown() || isFinishing() || isDestroyed()
                 || !("phone".equals(mode) || "pc".equals(mode))) return false;
         URL expected = downloadOrigin;
@@ -3254,11 +3295,11 @@ public class MainActivity extends Activity {
     }
 
     void setTableFullscreen(boolean open) {
-        if (!isTablePage()) return;
+        if (!isWorkbenchPage()) return;
         final int request = ++tableRequest;
         // JS 接口也能被子框架看到。仅响应顶层工作台自己已打开/关闭的预览。
         webView.evaluateJavascript(TABLE_OPEN_JS, value -> {
-            if (request != tableRequest || !isTablePage() || !Boolean.toString(open).equals(value)
+            if (request != tableRequest || !isWorkbenchPage() || !Boolean.toString(open).equals(value)
                     || tableFullscreen == open) return;
             if (!open) {
                 restoreTableWindow();
@@ -3315,6 +3356,7 @@ public class MainActivity extends Activity {
 
     private void showWebView(String url, String newMode) {
         restoreTableWindow();
+        pageBridge.reset();
         mode = newMode;
         if ("pc".equals(newMode)) {
             pcNetworkKey = currentNetworkKey();
@@ -3381,14 +3423,23 @@ public class MainActivity extends Activity {
         handler.postDelayed(loadTimeout, WebPageLoad.TIMEOUT_MS);
     }
 
+    private void failUnlessLoadingScript(String reason) {
+        if (pageLoad == null) return;
+        if (pageLoad.allowScriptGrace()) {
+            handler.postDelayed(loadTimeout, WebPageLoad.GRACE_MS);
+            return;
+        }
+        if (pageLoad.pc) LocalEngine.log(this, reason);
+        showLoadError();
+    }
+
     private void checkPageLoad(boolean atDeadline) {
         WebPageLoad load = pageLoad;
         if (load == null) return;
         if (atDeadline) {
             // 尚未提交新文档时，WebView 可能仍显示上一次的内容，不能据此判定已连接。
             if (!load.pc || !load.committed) {
-                if (load.pc) LocalEngine.log(this, "电脑端主页面加载超时，尚未收到页面");
-                showLoadError();
+                failUnlessLoadingScript("电脑端主页面加载超时，尚未收到页面");
                 return;
             }
             // 网页线程卡住时，evaluateJavascript 本身也可能不回调。
@@ -3739,6 +3790,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         restoreTableWindow();
         downloadOrigin = null;
+        if (pageBridge != null) pageBridge.reset();
         if (activeApkDownload != null) activeApkDownload.cancel();
         cancelLoadTimeout();
         pcProbeGeneration++;

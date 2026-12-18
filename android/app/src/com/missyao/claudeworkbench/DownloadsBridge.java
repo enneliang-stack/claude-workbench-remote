@@ -18,7 +18,6 @@ import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.View;
-import android.webkit.JavascriptInterface;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -72,25 +71,21 @@ public class DownloadsBridge {
     }
 
     /** 只请求当前工作台的表格横屏预览，不允许网页任意指定屏幕方向。 */
-    @JavascriptInterface
     public void setTableFullscreen(boolean open) {
         activity.runOnUiThread(() -> activity.setTableFullscreen(open));
     }
 
     /** 手机端页面右下角的「返回主页」按钮 */
-    @JavascriptInterface
     public void goHome() {
         activity.runOnUiThread(activity::showHome);
     }
 
     /** App 内远程电脑页的「重连」：让原生重新探测地址并重建 WebView。 */
-    @JavascriptInterface
     public boolean reconnectPc() {
         return activity.reconnectPcFromPage();
     }
 
     /** 电脑页同步当前可用的局域网/Tailscale 地址，供原生下次在局域网内直连。 */
-    @JavascriptInterface
     public void rememberPcUrls(String urls) {
         if (urls == null || urls.length() > 8192) return;
         activity.rememberPcUrlsFromPage(urls);
@@ -106,7 +101,6 @@ public class DownloadsBridge {
     }
 
     /** 只返回当前工作台已知会话的引用键，不扫描草稿内容或暴露其他工作台的会话列表。 */
-    @JavascriptInterface
     public String listQuoteBuckets(String ownerIds) {
         try {
             JSONArray ids = new JSONArray(ownerIds);
@@ -131,7 +125,6 @@ public class DownloadsBridge {
         }
     }
 
-    @JavascriptInterface
     public String loadDraft(String id) {
         File f = draftFile(id);
         if (f == null || !f.isFile()) return "";
@@ -149,7 +142,6 @@ public class DownloadsBridge {
         }
     }
 
-    @JavascriptInterface
     public boolean saveDraft(String id, String json) {
         File f = draftFile(id);
         if (f == null || json == null) return false;
@@ -173,7 +165,6 @@ public class DownloadsBridge {
         }
     }
 
-    @JavascriptInterface
     public void deleteDraft(String id) {
         File f = draftFile(id);
         if (f != null) {
@@ -183,29 +174,24 @@ public class DownloadsBridge {
     }
 
     /** 悬浮窗插话后，手机端页面发送成功时通知控制层恢复自动化。 */
-    @JavascriptInterface
     public void phoneSent() {
         PhoneControlServer.clearPause();
     }
 
     /** 手机端聊天页当前显示的对话；用于“任务已完成”悬浮窗在用户查看后消失。 */
-    @JavascriptInterface
     public void phoneChatVisible(String id) {
         PhoneControlServer.onPhoneChatVisible(id);
     }
 
-    @JavascriptInterface
     public void phoneChatEntered(String id) {
         PhoneControlServer.onPhoneChatEntered(id);
     }
 
-    @JavascriptInterface
     public void phoneChatHidden() {
         PhoneControlServer.onPhoneChatHidden();
     }
 
     /** 页面（手机本机或远程电脑页）上报当前任务是否在跑，用于通知栏和悬浮窗。 */
-    @JavascriptInterface
     public void taskState(String json) {
         try {
             TaskStatus.onPageState(new JSONObject(json));
@@ -216,7 +202,6 @@ public class DownloadsBridge {
     }
 
     /** 直接打开手机本机文件（/sdcard、/workspace 等），不复制到下载目录。 */
-    @JavascriptInterface
     public boolean openLocal(String path, String name) {
         final Uri uri = DownloadProvider.localUri(activity, path);
         if (uri == null) return false;
@@ -281,7 +266,6 @@ public class DownloadsBridge {
     }
 
     /** 打开手机自己的文件管理器（尽量选非 Google 的），让用户直接看到生成目录。 */
-    @JavascriptInterface
     public boolean openLocalLocation(String path) {
         String p = path == null ? "" : path.trim();
         if (p.endsWith("/") && p.length() > 1) p = p.substring(0, p.length() - 1);
@@ -412,7 +396,6 @@ public class DownloadsBridge {
     }
 
     /** 在系统文件管理器里打开 /sdcard 下的文件夹；App 私有目录会提示不可见。 */
-    @JavascriptInterface
     public boolean openLocalFolder(String path) {
         String p = path == null ? "" : path.trim();
         if (p.endsWith("/") && p.length() > 1) p = p.substring(0, p.length() - 1);
@@ -609,14 +592,12 @@ public class DownloadsBridge {
         return file.getAbsolutePath().toLowerCase(java.util.Locale.ROOT);
     }
 
-    @JavascriptInterface
     public String list() {
         // 已安装的旧版工作台页面仍需要 JSON 数组。
         String result = listOrNull();
         return result == null ? "[]" : result;
     }
 
-    @JavascriptInterface
     public String listOrNull() {
         synchronized (INDEX_LOCK) {
             try {
@@ -650,7 +631,6 @@ public class DownloadsBridge {
         }
     }
 
-    @JavascriptInterface
     public void download(String url, String source, String name) {
         final URL origin = activity.currentDownloadOrigin();
         String key = norm(source);
@@ -812,7 +792,6 @@ public class DownloadsBridge {
         }
     }
 
-    @JavascriptInterface
     public boolean open(String path) {
         File f = checkedFile(path);
         if (f == null) return false;
@@ -898,7 +877,6 @@ public class DownloadsBridge {
         return true;
     }
 
-    @JavascriptInterface
     public boolean delete(String path) {
         synchronized (INDEX_LOCK) {
             File f = checkedFile(path);

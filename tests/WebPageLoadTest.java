@@ -19,6 +19,12 @@ public final class WebPageLoadTest {
         check(initial.check("1", false) == WAIT, "duplicate finish cannot grant more time");
         check(initial.check("1", true) == FAIL, "persistent shell must end with a retry");
 
+        WebPageLoad slow = new WebPageLoad(true);
+        check(!slow.allowScriptGrace(), "no extension before receiving workbench resources");
+        slow.scriptRequested = true;
+        check(slow.allowScriptGrace(), "committing slow script");
+        check(!slow.allowScriptGrace() && slow.check("1", true) == FAIL, "must share a single grace period");
+        check(slow.check("2", true) == READY, "page ready during grace");
         WebPageLoad retry = new WebPageLoad(true);
         check(retry.check("1", true) == EXTEND, "a retry starts with a new deadline");
         check(retry.check("2", false) == READY, "a page can finish during grace");

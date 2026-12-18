@@ -1,12 +1,12 @@
 {
-  "versionCode": 285,
-  "versionName": "2.4.244",
+  "versionCode": 286,
+  "versionName": "2.4.245",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk",
   "sha256": "882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311",
   "fullVersionCode": 283,
   "fullVersionName": "2.4.242",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.244/ClaudeWorkbench-slim.apk",
-  "slimSha256": "21d1cd69e9a5a19411d61fed3a96fe30b6920c9d4c4550671c46081e7ed771ad",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.245/ClaudeWorkbench-slim.apk",
+  "slimSha256": "981894da9e636f33eee6b1c1d468662b0db051d2cfcd5c23d9d2a6b993c356f7",
   "important": false,
-  "notes": "Android 2.4.244\n\n- 手机页同步电脑端 Markdown 渲染修复：折叠块（details）闭合标签同一行后的文字不再丢失；常见 HTML 实体解码、HTML 注释隐藏，仅含注释的行不再留下空白段落。\n- 反斜杠转义（\\*、\\_、\\#、\\. 等）按字面显示，同时保护 Windows 路径里的 \\.、\\- 等分隔符；收紧单个 * / _ 的强调判定，2 * 3 * 4、_ not _ 不再被误渲染为斜体。\n- 手机页引用块支持列表、表格、标题、代码块、折叠块；***、___、- - - 分隔线正确渲染；本地图片路径带 ?query/#fragment 时按真实路径加载。\n- 手机远程模式配套电脑工作台 1.2.179，请将电脑工作台更新至 1.2.179 并重新打开。\n- 完整包基线仍为 2.4.242，已安装完整包的用户可直接更新本精简包。"
+  "notes": "Android 2.4.245\n\n- 优先直连可用的局域网。网络切换或直连重试时，已就绪的内置 Tailscale 可以提前接管连接。\n- 长对话结束、后台恢复后保持阅读位置。流式输出更及时，长表格减少重复渲染。\n- 草稿附件无法恢复时标记「需重选」，可点按重新选择或移除，避免只发出正文。\n- 预览网页仍可运行脚本，工作台原生操作仅授权给工作台主页面。WebView 渲染进程退出时可回到主页重新进入。\n- 改善旧版 WebView 兼容性，修复尺寸、网址、文件路径和图片预览显示。精简重复提示，复制反馈保持原位。\n- 连接电脑时请配合工作台 1.2.180 使用。完整包仍为 2.4.242。"
 }

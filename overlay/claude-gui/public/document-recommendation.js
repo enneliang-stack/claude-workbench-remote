@@ -180,7 +180,7 @@
           const size = Number(len[1]);
           check(size > 0 && size <= data.length && data.length - size <= 2);
           data = data.subarray(0, size);
-        } else if (data.at(-1) === 10) data = data.subarray(0, data.at(-2) === 13 ? -2 : -1);
+        } else if (data[data.length - 1] === 10) data = data.subarray(0, data[data.length - 2] === 13 ? -2 : -1);
         data = await decompress(data, false, budget);
       }
       budget -= data.length;
