@@ -949,40 +949,39 @@ public class MainActivity extends Activity {
                     && (pw == null || !pw.isAlive())) {
                 waitForNetworkReady(1000);
             }
-            final boolean cellular = isCellularNetwork();
             final boolean tsEnabled = LocalConfig.tsEnabled(MainActivity.this)
                 && !LocalConfig.tsPcUrl(MainActivity.this).isEmpty();
-            // 只要 Wi-Fi/以太网还连着、配置里有同网段的 LAN 地址，就先试局域网。
-            // 有些手机 Wi-Fi 没有成为默认网络时 activeNetwork 仍是蜂窝，
-            // 不能因此直接跳过局域网、把页面绕去内置 Tailscale。
-            final boolean lanReachable = hasReachableLanCandidate(pcUrls);
+            // 配置里有同网段的局域网地址时优先直连局域网；
+            // 不再因为默认网络是蜂窝就直接跳过局域网、绕去内置 Tailscale。
+            boolean lanReachable = hasReachableLanCandidate(pcUrls);
+            // Wi-Fi 刚连上/刚从后台恢复时可能还没分配 IPv4，先等一小会儿再决定。
+            if (!lanReachable && hasPrivateLanUrl(pcUrls) && hasLanTransportWithoutIpv4()) {
+                lanReachable = waitForLanCandidate(pcUrls, 1500);
+            }
             final boolean skipLan = !lanReachable;
             String found = null;
-            boolean builtinTried = false;
 
-            // 确认没有可用局域网时才直接启动内置 Tailscale，
-            // 不再先等 LAN + Tailscale 两次连接超时。
-            if (cellular && !lanReachable && tsEnabled) {
-                builtinTried = true;
-                LocalEngine.log(this, "没有可用局域网，使用内置 Tailscale");
-                found = startBuiltinAndProbe(generation);
-            }
-
-            // 公网/别人家 Wi-Fi：LAN 不在同网段，提前并行预热 tsproxy，
-            // 和地址探测重叠，省掉“等探测超时再启动”的 6 秒。
-            if (!cellular && !lanReachable && tsEnabled
+            // 不在同一局域网（蜂窝/别人家 Wi-Fi）且启用了内置 Tailscale 时，
+            // 一边后台预热 tsnet，一边同时探测已配置的地址（例如手机另开了 Tailscale App
+            // 或地址本身可直连），谁先能用就用谁，不再先串行等内置 Tailscale 超时。
+            if (!lanReachable && tsEnabled
                     && !LocalEngine.isTailscaleProxyRunning()) {
                 startTailscalePrewarm();
             }
 
-            if (found == null) {
-                // 同时探测所有可用地址，谁先返回首字节就用谁；避免只按顺序
-                // 选中一个虽然能用、但延迟更高的地址。
-                found = probeFastestPcUrl(new ArrayList<>(pcUrls), generation, skipLan);
+            // 同时探测所有可用地址，谁先返回首字节就用谁；避免只按顺序
+            // 选中一个虽然能用、但延迟更高的地址。
+            found = probeFastestPcUrl(new ArrayList<>(pcUrls), generation, skipLan);
+
+            if (found == null && !skipLan) {
+                // 局域网地址（同网段）首次探测失败时，重试局域网和预热内置 Tailscale 并行；
+                // Wi-Fi 省电唤醒/路由切换时哪种先成功就用哪种。
+                if (tsEnabled && !LocalEngine.isTailscaleProxyRunning()) startTailscalePrewarm();
+                found = retryLanCandidates(new ArrayList<>(pcUrls), generation);
             }
 
-            // 配置的地址都不通时，再启动内置 tsnet 代理（不依赖 Tailscale App）。
-            if (found == null && !builtinTried && tsEnabled) {
+            // 配置的地址都不通时，再等/启动内置 tsnet 代理（不依赖 Tailscale App）。
+            if (found == null && tsEnabled) {
                 LocalEngine.log(this, "配置地址都不可达，使用内置 Tailscale");
                 found = startBuiltinAndProbe(generation);
             }
@@ -1145,20 +1144,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean isCellularNetwork() {
-        try {
-            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-            if (cm == null) return false;
-            Network n = cm.getActiveNetwork();
-            if (n == null) return false;
-            NetworkCapabilities caps = cm.getNetworkCapabilities(n);
-            return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    /** 家里/局域网地址；蜂窝网络下直接跳过，不用白等连接超时。 */
+    /** 家里/局域网地址；同一局域网内优先直连，避免绕去内置 Tailscale。 */
     private boolean isPrivateLanUrl(String url) {
         try {
             String host = Uri.parse(url).getHost();
@@ -1185,6 +1171,71 @@ public class MainActivity extends Activity {
             if (isPrivateLanUrl(u) && isOnSameSubnetAs(u)) return true;
         }
         return false;
+    }
+
+    private boolean hasPrivateLanUrl(List<String> urls) {
+        for (String u : urls) {
+            if (isPrivateLanUrl(u)) return true;
+        }
+        return false;
+    }
+
+    /** 有 Wi-Fi/以太网网卡但还没拿到 IPv4 地址（刚连接/切换中）。 */
+    private boolean hasLanTransportWithoutIpv4() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            boolean sawLan = false;
+            for (Network n : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+                if (caps == null) continue;
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                    continue;
+                }
+                sawLan = true;
+                LinkProperties lp = cm.getLinkProperties(n);
+                if (lp == null) continue;
+                for (LinkAddress la : lp.getLinkAddresses()) {
+                    if (la.getAddress() instanceof Inet4Address) return false;
+                }
+            }
+            return sawLan;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private boolean waitForLanCandidate(List<String> urls, int timeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(0, timeoutMs);
+        while (true) {
+            if (hasReachableLanCandidate(urls)) return true;
+            if (System.currentTimeMillis() >= deadline) return false;
+            try {
+                Thread.sleep(150);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
+    /** 局域网地址首次探测失败后的短重试，避免偶发慢响应直接落到内置 Tailscale。 */
+    private String retryLanCandidates(List<String> urls, int generation) {
+        final List<String> lan = new ArrayList<>();
+        for (String u : urls) {
+            if (generation != pcProbeGeneration || !"pc".equals(mode)) return null;
+            if (isPrivateLanUrl(u)) lan.add(u);
+        }
+        if (lan.isEmpty()) return null;
+        LocalEngine.log(this, "局域网地址首次探测失败，正在重试");
+        try {
+            Thread.sleep(250);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        return PcPageProbe.fastest(lan, url -> PcPageProbe.latency(url, 1800, 3000));
     }
 
     private boolean isOnSameSubnetAs(String url) {
@@ -1256,7 +1307,8 @@ public class MainActivity extends Activity {
         }
         return PcPageProbe.fastest(list, url -> {
             boolean lan = isPrivateLanUrl(url);
-            return PcPageProbe.latency(url, lan ? 800 : 2000, lan ? 1500 : 2000);
+            // Wi-Fi 从后台省电唤醒时首个请求可能超过 1.5 秒；给局域网更宽裕的读取时间。
+            return PcPageProbe.latency(url, lan ? 1200 : 2000, lan ? 2500 : 2500);
         });
     }
 
@@ -1428,6 +1480,35 @@ public class MainActivity extends Activity {
             s = base;
         }
         return s;
+    }
+
+    /**
+     * 电脑页加载后从服务端拿到当前最新的局域网/Tailscale 地址并同步到这里。
+     * 用户如果当初只粘贴了 Tailscale 地址，在家连过一次后就会记住同网段局域网地址，
+     * 下次打开 App 在局域网内直接走局域网，不再启动内置 Tailscale。
+     */
+    void rememberPcUrlsFromPage(String text) {
+        if (text == null) return;
+        final List<String> urls = extractPcUrls(text);
+        if (urls.isEmpty()) return;
+        handler.post(() -> {
+            List<String> ordered = new ArrayList<>();
+            for (String u : urls) {
+                if (isPrivateLanUrl(u) && !ordered.contains(u)) ordered.add(u);
+            }
+            for (String u : urls) {
+                if (!isPrivateLanUrl(u) && !ordered.contains(u)) ordered.add(u);
+            }
+            for (String u : pcUrls) {
+                if (!ordered.contains(u)) ordered.add(u);
+            }
+            while (ordered.size() > 8) ordered.remove(ordered.size() - 1);
+            if (ordered.equals(pcUrls)) return;
+            pcUrls.clear();
+            pcUrls.addAll(ordered);
+            savePcUrls();
+            LocalEngine.log(this, "已从电脑页同步连接地址，共 " + pcUrls.size() + " 条");
+        });
     }
 
     // ---------------------------------------------------------------- 手机端

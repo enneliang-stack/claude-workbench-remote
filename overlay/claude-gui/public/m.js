@@ -1360,6 +1360,7 @@
     currentSettings = {};
     deferredRefresh = null;
     deferredBlocks = null;
+    finishedLivePending = false;
     finishingTail = null;
     S.needsHistoryRender = false;
     clearTimeout(olderPumpTimer);
@@ -1435,6 +1436,7 @@
     S.conv = null;
     S.live = null;
     deferredBlocks = null;
+    finishedLivePending = false;
     finishingTail = null;
     S.liveEls.clear();
     resetLiveProcess();
@@ -1473,6 +1475,7 @@
 
   function renderConversation(data, keepScroll = false) {
     const prevConvId = S.conv && S.conv.id;
+    const wasLive = !!S.live;
     if (snapshotIncludesTail(data)) finishingTail = null;
     S.conv = data;
     S.convId = data.id;
@@ -1481,6 +1484,10 @@
     ingestSubagentDataMobile(data.subagents || { agents: [], usageByTool: {} });
     S.live = data.live || null;
     S.running = !!data.running;
+    // 实时回合刚结束（含后台期间漏掉 run_end、回前台才确认结束）：历史刷新后必须
+    // 把露在外面的阶段总结收进过程栏，不能因为没在底部/在看历史就继续暂缓。
+    const finishedLive = !S.running && (wasLive || finishedLivePending);
+    if (finishedLive) finishedLivePending = true;
     if (updateListActivity(data.id, S.running)) {
       saveListActivity();
       renderList();
@@ -1525,11 +1532,19 @@
       scrollVelocity = 0;
       lastScrollEventAt = 0;
     }
-    // 用户正在看历史时，不重建消息 DOM：重建后位置很难完全对上，
-    // 等滚回底部（或重新打开对话）再对齐，避免结束时页面跳动
+    // 用户正在看历史/流式输出途中暂缓重建消息 DOM；但回合已经结束后，即使不在底部
+    // 也要重建一次把历史里的「过程」折叠出来，阅读历史时按锚点保持位置。
     const previewingLiveTable = activeTableView?.root?.closest('#liveTurn');
-    if (keepScroll && !previewingLiveTable && (readingHistory || !isNearBottom())) deferHistoryRender();
-    else renderMessages(!keepScroll);
+    if (finishedLive && document.hidden && !previewingLiveTable) {
+      // 后台不测量布局，等回到前台刷新时再收拢，pending 标记会保留。
+      deferHistoryRender();
+    } else if (keepScroll && !previewingLiveTable && (readingHistory || !isNearBottom()) && !finishedLive) {
+      deferHistoryRender();
+    } else if (finishedLive && !readingHistory && !previewingLiveTable) {
+      renderMessages(true);
+    } else {
+      renderMessages(!keepScroll);
+    }
     renderPanels();
     if (S.running) { syncProgressFromLive(); startLivePolling(); }
     else { setRunProgress('', ''); stopLivePolling(); }
@@ -2453,6 +2468,7 @@
   }
 
   let deferredBlocks = null;
+  let finishedLivePending = false;
   function deferHistoryRender() {
     S.needsHistoryRender = true;
     deferredBlocks = S.live ? new Map((S.live.blocks || []).map(b => [b.key, b])) : null;
@@ -2463,6 +2479,7 @@
   function renderMessages(forceBottom = false, anchor = null) {
     S.needsHistoryRender = false;
     deferredBlocks = null;
+    finishedLivePending = false;
     const box = $('#messages');
     const restoreWeb = markup?.rememberWebActivity?.(box);
     // 历史 DOM 重建后旧卡片已不存在，重新按 toolUseId / prompt 认领子代理
@@ -2476,7 +2493,8 @@
     if (keepPosition && !wasNear) {
       const bounds = box.getBoundingClientRect();
       const boxTop = bounds.top;
-      const live = box.querySelector('#liveTurn')?.getBoundingClientRect();
+      // 用户正在看历史时只按已渲染消息做锚点，不再测量旧的实时区（可能很大且马上被替换）。
+      const live = readingHistory ? null : box.querySelector('#liveTurn')?.getBoundingClientRect();
       liveVisible = !!live && live.bottom > boxTop + 1 && live.top < bounds.bottom - 1;
       // 记录第一条可见消息的位置，避免它上方的内容变化导致跳动。
       const nodes = box.querySelectorAll('[data-mi]');
@@ -5646,15 +5664,38 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return localImageUrl(p).replace(/&/g, '&amp;');
   }
 
+  const MARKDOWN_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif|svg|bmp)$/i;
+
+  function markdownHttpImageSrc(p) {
+    if (markup?.externalUrl) {
+      const url = markup.externalUrl(p);
+      return /^https?:\/\//i.test(url) ? url : '';
+    }
+    return /^https?:\/\/[^\s<>"']+$/i.test(p) ? p : '';
+  }
+
+  function markdownDataImageSrc(p) {
+    const m = String(p || '').match(/^data:image\/(png|jpe?g|gif|webp|bmp|svg\+xml)((?:;[a-z0-9.+-]+=[a-z0-9.+-]+)*);base64,([A-Za-z0-9+/=\s]+)$/i);
+    return m ? m[0] : '';
+  }
+
   function markdownImageHtml(alt, rawPath) {
     const p = inlineDestination(rawPath);
-    const safeAlt = String(alt || '').replace(/"/g, '&quot;');
+    if (!p) return null;
+    const safeAlt = String(alt || '').replace(/<[^>]*>/g, '').replace(/"/g, '&quot;');
     if (/^https?:/i.test(p)) {
-      return `<img class="md-image md-image-remote" src="${escapeHtml(p)}" alt="${safeAlt}" loading="lazy">`;
+      const src = markdownHttpImageSrc(p);
+      if (!src) return null;
+      return `<img class="md-image md-image-remote" src="${escapeHtml(src)}" alt="${safeAlt}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`;
     }
-    if (/^(data:|blob:)/i.test(p)) return null;
+    if (/^data:/i.test(p)) {
+      const src = markdownDataImageSrc(p);
+      if (!src) return null;
+      return `<img class="md-image md-image-data" src="${src}" alt="${safeAlt}" loading="lazy" decoding="async">`;
+    }
+    if (/^blob:/i.test(p)) return null;
     const clean = p.replace(/^file:\/\//i, '').split(/[?#]/)[0];
-    if (!/\.(png|jpe?g|webp|gif)$/i.test(clean)) return null;
+    if (!MARKDOWN_IMAGE_EXT.test(clean)) return null;
     return `<img class="md-image" src="${localImageSrc(p)}" alt="${safeAlt}" loading="lazy" decoding="async">`;
   }
 
@@ -5662,7 +5703,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   // 模型经常在结论里直接写图片路径（尤其是行内代码，如 `D:\a\route.png`），
   // 这里把这类路径自动补成预览图，直接显示在对应段落下面。
-  const AUTO_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif)$/i;
+  const AUTO_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif|svg|bmp)$/i;
 
   /** 结论文字里的一段内容 → 本地图片路径；不是图片返回空串 */
   function autoImagePath(raw, allowRelative) {
@@ -5687,7 +5728,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (!root) return;
     // 大多数结论不含本地图片路径，先做一次廉价判断，避免每条结论都遍历 DOM。
     // 不能带 $ 或词尾 \b：路径后面直接接下一块文字时也会漏判。
-    if (!/\.(?:png|jpe?g|webp|gif)/i.test(root.textContent || '')) return;
+    if (!/\.(?:png|jpe?g|webp|gif|svg|bmp)/i.test(root.textContent || '')) return;
     const imageScope = imageScopeFor(root.textContent || '');
     // 已经用 Markdown 语法渲染过的图片不再重复显示，也不占自动预览的 6 张上限
     const seen = new Set();
@@ -5731,7 +5772,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     };
     const imageRank = p => {
       const ext = (String(p).split(/[?#]/)[0].match(/\.([A-Za-z0-9]+)$/) || [])[1];
-      const rank = { gif: 0, png: 1, jpg: 2, jpeg: 3, webp: 4 };
+      // 展示意图从强到弱：动图 > 矢量展示图 > 截图/渲染 > 照片/导出 > 转码图 > 原始位图
+      const rank = { gif: 0, svg: 1, png: 2, jpg: 3, jpeg: 4, webp: 5, bmp: 6 };
       return rank[String(ext || '').toLowerCase()] ?? 9;
     };
 
@@ -5957,7 +5999,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const host = node.parentElement;
       if (!host || host.closest('code, pre, a, wb-math')) continue;
       const text = node.nodeValue || '';
-      if (!text || !/\.(?:png|jpe?g|webp|gif)/i.test(text)) continue;
+      if (!text || !/\.(?:png|jpe?g|webp|gif|svg|bmp)/i.test(text)) continue;
       const block = blockOf(node) || root;
       const map = textMap(block);
       const base = map.starts.get(node) || 0;
@@ -6060,8 +6102,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   const replaceCodeSpans = markup?.replaceCodeSpans ||
     ((value, render) => value.replace(/`([^`\n]+)`/g, (_, code) => render(code)));
 
-  /** 只在普通文本里处理强调，避免改写公式、代码和图片或链接的属性。 */
-  function formatInline(escaped, math) {
+  function slugifyHeading(text) {
+    if (markup?.slugifyHeading) return markup.slugifyHeading(text);
+    const plain = String(text || '').replace(/<[^>]*>/g, ' ').replace(/[`*_~]/g, '').trim().toLowerCase();
+    return plain.replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '') || 'section';
+  }
+
+  /** 只在普通文本里处理强调，避免改写公式、代码和图片或链接的属性。输入是未转义的原始文本。 */
+  function formatInline(raw, math) {
     const stash = [];
     const put = html => '\u0001' + (stash.push(html) - 1) + '\u0001';
     const restore = value => value.replace(/\u0001(\d+)\u0001/g, (_, i) => stash[i] || '');
@@ -6070,19 +6118,51 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       .replace(/~~([^~\n]+)~~/g, '<s>$1</s>')
       .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
       .replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, '$1<em>$2</em>');
-    let out = replaceCodeSpans(escaped.replace(/\u0001/g, '&#1;'), code => put(`<code>${code}</code>`));
+    let out = String(raw == null ? '' : raw).replace(/\u0001/g, '�');
+    out = replaceCodeSpans(out, code => put(`<code>${escapeHtml(code)}</code>`));
     if (math) out = math.replace(out, put);
+    if (markup?.extractSafeHtml) {
+      out = markup.extractSafeHtml(out, {
+        put,
+        image: attrs => mdAllowImages ? markdownImageHtml(escapeHtml(attrs.alt || ''), attrs.src) : null,
+        iframe: attrs => {
+          const src = String(attrs.src || '').trim();
+          if (!src) return null;
+          if (/^(?:[a-z][a-z0-9+.-]*:)/i.test(src) && !/^file:\/\//i.test(src)) return null;
+          if (/^\/\//.test(src)) return null;
+          const clean = src.replace(/^file:\/\//i, '').split(/[?#]/)[0];
+          if (!/\.html?$/i.test(clean)) return null;
+          let height = parseInt(attrs.height, 10);
+          if (!Number.isFinite(height) || height < 120) height = 0;
+          if (height > 1200) height = 1200;
+          return `<span class="md-iframe" data-iframe-src="${escapeHtml(src)}" data-iframe-height="${height || ''}" data-iframe-title="${escapeHtml(attrs.title || '')}"></span>`;
+        }
+      });
+    }
+    out = escapeHtml(out);
     out = replaceMarkdownTargets(out, (alt, p, whole) => {
       if (p.includes('\u0001')) return whole;
       const label = restore(alt).replace(/<[^>]*>/g, '');
-      const html = mdAllowImages && markdownImageHtml(label, p);
+      if (!mdAllowImages) return put(label ? `[图片：${label}]` : '[图片]');
+      const html = markdownImageHtml(label, p);
       return put(html || (label ? `[图片：${label}]` : '[图片]'));
     });
     out = replaceMarkdownTargets(out, (label, dest, whole) => {
-      const url = inlineDestination(dest);
-      if (!/^https?:\/\/[^\s\u0001]+$/i.test(url)) return whole;
-      return put(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${restore(emphasis(label))}</a>`);
+      if (dest.includes('\u0001')) return whole;
+      const target = inlineDestination(dest);
+      const external = markup?.externalUrl
+        ? markup.externalUrl(target)
+        : (/^https?:\/\/[^\s<>"'\u0001]+$/i.test(target) || /^mailto:[^\s<>"']+@[^\s<>"']+$/i.test(target) ? target : '');
+      if (external) {
+        return put(`<a href="${escapeHtml(external)}" target="_blank" rel="noopener noreferrer">${restore(emphasis(label))}</a>`);
+      }
+      if (/^#./.test(target)) {
+        const slug = slugifyHeading(target.slice(1));
+        if (slug) return put(`<button type="button" class="md-anchor-link" data-md-anchor="${escapeHtml(slug)}">${restore(emphasis(label))}</button>`);
+      }
+      return whole;
     }, false);
+    if (markup?.linkifyEscaped) out = markup.linkifyEscaped(out, put);
     if (out.includes('_')) {
       out = out.replace(/(?:https?:\/\/|[A-Za-z]:[\\/]|\\\\|\/(?:sdcard|storage|workspace|root|tmp|opt)\/)[^\s`'"“”‘’<>|*，。；：、（）【】《》\u0001]+/gi, put);
     }
@@ -6140,13 +6220,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       body = escapeHtml(code);
     }
     const label = safeLang || '代码';
+    const langClass = /^[A-Za-z0-9_+#.-]+$/.test(safeLang) ? ` class="language-${safeLang}"` : '';
     return `<div class="code-wrap"><div class="code-head">` +
       `<span class="code-lang">${escapeHtml(label)}</span>` +
       `<span class="code-tools">` +
       `<button type="button" class="code-wrap-btn" title="自动换行">换行</button>` +
       `<button type="button" class="code-copy">复制</button>` +
       `</span></div>` +
-      `<pre class="code${safeLang === 'diff' ? ' diff' : ''}" data-lang="${escapeHtml(safeLang)}"><code>${body}</code></pre></div>`;
+      `<pre class="code${safeLang === 'diff' ? ' diff' : ''}" data-lang="${escapeHtml(safeLang)}"><code${langClass}>${body}</code></pre></div>`;
   }
 
   function openingFence(line) {
@@ -6200,10 +6281,11 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function markdownBlocks(text, streaming, opts = {}) {
     const src = String(text || '').replace(/\r\n?/g, '\n');
-    const math = markup?.prepare(src);
+    const math = opts.math || markup?.prepare(src);
     mdAllowImages = opts.images !== false && !streaming;
     mdImageScope = mdAllowImages ? imageScopeFor(text) : '';
-    const lines = (math?.text ?? src).split('\n');
+    // 递归解析 details 时沿用外层公式占位映射，但正文必须来自当前传入的已遮罩文本
+    const lines = (opts.math ? src : (math?.text ?? src)).split('\n');
     if (streaming) finishStreamingLine(lines);
     // 每次识别的占位序号可能相同，缓存和块比较都要使用原始公式。
     const keyFor = value => math ? math.key(value) : value;
@@ -6214,13 +6296,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const source = cache ? keyFor(line) : line;
       // 同一公式独占一行或置于列表里时，排版模式可能不同。
       const key = source === line ? line : line + '\0' + source;
-      const html = previous?.get(key) ?? formatInline(escapeHtml(line), math);
+      const html = previous?.get(key) ?? formatInline(line, math);
       next?.set(key, html);
       return html;
     };
     const blocks = [];
     const push = (html, key) => blocks.push({ html, key: keyFor(key) });
-    const startsBlock = line => openingFence(line) || /^#{1,6}\s+|^\s*>|^\s*---+\s*$/.test(line) || listItemRe.test(line);
+    const headingCounts = opts.headingCounts || new Map();
+    const startsBlock = line => openingFence(line) || /^#{1,6}\s+|^\s*>|^\s*---+\s*$/.test(line) || listItemRe.test(line) || /^\s*<details\b/i.test(line);
     const tableHead = n => {
       if (n + 1 >= lines.length || !lines[n].includes('|')) return null;
       const sep = splitTableRow(lines[n + 1]);
@@ -6245,9 +6328,84 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         continue;
       }
 
+      // 4 空格缩进代码块：独立段落才生效；列表、引用、表格仍按原规则处理
+      if (/^(?: {4}|\t)/.test(line) && !listItemRe.test(line) && !/^\s*>\s?/.test(line) && !tableHead(i)) {
+        const body = [];
+        while (i < lines.length) {
+          const cur = lines[i];
+          if (/^(?: {4}|\t)/.test(cur)) {
+            body.push(cur.replace(/^(?: {4}|\t)/, ''));
+            i++;
+          } else if (!cur.trim()) {
+            let j = i;
+            while (j < lines.length && !lines[j].trim()) j++;
+            if (j < lines.length && /^(?: {4}|\t)/.test(lines[j])) {
+              while (i < j) { body.push(''); i++; }
+            } else break;
+          } else break;
+        }
+        while (body.length && !body[body.length - 1].trim()) body.pop();
+        const code = body.join('\n');
+        push(codeBlockHtml('', code), 'code\0i\0' + code);
+        continue;
+      }
+
+      const detailsOpen = /^\s*<details\b[^>]*>/i.exec(line);
+      if (detailsOpen) {
+        const openTag = detailsOpen[0];
+        const open = /\bopen\b/i.test(openTag);
+        const bodyLines = [];
+        let depth = 1;
+        let j = i;
+        const tagRe = /<(\/?)details\b[^>]*>/gi;
+        while (j < lines.length) {
+          const cursor = j === i ? detailsOpen[0].length : 0;
+          const cur = lines[j];
+          let cut = -1;
+          tagRe.lastIndex = cursor;
+          let tm;
+          while ((tm = tagRe.exec(cur))) {
+            if (tm[1]) depth--;
+            else depth++;
+            if (depth === 0) { cut = tm.index; break; }
+          }
+          if (cut >= 0) {
+            const before = cur.slice(cursor, cut);
+            if (before || bodyLines.length) bodyLines.push(before);
+            j++;
+            break;
+          }
+          bodyLines.push(cur.slice(cursor));
+          j++;
+        }
+        let bodyText = bodyLines.join('\n');
+        let summaryRaw = '';
+        const sum = bodyText.match(/^\s*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i);
+        if (sum) {
+          summaryRaw = sum[1].trim();
+          bodyText = bodyText.slice(sum[0].length).replace(/^\s*\n/, '');
+        }
+        const savedAllow = mdAllowImages, savedScope = mdImageScope;
+        let inner = '';
+        try {
+          inner = markdownBlocks(bodyText, false, { math, headingCounts }).map(b => b.html).join('');
+        } finally {
+          mdAllowImages = savedAllow;
+          mdImageScope = savedScope;
+        }
+        push(`<details class="md-details"${open ? ' open' : ''}><summary class="md-summary">${inline(summaryRaw || '详情')}</summary><div class="md-details-body">${inner}</div></details>`,
+          'details\0' + lines.slice(i, j).join('\n'));
+        i = j;
+        continue;
+      }
+
       const h = line.match(/^(#{1,6})\s+([\s\S]*)$/);
       if (h) {
-        push(`<div class="md-h md-h${h[1].length}">${inline(h[2])}</div>`,
+        const base = slugifyHeading(h[2]);
+        const count = (headingCounts.get(base) || 0) + 1;
+        headingCounts.set(base, count);
+        const slug = count > 1 ? base + '-' + count : base;
+        push(`<div class="md-h md-h${h[1].length}" id="md-h-${escapeHtml(slug)}">${inline(h[2])}</div>`,
           'h' + h[1].length + '\0' + h[2]);
         i++;
         continue;
@@ -6828,6 +6986,152 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
   }
 
+  const mobileVendorScripts = new Map();
+  function loadMobileVendor(src, globalName) {
+    if (window[globalName]) return Promise.resolve(window[globalName]);
+    if (!mobileVendorScripts.has(src)) {
+      mobileVendorScripts.set(src, new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = src;
+        script.onload = () => resolve(window[globalName] || null);
+        script.onerror = () => { mobileVendorScripts.delete(src); reject(new Error('加载资源失败')); };
+        document.head.appendChild(script);
+      }));
+    }
+    return mobileVendorScripts.get(src);
+  }
+
+  async function enhanceMobileCode(root) {
+    const codes = [...root.querySelectorAll('.code-wrap pre.code:not(.diff) code:not([data-highlighted])')]
+      .filter(code => {
+        const pre = code.closest('pre.code');
+        const lang = (pre?.dataset.lang || '').toLowerCase();
+        return lang && lang !== 'mermaid' && lang !== 'text' && lang !== 'plaintext' && lang !== 'txt';
+      });
+    if (!codes.length) return;
+    let hljs;
+    try { hljs = await loadMobileVendor('/highlight.min.js?v=20261218a', 'hljs'); }
+    catch { return; }
+    if (!hljs?.highlightElement) return;
+    for (const code of codes) {
+      if (!code.isConnected || code.dataset.highlighted) continue;
+      const lang = (code.closest('pre.code')?.dataset.lang || '').toLowerCase();
+      if (!hljs.getLanguage?.(lang)) { code.dataset.highlighted = 'skip'; continue; }
+      try { hljs.highlightElement(code); }
+      catch { code.dataset.highlighted = 'skip'; }
+    }
+  }
+
+  let mobileMermaidSeq = 0;
+  async function renderMobileMermaid(wrap, mermaid) {
+    const pre = wrap.querySelector(':scope > pre.code[data-lang="mermaid"]') || wrap.querySelector('pre.code');
+    const source = pre?.querySelector('code')?.textContent ?? pre?.textContent ?? '';
+    if (!pre || !source.trim()) return;
+    const id = 'mmdm-' + Date.now().toString(36) + '-' + (++mobileMermaidSeq);
+    const { svg } = await mermaid.render(id, source);
+    try { document.getElementById(id)?.remove(); document.getElementById('d' + id)?.remove(); } catch { /* ignore */ }
+    if (!wrap.isConnected) return;
+    const diagram = document.createElement('div');
+    diagram.className = 'mermaid-diagram';
+    diagram.innerHTML = svg;
+    const old = wrap.querySelector('.mermaid-diagram');
+    if (old) { old.replaceWith(diagram); return; }
+    const details = document.createElement('details');
+    details.className = 'mermaid-source';
+    const summary = document.createElement('summary');
+    summary.textContent = '查看源码';
+    pre.remove();
+    details.append(summary, pre);
+    wrap.append(diagram, details);
+    wrap.classList.add('mermaid-wrap');
+  }
+
+  async function enhanceMobileMermaid(root) {
+    const wraps = [...root.querySelectorAll('.code-wrap')].filter(wrap => {
+      const pre = wrap.querySelector(':scope > pre.code, pre.code');
+      return pre?.dataset.lang === 'mermaid' && !wrap.dataset.mermaidState;
+    });
+    if (!wraps.length) return;
+    for (const wrap of wraps) wrap.dataset.mermaidState = 'loading';
+    let mermaid;
+    try { mermaid = await loadMobileVendor('/mermaid.min.js?v=20261218a', 'mermaid'); }
+    catch {
+      for (const wrap of wraps) { wrap.dataset.mermaidState = 'error'; wrap.title = '图表库加载失败'; }
+      return;
+    }
+    if (!mermaid?.render) return;
+    try {
+      mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: 'strict',
+        theme: document.documentElement.dataset.theme === 'light' ? 'default' : 'dark',
+        fontFamily: 'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif'
+      });
+    } catch {
+      for (const wrap of wraps) wrap.dataset.mermaidState = 'error';
+      return;
+    }
+    for (const wrap of wraps) {
+      if (!wrap.isConnected) continue;
+      try {
+        await renderMobileMermaid(wrap, mermaid);
+        wrap.dataset.mermaidState = 'done';
+      } catch {
+        if (wrap.isConnected) {
+          wrap.dataset.mermaidState = 'error';
+          wrap.title = 'Mermaid 渲染失败，已显示源码';
+        }
+      }
+    }
+  }
+
+  async function enhanceMobileIframes(root) {
+    const nodes = [...root.querySelectorAll('.md-iframe[data-iframe-src]')];
+    for (const node of nodes) {
+      if (node.dataset.iframeState) continue;
+      node.dataset.iframeState = 'loading';
+      const raw = node.dataset.iframeSrc || '';
+      const title = node.dataset.iframeTitle || '';
+      const height = Number(node.dataset.iframeHeight) || 0;
+      try {
+        const info = await api('/api/html-preview', {
+          method: 'POST', body: JSON.stringify({ conv: S.convId || '', path: raw })
+        });
+        if (!node.isConnected) continue;
+        const card = el('div', 'md-html-embed');
+        const bar = el('div', 'md-html-embed-head');
+        const label = el('span', 'md-html-embed-name', info.name || title || raw);
+        label.title = info.path || raw;
+        const frame = document.createElement('iframe');
+        frame.className = 'md-html-embed-frame';
+        frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.setAttribute('title', info.name || title || '网页预览');
+        if (height) frame.style.height = Math.min(800, Math.max(220, height)) + 'px';
+        frame.src = info.url;
+        const actions = el('span', 'md-html-embed-actions');
+        const expand = el('button', '', '放大');
+        expand.type = 'button';
+        expand.onclick = () => {
+          const on = card.classList.toggle('expanded');
+          expand.textContent = on ? '还原' : '放大';
+        };
+        const reload = el('button', '', '刷新');
+        reload.type = 'button';
+        reload.onclick = () => { frame.src = info.url + (info.url.includes('?') ? '&' : '?') + 'r=' + Date.now(); };
+        actions.append(expand, reload);
+        bar.append(label, actions);
+        card.append(bar, frame);
+        node.replaceWith(card);
+      } catch (e) {
+        if (!node.isConnected) continue;
+        node.classList.add('md-iframe-failed');
+        node.textContent = '网页预览不可用' + (raw ? '：' + raw : '');
+        node.title = raw;
+      }
+    }
+  }
+
   function enhanceRendered(root) {
     if (!root) return;
     enhanceTables(root);
@@ -6852,6 +7156,16 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         };
       }
     });
+    root.querySelectorAll('button.md-anchor-link').forEach(btn => {
+      if (btn.dataset.enhanced) return;
+      btn.dataset.enhanced = '1';
+      btn.onclick = () => {
+        const slug = btn.dataset.mdAnchor || '';
+        const scope = btn.closest('.txt') || root;
+        const target = scope.querySelector('#md-h-' + CSS.escape(slug)) || document.getElementById('md-h-' + slug);
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      };
+    });
     root.querySelectorAll('img').forEach(img => {
       if (img.dataset.enhanced) return;
       img.dataset.enhanced = '1';
@@ -6863,7 +7177,21 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           openImageViewer(img.src);
         }
       };
+      if (img.classList.contains('md-image') && !img.classList.contains('md-image-auto')) {
+        img.addEventListener('error', () => {
+          if (!img.isConnected) return;
+          const alt = img.getAttribute('alt') || '';
+          const span = el('span', 'md-image-failed', alt ? `[图片加载失败：${alt}]` : '[图片加载失败]');
+          if (img.classList.contains('md-image-remote')) span.title = img.src;
+          img.replaceWith(span);
+        }, { once: true });
+      }
     });
+    if (!root._mdStreaming) {
+      enhanceMobileCode(root).catch(() => {});
+      enhanceMobileMermaid(root).catch(() => {});
+      enhanceMobileIframes(root).catch(() => {});
+    }
   }
 
   function renderMarkdown(node, text, opts = {}) {
@@ -12303,6 +12631,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
     loadBalance(false);
     refreshDownloads();
+    syncPcUrlsToApp();
 
     const m = location.hash.match(/^#c=(.+)$/);
     if (m) {
@@ -12351,8 +12680,26 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           AndroidDownloads.phoneChatEntered(S.convId || '');
         }
       }
+      syncPcUrlsToApp();
     } catch { /* 非 App 环境 */ }
   });
+
+  // 把电脑端当前检测到的连接地址（局域网优先）同步回 App；App 在局域网内可直接连接，
+  // 避免只保存过 Tailscale 地址时在家也反复启动内置 Tailscale。
+  let lastPcUrlSyncAt = 0;
+  async function syncPcUrlsToApp() {
+    if (IS_PHONE_LOCAL) return;
+    if (typeof window.AndroidDownloads?.rememberPcUrls !== 'function') return;
+    if (Date.now() - lastPcUrlSyncAt < 30000) return;
+    lastPcUrlSyncAt = Date.now();
+    try {
+      const data = await api('/api/remote', { timeout: 8000 });
+      const urls = (Array.isArray(data?.urls) ? data.urls : [])
+        .map(item => String(item?.url || '').trim()).filter(Boolean);
+      if (!data?.enabled || !urls.length) return;
+      window.AndroidDownloads.rememberPcUrls(urls.join('\n'));
+    } catch { /* 非关键同步，下次回到前台再试 */ }
+  }
 
   /** App 原生返回键统一入口：先关最上面的弹层，再退对话，最后才退页面。 */
   window.__workbenchBack = () => {

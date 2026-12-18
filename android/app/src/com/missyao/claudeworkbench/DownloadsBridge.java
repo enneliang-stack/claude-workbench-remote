@@ -89,6 +89,13 @@ public class DownloadsBridge {
         return activity.reconnectPcFromPage();
     }
 
+    /** 电脑页同步当前可用的局域网/Tailscale 地址，供原生下次在局域网内直连。 */
+    @JavascriptInterface
+    public void rememberPcUrls(String urls) {
+        if (urls == null || urls.length() > 8192) return;
+        activity.rememberPcUrlsFromPage(urls);
+    }
+
     /** 手机页草稿：按会话 id 存在 App 私有目录，和页面 origin 无关。 */
     private File draftFile(String id) {
         String safe = id == null ? "" : id.replaceAll("[^A-Za-z0-9._-]", "_");

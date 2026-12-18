@@ -11,12 +11,13 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 已发布 APK（2.4.242 精简版，2.4.242 完整版）
+## 已发布 APK（2.4.243 精简版，2.4.242 完整版）
 
 - [下载完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk)（208,663,477 字节，约 199 MiB）。首次使用手机本机环境时安装，内置 Claude Code 2.1.346、Alpine 和 47 个离线依赖。
   SHA-256 `882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311`
-- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-slim.apk)（9,302,863 字节）。适合手机本机环境已准备好的用户覆盖更新。
-  SHA-256 `5467ce4fbe2dbd71a24608882611514bd962f111db58bd4feacfb0e3f84d8080`
+- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.243/ClaudeWorkbench-slim.apk)（10,343,581 字节）。适合手机本机环境已准备好的用户覆盖更新。
+  SHA-256 `e6d4f2a5872eda0dec2409321c94bcc12f380719e2c8a9460e7a7758f3e5d7bf`
+- 2.4.243 优化局域网连接：连接过电脑后，电脑页会把当前可用的局域网地址同步到 App；在家同一 Wi-Fi 下优先直连，放宽首次探测超时并在首次失败后与内置 Tailscale 并行重试，减少启动内置 Tailscale 的等待。手机页修复回合结束后阶段总结偶尔不收进「过程」栏的问题，并同步电脑端的 Mermaid、代码高亮、SVG/BMP 图片、折叠块、任务列表、标题锚点、内联 HTML 和网页预览等 Markdown 能力。手机本机资源版本 254，配套电脑客户端 1.2.178。
 - 2.4.242（重要更新）优化检查 APP 更新和下载安装包的备用线路：移除失效的 ghfast.top，清单不再使用会缓存旧数据的 CDN，改用实测可用的 GitHub 代理、官方接口和直连；连接失败自动切换，下载后仍校验 SHA-256。手机本机资源版本 253，配套电脑客户端 1.2.172。完整包（内置环境与 Claude Code 2.1.346）同步更新至 2.4.242。
 - 2.4.241（重要更新）检查 APP 更新和下载安装包新增多条备用线路（GitHub 代理、官方接口和 CDN），连接失败时自动切换，修复部分网络下读取更新清单或下载超时。下载后仍校验 SHA-256。手机本机资源版本 253，配套电脑客户端 1.2.172。完整包（内置环境与 Claude Code 2.1.346）同步更新至 2.4.241。
 - 2.4.240（重要更新）上传附件期间移除待发文件会停止本次发送并保留草稿；切换会话后已上传的文件仍保存在原草稿中，回来发送无需重复上传。云解析准备失败后，仅为原会话仍在使用的空闲进程恢复回收计时。手机本机资源版本 253，配套电脑客户端 1.2.172。

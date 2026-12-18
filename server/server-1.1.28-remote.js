@@ -694,7 +694,21 @@ function sniffImageType(buf) {
   if (buf.length >= 3 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF) return 'image/jpeg';
   if (buf.length >= 6 && buf.slice(0, 3).toString('latin1') === 'GIF') return 'image/gif';
   if (buf.length >= 12 && buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  if (buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4D) return 'image/bmp';
+  if (sniffSvg(buf)) return 'image/svg+xml';
   return null;
+}
+
+/** SVG 是文本：跳过 BOM、XML 声明、注释和 DOCTYPE 后必须是 <svg> 根元素 */
+function sniffSvg(buf) {
+  if (!buf.length) return false;
+  let text = buf.subarray(0, Math.min(buf.length, 65536)).toString('utf8').replace(/^\uFEFF/, '');
+  for (;;) {
+    const m = text.match(/^\s*(?:<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)/i);
+    if (!m) break;
+    text = text.slice(m[0].length);
+  }
+  return /^<svg[\s>]/i.test(text);
 }
 
 const TOOL_IMAGE_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
@@ -833,8 +847,161 @@ function pruneToolImages() {
   }
 }
 
-const LOCAL_IMAGE_TYPES = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const LOCAL_IMAGE_TYPES = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.bmp']);
 const MAX_LOCAL_IMAGE_BYTES = 20 * 1024 * 1024;
+// SVG 直接在新标签打开时会变成同源顶层文档；sandbox + 禁止外部资源让脚本无法读取令牌或本地接口。
+const SVG_IMAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox";
+
+// ---------------------------------------------------------------- 本地 HTML 预览
+const PREVIEW_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+const PREVIEW_MAX_SESSIONS = 32;
+const PREVIEW_MAX_HTML_BYTES = 20 * 1024 * 1024;
+const PREVIEW_MAX_FILE_BYTES = 50 * 1024 * 1024;
+const PREVIEW_MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mp3': 'audio/mpeg',
+  '.ogg': 'audio/ogg',
+  '.wav': 'audio/wav'
+};
+const previewSessions = new Map();
+
+function prunePreviewSessions() {
+  const now = Date.now();
+  for (const [sid, item] of previewSessions) {
+    if (now - item.created > PREVIEW_SESSION_TTL_MS) previewSessions.delete(sid);
+  }
+  while (previewSessions.size >= PREVIEW_MAX_SESSIONS) {
+    previewSessions.delete(previewSessions.keys().next().value);
+  }
+}
+
+function previewInside(root, target) {
+  const norm = p => {
+    const s = path.resolve(p);
+    return IS_WIN ? s.toLowerCase() : s;
+  };
+  const r = norm(root);
+  const t = norm(target);
+  return t === r || t.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+}
+
+/** 只允许预览当前会话目录内真实存在的 .html / .htm 文件 */
+async function resolvePreviewHtml(conv, rawPath) {
+  if (!conv || !conv.cwd) throw Object.assign(new Error('会话目录不存在'), { status: 400 });
+  let raw = String(rawPath || '').trim();
+  if (raw.startsWith('<') && raw.endsWith('>')) raw = raw.slice(1, -1).trim();
+  if (!raw || raw.includes('\0')) throw Object.assign(new Error('网页路径无效'), { status: 400 });
+  if (/^file:\/\//i.test(raw)) {
+    try { raw = fileURLToPath(raw); } catch { throw Object.assign(new Error('网页路径无效'), { status: 400 }); }
+  }
+  if (process.platform === 'win32') {
+    raw = raw.replace(/\//g, '\\');
+    if (/^\\[a-zA-Z]:\\/.test(raw)) raw = raw.slice(1);
+    if (/^\\\\/.test(raw)) throw Object.assign(new Error('网页路径无效'), { status: 400 });
+  } else if (/^\/\//.test(raw)) {
+    throw Object.assign(new Error('网页路径无效'), { status: 400 });
+  }
+  let cwdReal;
+  try { cwdReal = await fsp.realpath(conv.cwd); }
+  catch { throw Object.assign(new Error('对话文件夹不存在'), { status: 404 }); }
+  const target = path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(cwdReal, raw);
+  let targetReal;
+  try { targetReal = await fsp.realpath(target); }
+  catch { throw Object.assign(new Error('网页文件不存在'), { status: 404 }); }
+  if (!previewInside(cwdReal, targetReal)) {
+    throw Object.assign(new Error('只能预览当前对话目录内的网页'), { status: 403 });
+  }
+  if (!/\.html?$/i.test(targetReal)) {
+    throw Object.assign(new Error('只能预览 HTML 网页'), { status: 415 });
+  }
+  let stat;
+  try { stat = await fsp.stat(targetReal); } catch { throw Object.assign(new Error('网页文件不存在'), { status: 404 }); }
+  if (!stat.isFile()) throw Object.assign(new Error('不是文件'), { status: 400 });
+  if (stat.size > PREVIEW_MAX_HTML_BYTES) throw Object.assign(new Error('网页文件超过 20MB'), { status: 413 });
+  const rel = path.relative(cwdReal, targetReal);
+  const relUrl = rel.split(path.sep).map(encodeURIComponent).join('/');
+  return { cwdReal, targetReal, relUrl, name: path.basename(targetReal) };
+}
+
+function createPreviewSession(info) {
+  prunePreviewSessions();
+  const sid = crypto.randomBytes(16).toString('hex');
+  previewSessions.set(sid, { root: info.cwdReal, created: Date.now() });
+  const base = '/preview/' + sid + '/';
+  return { ok: true, url: base + info.relUrl, base, name: info.name, path: info.targetReal };
+}
+
+/** 预览会话是短期能力 URL：沙箱只需要随机 sid，相对资源才能不带令牌加载 */
+async function serveHtmlPreview(req, res, url) {
+  const fail = (code, text) => {
+    res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(text);
+  };
+  if (req.method !== 'GET' && req.method !== 'HEAD') return fail(405, '不支持的请求');
+  const m = /^\/preview\/([a-f0-9]{32})(\/.*)?$/.exec(url.pathname);
+  if (!m) return fail(404, '预览不存在或已过期');
+  prunePreviewSessions();
+  const session = previewSessions.get(m[1]);
+  if (!session) return fail(404, '预览不存在或已过期');
+  let rel;
+  try { rel = decodeURIComponent(m[2] || '/'); } catch { return fail(400, '预览路径无效'); }
+  rel = rel.replace(/^\/+/, '');
+  if (rel.includes('\0') || rel.split(/[\\/]/).some(seg => seg === '..' || seg.startsWith('.'))) {
+    return fail(403, '不能预览该路径');
+  }
+  let target = path.resolve(session.root, rel.split('/').join(path.sep));
+  if (!previewInside(session.root, target)) return fail(403, '不能预览该路径');
+  let stat;
+  try { stat = await fsp.stat(target); } catch { return fail(404, '文件不存在'); }
+  if (stat.isDirectory()) {
+    target = path.join(target, 'index.html');
+    try { stat = await fsp.stat(target); } catch { return fail(404, '文件不存在'); }
+  }
+  if (!stat.isFile()) return fail(404, '文件不存在');
+  const ext = path.extname(target).toLowerCase();
+  const type = PREVIEW_MIME[ext];
+  if (!type) return fail(403, '不支持预览该文件类型');
+  if (stat.size > PREVIEW_MAX_FILE_BYTES) return fail(413, '文件过大，无法预览');
+  let real;
+  try { real = await fsp.realpath(target); } catch { return fail(404, '文件不存在'); }
+  if (!previewInside(session.root, real)) return fail(403, '不能预览该路径');
+  const headers = {
+    'content-type': type,
+    'content-length': stat.size,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer'
+  };
+  if (ext === '.html' || ext === '.htm') {
+    headers['content-security-policy'] = 'sandbox allow-scripts allow-forms allow-modals';
+  } else if (ext === '.svg') {
+    headers['content-security-policy'] = SVG_IMAGE_CSP;
+  }
+  res.writeHead(200, headers);
+  if (req.method === 'HEAD') { res.end(); return; }
+  const stream = fs.createReadStream(real);
+  stream.on('error', () => { try { res.destroy(); } catch { /* ignore */ } });
+  stream.pipe(res);
+}
 
 function resolveLocalImagePath(raw, conv) {
   let p = String(raw || '').trim();
@@ -5525,15 +5692,30 @@ async function handleApi(req, res, url) {
     catch { return json(res, { error: '读取图片失败' }, 500); }
     const type = sniffImageType(data);
     if (!type) return json(res, { error: '不是有效图片' }, 415);
-    res.writeHead(200, {
+    const imageHeaders = {
       'content-type': type,
       'content-length': data.length,
       etag,
       'cache-control': 'private, no-store',
       'x-content-type-options': 'nosniff'
-    });
+    };
+    if (type === 'image/svg+xml') imageHeaders['content-security-policy'] = SVG_IMAGE_CSP;
+    res.writeHead(200, imageHeaders);
     res.end(data);
     return;
+  }
+
+  if (p === '/api/html-preview' && req.method === 'POST') {
+    let body;
+    try { body = await readJson(req, 16384); }
+    catch { return json(res, { error: '参数无效' }, 400); }
+    const conv = lookupConv(String(body?.conv || ''));
+    if (!conv) return json(res, { error: '会话不存在' }, 404);
+    try {
+      return json(res, createPreviewSession(await resolvePreviewHtml(conv, body?.path)));
+    } catch (e) {
+      return json(res, { error: e.message || '无法预览网页' }, e.status || 400);
+    }
   }
 
   if (p === '/api/balance' && req.method === 'GET') {
@@ -6309,6 +6491,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   try {
     if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url);
+    if (url.pathname.startsWith('/preview/')) return await serveHtmlPreview(req, res, url);
     if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); res.end(); return; }
     return await serveStatic(req, res, url);
   } catch (e) {

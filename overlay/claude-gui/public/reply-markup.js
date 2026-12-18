@@ -252,6 +252,168 @@
     };
   }
 
+  const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
+  function decodeEntities(s) {
+    return String(s == null ? '' : s).replace(/&(amp|lt|gt|quot|#39);/g, (_, name) => ENTITIES[name]);
+  }
+  function escapeAttr(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  // Only http(s) and mailto links leave the workbench. Everything else stays text.
+  function externalUrl(raw) {
+    const s = String(raw || '').trim();
+    if (!s || /[\s<>"']/.test(s)) return '';
+    if (/^https?:\/\//i.test(s)) {
+      try {
+        const url = new URL(s);
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+        if (url.username || url.password) return '';
+        return url.href;
+      } catch { return ''; }
+    }
+    if (/^mailto:/i.test(s)) {
+      const address = s.slice(7).split('?')[0];
+      if (!/^[^\s@]+@[^\s@]+$/.test(address)) return '';
+      return s;
+    }
+    return '';
+  }
+
+  function parseHtmlAttrs(src) {
+    const attrs = Object.create(null);
+    const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    let match;
+    while ((match = re.exec(String(src || '')))) {
+      const name = match[1].toLowerCase();
+      if (name in attrs) continue;
+      attrs[name] = decodeEntities(match[2] ?? match[3] ?? match[4] ?? '');
+    }
+    return attrs;
+  }
+
+  /**
+   * Turn a small fixed allowlist of inline HTML into placeholders on raw text.
+   * Everything else stays literal text and is escaped by the caller afterwards.
+   * hooks: { put(html), image(attrs), iframe(attrs) } — image/iframe return HTML or null.
+   */
+  function extractSafeHtml(text, hooks) {
+    const src = String(text || '');
+    if (!src.includes('<')) return src;
+    const tagRe = /<(\/?)(br|sub|sup|img|iframe)\b((?:[^<>"']|"[^"]*"|'[^']*')*)>/gi;
+    let out = '';
+    let last = 0;
+    let match;
+    const depth = { sub: 0, sup: 0 };
+    while ((match = tagRe.exec(src))) {
+      const closing = !!match[1];
+      const name = match[2].toLowerCase();
+      const attrSrc = match[3] || '';
+      const whole = match[0];
+      if (name === 'br') {
+        if (closing || /[^\s/]/.test(attrSrc)) continue;
+        out += src.slice(last, match.index) + hooks.put('<br>');
+        last = match.index + whole.length;
+        continue;
+      }
+      if (name === 'sub' || name === 'sup') {
+        if (attrSrc.trim()) continue;
+        if (closing) {
+          if (!depth[name]) continue;
+          depth[name]--;
+        } else depth[name]++;
+        out += src.slice(last, match.index) + hooks.put(`<${closing ? '/' : ''}${name}>`);
+        last = match.index + whole.length;
+        continue;
+      }
+      if (name === 'img') {
+        if (closing) continue;
+        const attrs = parseHtmlAttrs(attrSrc);
+        const html = attrs.src && hooks.image ? hooks.image(attrs) : null;
+        if (!html) continue;
+        out += src.slice(last, match.index) + hooks.put(html);
+        last = match.index + whole.length;
+        continue;
+      }
+      if (name === 'iframe') {
+        if (closing) continue;
+        const attrs = parseHtmlAttrs(attrSrc);
+        const html = attrs.src && hooks.iframe ? hooks.iframe(attrs) : null;
+        if (!html) continue;
+        let end = match.index + whole.length;
+        if (!/\/\s*$/.test(attrSrc)) {
+          const closeRe = /<\/iframe\s*>/gi;
+          closeRe.lastIndex = end;
+          const close = closeRe.exec(src);
+          if (close) end = close.index + close[0].length;
+          else continue;
+        }
+        out += src.slice(last, match.index) + hooks.put(html);
+        last = end;
+        tagRe.lastIndex = end;
+        continue;
+      }
+    }
+    return last ? out + src.slice(last) : src;
+  }
+
+  function trimUrlTail(url) {
+    let out = url;
+    out = out.replace(/(?:&quot;|&#39;|&lt;|&gt;)+$/g, '');
+    while (/[.,;:!?，。；：、！？、]$/.test(out)) out = out.slice(0, -1);
+    for (const [open, close] of [['(', ')'], ['[', ']'], ['{', '}']]) {
+      while (out.endsWith(close)) {
+        const opens = out.split(open).length - 1;
+        const closes = out.split(close).length - 1;
+        if (closes > opens) out = out.slice(0, -1);
+        else break;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Link angle-bracket autolinks and bare URLs on escaped text.
+   * Existing Markdown links, images, code and HTML are already placeholders and stay untouched.
+   */
+  function linkifyEscaped(text, put) {
+    if (!text || !/https?:\/\/|mailto:/i.test(text)) return text;
+    let out = text.replace(/&lt;((?:https?:\/\/|mailto:)[^\s<>]+?)&gt;/gi, (whole, raw) => {
+      const url = externalUrl(decodeEntities(raw));
+      if (!url) return whole;
+      return put(`<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${raw}</a>`);
+    });
+    const urlRe = /(^|[^A-Za-z0-9_/])(https?:\/\/[^\s<>"'\u0001，。；：、！？（）【】《》「」『』]+)/gi;
+    out = out.replace(urlRe, (whole, lead, raw) => {
+      const shown = trimUrlTail(raw);
+      if (!shown || shown.length < 9) return whole;
+      const url = externalUrl(decodeEntities(shown));
+      if (!url) return whole;
+      const tail = raw.slice(shown.length);
+      return lead + put(`<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${shown}</a>`) + tail;
+    });
+    return out;
+  }
+
+  /** Heading/anchor slug shared by desktop and mobile renderers. */
+  function slugifyHeading(text) {
+    const plain = String(text || '')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/[`*_~]/g, '')
+      .trim()
+      .toLowerCase();
+    const slug = plain
+      .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    return slug || 'section';
+  }
+
   function node(tag, text, cls) {
     const el = document.createElement(tag);
     if (text) el.textContent = text;
@@ -491,7 +653,8 @@ html[data-theme="light"] .wb-web a { color:#245e99 }
     }
   }
 
-  window.ReplyMarkup = { prepare, splitRow, tableStyles, replaceCodeSpans, replaceMarkdownTargets, buildWebActivity, renderWebActivity, rememberWebActivity, webPosition, askResultNode };
+  window.ReplyMarkup = { prepare, splitRow, tableStyles, replaceCodeSpans, replaceMarkdownTargets, buildWebActivity, renderWebActivity, rememberWebActivity, webPosition, askResultNode,
+    decodeEntities, externalUrl, extractSafeHtml, linkifyEscaped, slugifyHeading };
   if (!window.customElements || customElements.get('wb-math')) return;
 
   // Local KaTeX 0.19.1 (see katex-LICENSE.txt). Load once, only when a formula is actually shown.
