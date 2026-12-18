@@ -5696,7 +5696,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (/^blob:/i.test(p)) return null;
     const clean = p.replace(/^file:\/\//i, '').split(/[?#]/)[0];
     if (!MARKDOWN_IMAGE_EXT.test(clean)) return null;
-    return `<img class="md-image" src="${localImageSrc(p)}" alt="${safeAlt}" loading="lazy" decoding="async">`;
+    return `<img class="md-image" src="${localImageSrc(clean)}" alt="${safeAlt}" loading="lazy" decoding="async">`;
   }
 
   // ------------------------------------------------------------ 结论里的本地图片
@@ -6116,11 +6116,12 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const emphasis = value => value.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[^\w])__([^_\n]+)__(?!\w)/g, '$1<strong>$2</strong>')
       .replace(/~~([^~\n]+)~~/g, '<s>$1</s>')
-      .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
-      .replace(/(^|[^\w])_([^_\n]+)_(?!\w)/g, '$1<em>$2</em>');
+      .replace(/(^|[^*])\*(?!\s)([^*\n]*[^\s*])\*(?!\*)/g, '$1<em>$2</em>')
+      .replace(/(^|[^\w])_(?!\s)([^_\n]*[^\s_])_(?!\w)/g, '$1<em>$2</em>');
     let out = String(raw == null ? '' : raw).replace(/\u0001/g, '�');
     out = replaceCodeSpans(out, code => put(`<code>${escapeHtml(code)}</code>`));
     if (math) out = math.replace(out, put);
+    if (markup?.replaceBackslashEscapes) out = markup.replaceBackslashEscapes(out, put);
     if (markup?.extractSafeHtml) {
       out = markup.extractSafeHtml(out, {
         put,
@@ -6139,6 +6140,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         }
       });
     }
+    if (markup?.stripHtmlComments) out = markup.stripHtmlComments(out);
+    if (markup?.decodeTextEntities) out = markup.decodeTextEntities(out);
     out = escapeHtml(out);
     out = replaceMarkdownTargets(out, (alt, p, whole) => {
       if (p.includes('\u0001')) return whole;
@@ -6265,6 +6268,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
   }
 
   const listItemRe = /^(\s*)([-*+]|\d{1,9}\.)\s+([\s\S]*)$/;
+  const HR_RE = /^\s*([-*_])\s*\1\s*\1[\s-*_]*$/;
 
   function listRowHtml({ level, number, group, task, body }) {
     let marker = '<span class="md-bullet">•</span>';
@@ -6303,14 +6307,16 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const blocks = [];
     const push = (html, key) => blocks.push({ html, key: keyFor(key) });
     const headingCounts = opts.headingCounts || new Map();
-    const startsBlock = line => openingFence(line) || /^#{1,6}\s+|^\s*>|^\s*---+\s*$/.test(line) || listItemRe.test(line) || /^\s*<details\b/i.test(line);
-    const tableHead = n => {
-      if (n + 1 >= lines.length || !lines[n].includes('|')) return null;
-      const sep = splitTableRow(lines[n + 1]);
+    const startsBlock = line => openingFence(line) || /^#{1,6}\s+/.test(line) || /^\s*>/.test(line) ||
+      HR_RE.test(line) || listItemRe.test(line) || /^\s*<details\b/i.test(line);
+    const tableHeadIn = (arr, n) => {
+      if (n + 1 >= arr.length || !arr[n].includes('|')) return null;
+      const sep = splitTableRow(arr[n + 1]);
       if (!sep?.length || !sep.every(c => /^:?-+:?$/.test(c))) return null;
-      const head = splitTableRow(lines[n]);
+      const head = splitTableRow(arr[n]);
       return head && { head, sep };
     };
+    const tableHead = n => tableHeadIn(lines, n);
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
@@ -6357,22 +6363,28 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         const bodyLines = [];
         let depth = 1;
         let j = i;
+        let closed = false;
+        let closingEnd = 0;
+        let trailing = '';
         const tagRe = /<(\/?)details\b[^>]*>/gi;
         while (j < lines.length) {
           const cursor = j === i ? detailsOpen[0].length : 0;
           const cur = lines[j];
           let cut = -1;
+          let closeTag = '';
           tagRe.lastIndex = cursor;
           let tm;
           while ((tm = tagRe.exec(cur))) {
             if (tm[1]) depth--;
             else depth++;
-            if (depth === 0) { cut = tm.index; break; }
+            if (depth === 0) { cut = tm.index; closeTag = tm[0]; break; }
           }
           if (cut >= 0) {
             const before = cur.slice(cursor, cut);
             if (before || bodyLines.length) bodyLines.push(before);
-            j++;
+            closingEnd = cut + closeTag.length;
+            trailing = cur.slice(closingEnd);
+            closed = true;
             break;
           }
           bodyLines.push(cur.slice(cursor));
@@ -6393,9 +6405,16 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           mdAllowImages = savedAllow;
           mdImageScope = savedScope;
         }
+        const keyLines = lines.slice(i, closed ? j + 1 : j);
+        if (closed) keyLines[keyLines.length - 1] = keyLines[keyLines.length - 1].slice(0, closingEnd);
         push(`<details class="md-details"${open ? ' open' : ''}><summary class="md-summary">${inline(summaryRaw || '详情')}</summary><div class="md-details-body">${inner}</div></details>`,
-          'details\0' + lines.slice(i, j).join('\n'));
-        i = j;
+          'details\0' + keyLines.join('\n'));
+        if (closed && trailing.trim()) {
+          lines[j] = trailing;
+          i = j;
+        } else {
+          i = closed ? j + 1 : j;
+        }
         continue;
       }
 
@@ -6411,7 +6430,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         continue;
       }
 
-      if (/^\s*---+\s*$/.test(line)) { push('<hr>', 'hr'); i++; continue; }
+      if (HR_RE.test(line)) { push('<hr>', 'hr'); i++; continue; }
 
       if (/^\s*>\s?/.test(line)) {
         const q = [];
@@ -6419,8 +6438,23 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           q.push(lines[i].replace(/^\s*>\s?/, ''));
           i++;
         }
-        push(`<blockquote>${q.map(inline).join('<br>')}</blockquote>`,
-          'q\0' + q.join('\n'));
+        const qText = q.join('\n');
+        const structured = q.some((l, idx) =>
+          openingFence(l) || /^#{1,6}\s+/.test(l) || /^(?: {4}|\t)/.test(l) || listItemRe.test(l) ||
+          /^\s*<details\b/i.test(l) || HR_RE.test(l) || /^\s*>\s?/.test(l) || !!tableHeadIn(q, idx));
+        if (structured) {
+          const savedAllow = mdAllowImages, savedScope = mdImageScope;
+          let inner = '';
+          try {
+            inner = markdownBlocks(qText, streaming, { math, headingCounts }).map(b => b.html).join('');
+          } finally {
+            mdAllowImages = savedAllow;
+            mdImageScope = savedScope;
+          }
+          push(`<blockquote>${inner}</blockquote>`, 'q\0' + qText);
+        } else {
+          push(`<blockquote>${q.map(inline).join('<br>')}</blockquote>`, 'q\0' + qText);
+        }
         continue;
       }
 
@@ -6483,7 +6517,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         i++;
       }
       if (!para.length) { para.push(line); i++; }
-      push(`<div class="md-p">${para.map(inline).join('<br>')}</div>`,
+      const paraHtml = para.map(inline).join('<br>');
+      if (paraHtml) push(`<div class="md-p">${paraHtml}</div>`,
         'p\0' + para.join('\n'));
     }
     return blocks;

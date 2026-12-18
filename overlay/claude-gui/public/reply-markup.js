@@ -262,6 +262,59 @@
     }[c]));
   }
 
+  const TEXT_ENTITIES = {
+    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0',
+    ensp: '\u2002', emsp: '\u2003', thinsp: '\u2009',
+    mdash: '\u2014', ndash: '\u2013', hellip: '\u2026', middot: '\u00b7',
+    copy: '\u00a9', reg: '\u00ae', trade: '\u2122', times: '\u00d7', divide: '\u00f7',
+    plusmn: '\u00b1', deg: '\u00b0', le: '\u2264', ge: '\u2265', ne: '\u2260',
+    rarr: '\u2192', larr: '\u2190', uarr: '\u2191', darr: '\u2193', harr: '\u2194',
+    check: '\u2713', cross: '\u2717', bull: '\u2022',
+    laquo: '\u00ab', raquo: '\u00bb', lsquo: '\u2018', rsquo: '\u2019',
+    ldquo: '\u201c', rdquo: '\u201d', sect: '\u00a7', para: '\u00b6'
+  };
+
+  /** 解码结论正文里的 HTML 实体（只处理常见命名实体和合法数字实体，安全转义交给调用方）。 */
+  function decodeTextEntities(s) {
+    const src = String(s == null ? '' : s);
+    if (!src.includes('&')) return src;
+    return src.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));/g,
+      (whole, dec, hex, name) => {
+        if (dec != null || hex != null) {
+          const n = dec != null ? Number(dec) : parseInt(hex, 16);
+          if (!Number.isFinite(n) || n <= 0 || n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)) return whole;
+          return String.fromCodePoint(n);
+        }
+        return Object.prototype.hasOwnProperty.call(TEXT_ENTITIES, name) ? TEXT_ENTITIES[name] : whole;
+      });
+  }
+
+  /**
+   * CommonMark 风格的反斜杠转义。跳过 ()[] 以保留 \(..\) / \[..\] 公式和未闭合公式原文，
+   * 跳过 \\ 以保留 Windows 路径；转成占位符，避免后续被强调、HTML 或自动链接再次解释。
+   */
+  function replaceBackslashEscapes(text, put) {
+    const src = String(text == null ? '' : text);
+    if (!src.includes('\\')) return src;
+    // 绝对/UNC/相对 Windows 路径中的反斜杠是分隔符，不能当成 Markdown 转义吃掉（例如 \.config、\-tool）。
+    const ranges = [];
+    const pathRe = /(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/]|\.{1,2}[\\/])[^\s`'"“”‘’<>|*，。；：、（）【】《》]+/g;
+    let pm;
+    while ((pm = pathRe.exec(src))) ranges.push([pm.index, pm.index + pm[0].length]);
+    let ri = 0;
+    return src.replace(/\\([!"#$%&'*+,\-.\/:;<=>?@^_`{|}~&])/g, (whole, ch, offset) => {
+      while (ri < ranges.length && ranges[ri][1] <= offset) ri++;
+      if (ranges[ri] && ranges[ri][0] <= offset) return whole;
+      return put(escapeText(ch));
+    });
+  }
+
+  /** Markdown 正文里的 HTML 注释不显示。 */
+  function stripHtmlComments(text) {
+    const src = String(text == null ? '' : text);
+    return src.includes('<!--') ? src.replace(/<!--[\s\S]*?-->/g, '') : src;
+  }
+
   // Only http(s) and mailto links leave the workbench. Everything else stays text.
   function externalUrl(raw) {
     const s = String(raw || '').trim();
@@ -654,7 +707,8 @@ html[data-theme="light"] .wb-web a { color:#245e99 }
   }
 
   window.ReplyMarkup = { prepare, splitRow, tableStyles, replaceCodeSpans, replaceMarkdownTargets, buildWebActivity, renderWebActivity, rememberWebActivity, webPosition, askResultNode,
-    decodeEntities, externalUrl, extractSafeHtml, linkifyEscaped, slugifyHeading };
+    decodeEntities, externalUrl, extractSafeHtml, linkifyEscaped, slugifyHeading,
+    decodeTextEntities, replaceBackslashEscapes, stripHtmlComments };
   if (!window.customElements || customElements.get('wb-math')) return;
 
   // Local KaTeX 0.19.1 (see katex-LICENSE.txt). Load once, only when a formula is actually shown.

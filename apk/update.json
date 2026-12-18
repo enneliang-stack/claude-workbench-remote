@@ -1,12 +1,12 @@
 {
-  "versionCode": 284,
-  "versionName": "2.4.243",
+  "versionCode": 285,
+  "versionName": "2.4.244",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk",
   "sha256": "882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311",
   "fullVersionCode": 283,
   "fullVersionName": "2.4.242",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.243/ClaudeWorkbench-slim.apk",
-  "slimSha256": "e6d4f2a5872eda0dec2409321c94bcc12f380719e2c8a9460e7a7758f3e5d7bf",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.244/ClaudeWorkbench-slim.apk",
+  "slimSha256": "21d1cd69e9a5a19411d61fed3a96fe30b6920c9d4c4550671c46081e7ed771ad",
   "important": false,
-  "notes": "Android 2.4.243\n\n- 优化局域网连接：连接过电脑后，电脑页会把当前可用的局域网地址同步到 App；在家同一 Wi-Fi 下优先直连，放宽首次探测超时，并在首次失败后与内置 Tailscale 并行重试，Wi-Fi 刚连上尚未拿到地址时稍等再判断，减少启动内置 Tailscale 的等待。\n- 手机页修复回合结束后阶段总结/大纲偶尔不收进「过程」栏的问题：任务结束或从后台恢复确认完成后，即使正在看历史也会收进过程栏并保持当前阅读位置。\n- 手机页同步电脑端 Markdown 渲染增强：Mermaid 图表、代码高亮、SVG/BMP 图片、details 折叠块、任务列表、标题锚点跳转、内联 HTML 和 HTML 网页预览；手机本机服务端同步支持 SVG/BMP 本地图和网页预览接口。\n- 手机远程模式配套电脑工作台 1.2.178，请将电脑工作台更新至 1.2.178 并重新打开。\n- 完整包基线仍为 2.4.242，已安装完整包的用户可直接更新本精简包。"
+  "notes": "Android 2.4.244\n\n- 手机页同步电脑端 Markdown 渲染修复：折叠块（details）闭合标签同一行后的文字不再丢失；常见 HTML 实体解码、HTML 注释隐藏，仅含注释的行不再留下空白段落。\n- 反斜杠转义（\\*、\\_、\\#、\\. 等）按字面显示，同时保护 Windows 路径里的 \\.、\\- 等分隔符；收紧单个 * / _ 的强调判定，2 * 3 * 4、_ not _ 不再被误渲染为斜体。\n- 手机页引用块支持列表、表格、标题、代码块、折叠块；***、___、- - - 分隔线正确渲染；本地图片路径带 ?query/#fragment 时按真实路径加载。\n- 手机远程模式配套电脑工作台 1.2.179，请将电脑工作台更新至 1.2.179 并重新打开。\n- 完整包基线仍为 2.4.242，已安装完整包的用户可直接更新本精简包。"
 }
