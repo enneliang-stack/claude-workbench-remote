@@ -48,6 +48,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -651,6 +652,26 @@ public class DownloadsBridge {
         }, "workbench-download").start();
     }
 
+    /** 图片查看器长按保存：把 data URL 或 http(s) 图片地址保存到手机相册。 */
+    public void saveImage(String source) {
+        final URL origin = activity.currentDownloadOrigin();
+        new Thread(() -> {
+            boolean ok = false;
+            String message;
+            try {
+                byte[] data = ImageSaver.load(origin, source);
+                String mime = ImageSaver.sniffImageType(data);
+                if (mime == null) throw new IOException("不是有效的图片");
+                boolean gallery = ImageSaver.save(activity, data, mime, new Date());
+                ok = true;
+                message = gallery ? "已保存到相册" : "已保存到 App 图片目录（开启存储权限后可存入相册）";
+            } catch (Exception e) {
+                message = e.getMessage() == null || e.getMessage().isEmpty() ? "保存失败" : e.getMessage();
+            }
+            notifyImageSaved(ok, message);
+        }, "workbench-save-image").start();
+    }
+
     private void downloadInternal(URL origin, String url, String source, String name) throws Exception {
         HttpURLConnection conn = null;
         File part = null;
@@ -916,13 +937,21 @@ public class DownloadsBridge {
         }
     }
 
-    private void notifyPage(String source, boolean ok, String error) {
-        String js = "window.__onDownloadComplete&&window.__onDownloadComplete(" +
-            JSONObject.quote(source) + "," + ok + "," + JSONObject.quote(error) + ")";
+    private void evaluateOnPage(String js) {
         activity.runOnUiThread(() -> {
             if (activity.webView != null) {
                 activity.webView.evaluateJavascript(js, null);
             }
         });
+    }
+
+    private void notifyPage(String source, boolean ok, String error) {
+        evaluateOnPage("window.__onDownloadComplete&&window.__onDownloadComplete(" +
+            JSONObject.quote(source) + "," + ok + "," + JSONObject.quote(error) + ")");
+    }
+
+    private void notifyImageSaved(boolean ok, String message) {
+        evaluateOnPage("window.__onImageSaved&&window.__onImageSaved(" +
+            ok + "," + JSONObject.quote(message) + ")");
     }
 }

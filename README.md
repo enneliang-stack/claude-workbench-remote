@@ -11,12 +11,13 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 已发布 APK（2.4.245 精简版，2.4.242 完整版）
+## 已发布 APK（2.4.246 精简版，2.4.242 完整版）
 
 - [下载完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk)（208,663,477 字节，约 199 MiB）。首次使用手机本机环境时安装，内置 Claude Code 2.1.346、Alpine 和 47 个离线依赖。
   SHA-256 `882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311`
-- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.245/ClaudeWorkbench-slim.apk)（10,355,869 字节）。适合手机本机环境已准备好的用户覆盖更新。
-  SHA-256 `981894da9e636f33eee6b1c1d468662b0db051d2cfcd5c23d9d2a6b993c356f7`
+- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.246/ClaudeWorkbench-slim.apk)（10,364,061 字节）。适合手机本机环境已准备好的用户覆盖更新。
+  SHA-256 `bda669db3c644c046c74873b05a644ac2990837a09b6b32692aa3bfbad3f86df`
+- 2.4.246 图片查看器新增长按「保存图片」：点开图片后长按弹出保存菜单，保存到手机相册，支持聊天图片、工具/本地图片和外链图片，适配深色与浅色主题。手机本机资源版本 257，配套电脑客户端 1.2.181。
 - 2.4.245 优化同一 Wi-Fi 下的连接、长对话阅读位置和流式显示。未恢复的附件可重新选择，预览网页与工作台原生操作分开。手机本机资源版本 256，配套电脑客户端 1.2.180。
 - 2.4.244 手机页同步电脑端 Markdown 渲染修复：折叠块闭合标签后的文字不再丢失，支持常见 HTML 实体解码、隐藏注释、反斜杠转义与 Windows 路径保护，并收紧单个 * / _ 的强调判定；引用块支持列表/表格/标题/代码块/折叠块，***、___、- - - 分隔线正确渲染，带参数本地图片路径按真实路径加载。手机本机资源版本 255，配套电脑客户端 1.2.179。
 - 2.4.243 优化局域网连接：连接过电脑后，电脑页会把当前可用的局域网地址同步到 App；在家同一 Wi-Fi 下优先直连，放宽首次探测超时并在首次失败后与内置 Tailscale 并行重试，减少启动内置 Tailscale 的等待。手机页修复回合结束后阶段总结偶尔不收进「过程」栏的问题，并同步电脑端的 Mermaid、代码高亮、SVG/BMP 图片、折叠块、任务列表、标题锚点、内联 HTML 和网页预览等 Markdown 能力。手机本机资源版本 254，配套电脑客户端 1.2.178。

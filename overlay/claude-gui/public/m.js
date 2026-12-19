@@ -4424,6 +4424,8 @@
   let imgTapTimer = 0;
   let imgLastTapAt = 0;
   let imgSuppressClickUntil = 0;
+  let imgLongPressTimer = 0; // 单指长按弹出「保存图片」
+  let imgSaveMenuOpen = false;
   let imgDragX = 0;          // 跟手横滑的偏移量
   let imgAnimating = false;  // 松手后的切换/回弹动画中
   let imgAnimationTimer = 0;
@@ -4459,6 +4461,100 @@
     $('#imgViewerPrev').hidden = n < 2 || imgView.index <= 0;
     $('#imgViewerNext').hidden = n < 2 || imgView.index >= n - 1;
   }
+
+  function hideImageSaveMenu() {
+    imgSaveMenuOpen = false;
+    const menu = $('#imgViewerMenu');
+    if (menu) menu.hidden = true;
+  }
+
+  function showImageSaveMenu() {
+    const menu = $('#imgViewerMenu');
+    if (!menu || imgSaveMenuOpen) return;
+    if ($('#imgViewer').hidden || !imgView.list[imgView.index]) return;
+    imgSaveMenuOpen = true;
+    menu.hidden = false;
+  }
+
+  function cancelImageLongPress() {
+    if (!imgLongPressTimer) return;
+    clearTimeout(imgLongPressTimer);
+    imgLongPressTimer = 0;
+  }
+
+  /** 长按停在当前图片上：弹出保存菜单，松手后不触发点按关闭或双击缩放。 */
+  function openImageSaveMenuAfterLongPress(gesture) {
+    cancelImageLongPress();
+    if (imgGesture !== gesture || gesture.mode !== 'pan' || gesture.moved || gesture.dragging) return;
+    if ($('#imgViewer').hidden || !imgView.list[imgView.index]) return;
+    clearTimeout(imgTapTimer);
+    imgTapTimer = 0;
+    imgLastTapAt = 0;
+    gesture.longPressed = true;
+    imgSuppressClickUntil = Date.now() + 600;
+    showImageSaveMenu();
+  }
+
+  function saveViewerImage() {
+    const src = imgView.list[imgView.index];
+    if (!src) return;
+    const bridge = window.AndroidDownloads;
+    if (bridge) {
+      if (typeof bridge.saveImage !== 'function') {
+        toast('请更新 APP 后使用保存图片', 'err');
+        return;
+      }
+      // data URL 原样交给原生解码；接口/外链图片传绝对地址，由原生下载（限制大小和重定向）。
+      let payload = src;
+      if (!/^data:/i.test(src)) {
+        try {
+          payload = new URL(src, location.href).href;
+        } catch {
+          toast('保存失败：图片地址无效', 'err');
+          return;
+        }
+      }
+      try {
+        bridge.saveImage(payload);
+        toast('正在保存图片…');
+      } catch (e) {
+        toast('保存失败：' + (e.message || '未知错误'), 'err');
+      }
+      return;
+    }
+    downloadViewerImageInBrowser(src);
+  }
+
+  /** 浏览器里打开手机页时的兜底：读取图片后交给浏览器下载。 */
+  async function downloadViewerImageInBrowser(src) {
+    try {
+      toast('正在保存图片…');
+      const res = await fetch(src, { credentials: 'same-origin' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const blob = await res.blob();
+      const mime = String(blob.type || '').split(';')[0].trim().toLowerCase();
+      const ext = {
+        'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif',
+        'image/webp': 'webp', 'image/bmp': 'bmp', 'image/svg+xml': 'svg'
+      }[mime] || 'png';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = '图片_' + Date.now() + '.' + ext;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast('已开始保存');
+    } catch (e) {
+      toast('保存失败：' + (e.message || '无法读取图片'), 'err');
+    }
+  }
+
+  window.__onImageSaved = (ok, message) => {
+    if (ok) toast(message || '已保存到相册');
+    else toast('保存失败：' + (message || '未知错误'), 'err');
+  };
 
   function imgStageWidth() {
     const stage = $('#imgViewerStage');
@@ -4508,6 +4604,8 @@
     }
     clearTimeout(imgTapTimer);
     clearTimeout(imgAnimationTimer);
+    cancelImageLongPress();
+    hideImageSaveMenu();
     imgGesture = null;
     imgLastTapAt = 0;
     imgSuppressClickUntil = 0;
@@ -4531,6 +4629,8 @@
     clearTimeout(imgTapTimer);
     clearTimeout(imgAnimationTimer);
     clearTimeout(imgZoomTimer);
+    cancelImageLongPress();
+    hideImageSaveMenu();
     imgZoomTimer = 0;
     imgGesture = null;
     imgTapTimer = 0;
@@ -4560,6 +4660,7 @@
     imgView.scale = 1;
     imgView.tx = 0;
     imgView.ty = 0;
+    hideImageSaveMenu();
     updateViewerImages();
     resetImgTrack();
     updateViewerChrome();
@@ -4660,8 +4761,18 @@
     }
 
     stage.addEventListener('touchstart', e => {
+      if (imgSaveMenuOpen) {
+        // 菜单打开时下一次触摸只收起菜单，不触发关闭、切图或缩放
+        hideImageSaveMenu();
+        cancelImageLongPress();
+        imgGesture = { mode: 'dismiss' };
+        imgSuppressClickUntil = Date.now() + 350;
+        e.preventDefault();
+        return;
+      }
       if (imgAnimating) return;
       if (e.touches.length === 2) {
+        cancelImageLongPress();
         if (imgDragX) resetImgTrack();
         clearTimeout(imgTapTimer);
         imgTapTimer = 0;
@@ -4681,12 +4792,26 @@
         e.preventDefault();
       } else if (e.touches.length === 1) {
         startPan(e.touches[0]);
+        const gesture = imgGesture;
+        // 长按当前图片（不是两侧的上一张/下一张）弹出「保存图片」
+        if (gesture && e.target && e.target.id === 'imgViewerImg') {
+          cancelImageLongPress();
+          imgLongPressTimer = setTimeout(() => {
+            imgLongPressTimer = 0;
+            openImageSaveMenuAfterLongPress(gesture);
+          }, 500);
+        }
       }
     }, { passive: false });
 
     stage.addEventListener('touchmove', e => {
       const g = imgGesture;
-      if (!g) return;
+      if (!g || g.mode === 'dismiss' || g.longPressed) return;
+      if (imgLongPressTimer && e.touches.length === 1
+          && (Math.abs(e.touches[0].clientX - g.startX) > 10
+              || Math.abs(e.touches[0].clientY - g.startY) > 10)) {
+        cancelImageLongPress();
+      }
       if (g.mode === 'pinch' && e.touches.length === 2) {
         const dist = Math.max(1, viewTouchDistance(e.touches[0], e.touches[1]));
         const scale = Math.max(1, Math.min(8, g.startScale * dist / g.startDist));
@@ -4733,10 +4858,15 @@
     }, { passive: false });
 
     stage.addEventListener('touchend', e => {
+      cancelImageLongPress();
       const g = imgGesture;
       imgGesture = null;
       if (!g) {
         if (imgDragX) settleImageSlide();
+        return;
+      }
+      if (g.mode === 'dismiss') {
+        imgSuppressClickUntil = Date.now() + 350;
         return;
       }
       if (g.mode === 'pinch') {
@@ -4748,6 +4878,11 @@
         return;
       }
       if (g.mode !== 'pan') return;
+      if (g.longPressed) {
+        // 长按已弹出保存菜单：松手不当作点按/双击
+        imgSuppressClickUntil = Date.now() + 500;
+        return;
+      }
       const touch = e.changedTouches[0];
       const tapX = touch ? touch.clientX : g.startX;
       const tapY = touch ? touch.clientY : g.startY;
@@ -4782,9 +4917,25 @@
     });
 
     stage.addEventListener('touchcancel', () => {
+      cancelImageLongPress();
       imgGesture = null;
       if (imgDragX) settleImageSlide();
       applyImgTransform();
+    });
+
+    // 阻止 WebView/浏览器的原生长按菜单；桌面端右键也走同一个保存菜单
+    stage.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      if (imgSaveMenuOpen || imgAnimating) return;
+      const t = e.target;
+      if (!t || t.id !== 'imgViewerImg' || $('#imgViewer').hidden || !imgView.list[imgView.index]) return;
+      cancelImageLongPress();
+      if (imgGesture && imgGesture.mode === 'pan') imgGesture.longPressed = true;
+      clearTimeout(imgTapTimer);
+      imgTapTimer = 0;
+      imgLastTapAt = 0;
+      imgSuppressClickUntil = Date.now() + 600;
+      showImageSaveMenu();
     });
 
     stage.addEventListener('wheel', e => {
@@ -12571,6 +12722,13 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
     const imgViewerClose = $('#imgViewerClose');
     if (imgViewerClose) imgViewerClose.onclick = closeImageViewer;
+    const imgViewerSave = $('#imgViewerSave');
+    if (imgViewerSave) imgViewerSave.onclick = () => {
+      hideImageSaveMenu();
+      saveViewerImage();
+    };
+    const imgViewerMenu = $('#imgViewerMenu');
+    if (imgViewerMenu) imgViewerMenu.addEventListener('contextmenu', e => e.preventDefault());
     const imgViewerPrev = $('#imgViewerPrev');
     if (imgViewerPrev) imgViewerPrev.onclick = () => settleImageSlide(-1);
     const imgViewerNext = $('#imgViewerNext');
@@ -12580,6 +12738,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (imgViewerStage) {
       imgViewerStage.addEventListener('click', e => {
         if (Date.now() < imgSuppressClickUntil) return;
+        if (imgSaveMenuOpen) { hideImageSaveMenu(); return; }
         const t = e.target;
         if (t === imgViewerStage || t.id === 'imgViewerTrack'
             || (t.classList && t.classList.contains('img-viewer-cell'))) {
@@ -12596,6 +12755,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           return;
         }
         if (!$('#imgViewer').hidden) {
+          if (imgSaveMenuOpen) { e.preventDefault(); hideImageSaveMenu(); return; }
           if (e.isComposing || e.keyCode === 229 || composerComposition) return;
           if (!closeTopSheetFromHistory()) closeImageViewer();
           return;
@@ -12847,6 +13007,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   /** App 原生返回键统一入口：先关最上面的弹层，再退对话，最后才退页面。 */
   window.__workbenchBack = () => {
+    if (imgSaveMenuOpen) { hideImageSaveMenu(); return 'handled'; }
     if (activeTableView) { closeTableViewer(); return 'handled'; }
     if (S.status.open && S.status.details && sheetStack[sheetStack.length - 1]?.id === 'statusSheet') {
       backFromStatusDetails();

@@ -53,6 +53,7 @@ final class PageBridge {
     @JavascriptInterface public String list(String k) { return valid(k) ? delegate.list() : null; }
     @JavascriptInterface public String listOrNull(String k) { return valid(k) ? delegate.listOrNull() : null; }
     @JavascriptInterface public void download(String k, String url, String source, String name) { if (valid(k)) delegate.download(url, source, name); }
+    @JavascriptInterface public void saveImage(String k, String source) { if (valid(k)) delegate.saveImage(source); }
     @JavascriptInterface public boolean open(String k, String path) { return valid(k) && delegate.open(path); }
     @JavascriptInterface public boolean delete(String k, String path) { return valid(k) && delegate.delete(path); }
 }

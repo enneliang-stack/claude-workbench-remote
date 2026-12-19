@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="/icon-180.png?v=20261127j">
 <link rel="icon" href="/icon-192.png?v=20261127j" type="image/png">
 <title>Claude Code 工作台</title>
-<link rel="stylesheet" href="/m.css?v=20261219b">
+<link rel="stylesheet" href="/m.css?v=20261219c">
 <link rel="modulepreload" href="/artifact-files.js?v=20261214f">
 </head>
 <body>
@@ -410,6 +410,9 @@
       <button id="imgViewerPrev" class="img-viewer-nav prev" type="button" aria-label="上一张">‹</button>
       <button id="imgViewerNext" class="img-viewer-nav next" type="button" aria-label="下一张">›</button>
       <button id="imgViewerClose" type="button" aria-label="关闭">×</button>
+      <div id="imgViewerMenu" class="img-viewer-menu" role="menu" hidden>
+        <button id="imgViewerSave" type="button" role="menuitem"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></svg><span>保存图片</span></button>
+      </div>
     </div>
   </div>
 
@@ -431,6 +434,6 @@
 <script src="/ref-digest.js?v=20261219b"></script>
 <script src="/quote-locator.js?v=20261219b"></script>
 <script src="/reply-markup.js?v=20261219b"></script>
-<script src="/m.js?v=20261219b" onerror="document.getElementById('pageLoadError').hidden=false"></script>
+<script src="/m.js?v=20261219c" onerror="document.getElementById('pageLoadError').hidden=false"></script>
 </body>
 </html>

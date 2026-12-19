@@ -17,14 +17,18 @@ final class WorkbenchDownloadConnection {
         return new URL(url.getProtocol(), url.getHost(), url.getPort(), "");
     }
 
+    /** 地址是否与页面来源同源（不含用户信息）。 */
+    static boolean sameOrigin(URL origin, URL next) {
+        return origin != null && next != null && next.getUserInfo() == null
+            && origin.getProtocol().equalsIgnoreCase(next.getProtocol())
+            && origin.getHost().equalsIgnoreCase(next.getHost())
+            && effectivePort(origin) == effectivePort(next);
+    }
+
     static HttpURLConnection open(URL origin, String address) throws IOException {
         URL next = new URL(address);
         for (int hops = 0; hops <= 5; hops++) {
-            if (origin == null || !origin.getProtocol().equalsIgnoreCase(next.getProtocol())
-                    || !origin.getHost().equalsIgnoreCase(next.getHost()) || next.getUserInfo() != null
-                    || effectivePort(origin) != effectivePort(next)) {
-                throw new IOException("不允许的下载地址");
-            }
+            if (!sameOrigin(origin, next)) throw new IOException("不允许的下载地址");
             HttpURLConnection conn = (HttpURLConnection) next.openConnection();
             try {
                 conn.setConnectTimeout(15000);
