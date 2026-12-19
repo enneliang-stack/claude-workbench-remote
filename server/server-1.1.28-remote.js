@@ -1112,10 +1112,10 @@ function spawnClaude(args, cwd) {
       // 技能里用这个变量定位安装目录下的 chrome-browser.js，避免写死盘符。
       WORKBENCH_DOCUMENT_CONSENT: 'required',
       WORKBENCH_CHROME_BROWSER: CHROME_BROWSER_JS,
-      // 让 CLI 在 900K 窗口做自动压缩（主要在轮次边界生效）。之前关掉是因为 1M 边缘
-      // 压缩会用满 32k 输出预算，DeepSeek 会返回 400；降到 900K 后留出约 148K 余量。
-      // 真正的轮内兜底在客户端：930K 停止本轮并手动压缩。
-      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '900000'
+      // 让 CLI 在约 51.2 万 token（1M 的 49%）做自动压缩（主要在轮次边界生效）：CLI 实际在
+      // 窗口下方约 3.3 万（摘要与缓冲预留）触发，所以窗口设 545,000，兼顾长上下文质量、
+      // 压缩损失和缓存花费。真正的轮内兜底在客户端：575,000 停止本轮并手动压缩。
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '545000'
     },
     stdio: ['pipe', 'pipe', 'pipe']
   });

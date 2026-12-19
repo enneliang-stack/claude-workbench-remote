@@ -303,7 +303,7 @@ public final class LocalConfig {
             env.put("ANTHROPIC_SMALL_FAST_MODEL", haikuModel(model));
             env.put("CLAUDE_CODE_SUBAGENT_MODEL", haikuModel(model));
             env.remove("ANTHROPIC_API_KEY");
-            env.put("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "900000");
+            env.put("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "545000");
             env.put("DISABLE_AUTOUPDATER", "1");
             env.put("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
             // Alpine 用系统 ripgrep（musl），避免官方内置 ripgrep 的 glibc 依赖

@@ -1,12 +1,12 @@
 {
-  "versionCode": 287,
-  "versionName": "2.4.246",
+  "versionCode": 288,
+  "versionName": "2.4.247",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk",
   "sha256": "882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311",
   "fullVersionCode": 283,
   "fullVersionName": "2.4.242",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.246/ClaudeWorkbench-slim.apk",
-  "slimSha256": "bda669db3c644c046c74873b05a644ac2990837a09b6b32692aa3bfbad3f86df",
-  "important": false,
-  "notes": "Android 2.4.246\n\n- 图片查看器新增长按「保存图片」：点开图片后长按弹出保存菜单，保存到手机相册（Pictures/Claude工作台），支持聊天图片、工具/本地图片和外链图片。\n- 长按松手、滑动切图、双击放大和单击关闭保持不变；旧版页面或 APP 会提示更新。保存菜单适配深色与浅色主题。\n- 连接电脑时请配合工作台 1.2.181 使用。完整包仍为 2.4.242。"
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.247/ClaudeWorkbench-slim.apk",
+  "slimSha256": "c1b7f43f51215959377ff6ddd12fdc048a1083fd50654c8459389bc100657b30",
+  "important": true,
+  "notes": "Android 2.4.247（重要更新）\n\n- 上下文自动压缩点下调到约 51.2 万 token（1M 的 49%）：手机本机模式同步 545,000 压缩窗口（实际约在 51.2 万触发），兼顾长上下文质量、压缩损失与缓存花费。\n- 覆盖安装后手机本机资源版本升到 258，已经部署过的本机服务端会自动刷新。\n- 连接电脑时请配合工作台 1.2.183 使用。完整包仍为 2.4.242。"
 }
