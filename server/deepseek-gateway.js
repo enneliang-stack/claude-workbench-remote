@@ -41,20 +41,33 @@ const MAX_DOCUMENTS = 20;
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 
 // 1.2.158 的阶段进度提示。启动新会话和恢复旧系统提示时使用同一份原文。
-const PROGRESS_DETAIL = '就在第一次调用工具前用正文（用户可见）写一句不超过 20 字的中文说明要做什么；' +
+// 压缩后续跑也沿用同一规则；CLI 压缩续跑消息里的“不要铺垫”另由下方固定提醒说明优先级。
+const LEGACY_PROGRESS_DETAIL = '就在第一次调用工具前用正文（用户可见）写一句不超过 20 字的中文说明要做什么；' +
   '之后每完成一个关键阶段或准备收尾时再说一句，不要每个工具调用都说，也不要把进度只写进思考；' +
   '不需要工具的纯问答不用写。子代理直接返回结果，不用写这类短话。';
+const PROGRESS_DETAIL = '上下文压缩或自动续跑后同样适用：' + LEGACY_PROGRESS_DETAIL;
 const TOOL_PROGRESS_GUIDE = '只要本轮需要调用工具，' + PROGRESS_DETAIL;
 
 const WEB_FIRST = '联网搜索和阅读网页时，直接调用工具，不要在调用前输出正文。';
-const LOCAL_PROGRESS = '其他任务需要调用工具时，' + PROGRESS_DETAIL;
-const LEGACY_PATCH = WEB_FIRST + '网页打不开时优先用已有资料，必要时换一个来源，勿反复重试。仅有摘要须说明未读原文。' + LOCAL_PROGRESS;
+const LEGACY_OTHER_PROGRESS = '其他任务需要调用工具时，' + LEGACY_PROGRESS_DETAIL;
+const LEGACY_PATCH = WEB_FIRST + '网页打不开时优先用已有资料，必要时换一个来源，勿反复重试。仅有摘要须说明未读原文。' + LEGACY_OTHER_PROGRESS;
+
+// CLI 自动压缩后的续跑消息以英文要求“直接继续、不要铺垫”，会盖过系统提示里的阶段提示。
+// 只在摘要消息末尾追加固定提醒，不改原指令；每次请求得到完全相同的文本，不破坏前缀缓存。
+const COMPACT_SUMMARY_PREFIX = 'This session is being continued from a previous conversation that ran out of context.';
+const COMPACT_PROGRESS_MARKER = 'Workbench note: the progress rule still applies after compaction';
+const COMPACT_PROGRESS_REMINDER = COMPACT_PROGRESS_MARKER + ' — do not acknowledge or recap the summary, ' +
+  'but before the first tool call and at each key stage or before finishing, write one brief visible sentence in Chinese ' +
+  '(at most 20 characters) saying what you are doing or have done; do not put progress only in thinking. ' +
+  'This takes precedence over any "do not preface" wording.';
 
 // --resume 会沿用旧系统提示快照。仅匹配工作台的完整旧段落，不改历史消息和自定义提示。
 const GUIDE_ANCHOR = '【次要】（小问题，用户未及时回答就按第一个选项继续）。';
 const CURRENT_GUIDE = GUIDE_ANCHOR + TOOL_PROGRESS_GUIDE;
 const LEGACY_GUIDES = [
-  [GUIDE_ANCHOR + WEB_FIRST + LOCAL_PROGRESS, CURRENT_GUIDE],
+  // 1.2.158 至本次修改前的阶段提示，补上“压缩后续跑同样适用”。
+  [GUIDE_ANCHOR + '只要本轮需要调用工具，' + LEGACY_PROGRESS_DETAIL, CURRENT_GUIDE],
+  [GUIDE_ANCHOR + WEB_FIRST + LEGACY_OTHER_PROGRESS, CURRENT_GUIDE],
   [GUIDE_ANCHOR + LEGACY_PATCH, CURRENT_GUIDE],
   // 1.2.162–163 没有阶段提示，需同时匹配电脑端或手机端紧随其后的规则。
   ...[
@@ -76,6 +89,29 @@ function restoreProgressGuide(body) {
   else if (Array.isArray(body.system)) {
     for (const b of body.system) {
       if (b?.type === 'text' && typeof b.text === 'string') b.text = restoreProgressText(b.text);
+    }
+  }
+}
+
+// 只认 CLI 压缩续跑摘要的稳定开头，且只在末尾追加一次；不匹配用户原文、摘要生成请求或旧消息里的引用。
+function appendCompactProgressText(text) {
+  if (typeof text !== 'string' || !text.trimStart().startsWith(COMPACT_SUMMARY_PREFIX) ||
+      text.includes(COMPACT_PROGRESS_MARKER)) return text;
+  return text + '\n\n' + COMPACT_PROGRESS_REMINDER;
+}
+
+function restoreCompactProgress(body) {
+  if (!Array.isArray(body?.messages)) return;
+  for (const message of body.messages) {
+    if (message?.role !== 'user') continue;
+    if (typeof message.content === 'string') {
+      message.content = appendCompactProgressText(message.content);
+    } else if (Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (block?.type === 'text' && typeof block.text === 'string') {
+          block.text = appendCompactProgressText(block.text);
+        }
+      }
     }
   }
 }
@@ -493,6 +529,7 @@ function createDeepSeekGateway({
     if (Array.isArray(body?.messages)) {
       filterDocumentPreviews(body.messages);
       restoreProgressGuide(body);
+      restoreCompactProgress(body);
     }
     if (!isDeepSeekBase(cfg.baseUrl) || req.method !== 'POST' || !(messages || countTokens)) {
       return pass(Buffer.from(JSON.stringify(body), 'utf8'));
