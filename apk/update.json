@@ -1,12 +1,12 @@
 {
-  "versionCode": 289,
-  "versionName": "2.4.248",
+  "versionCode": 290,
+  "versionName": "2.4.249",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk",
   "sha256": "882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311",
   "fullVersionCode": 283,
   "fullVersionName": "2.4.242",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.248/ClaudeWorkbench-slim.apk",
-  "slimSha256": "8c0719c59027a83b3058506eda9d7ae39398566585cc82909e35cecd3b33184a",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.249/ClaudeWorkbench-slim.apk",
+  "slimSha256": "8ed9a81398a7afc0bc1f3d35348bce0f692071ac1911b1735d384b17dc62c3fd",
   "important": true,
-  "notes": "Android 2.4.248（重要更新）\n\n- 修复手机本机模式下上下文自动压缩后阶段性说明消失的问题：压缩摘要续跑时追加固定的阶段进度提醒，并明确优先于“不要铺垫”的续跑措辞；系统提示同步注明压缩或自动续跑后同样适用。\n- 提醒只追加在压缩摘要消息末尾，不逐轮或逐工具调用注入，不改变对话原文和前缀缓存。\n- 覆盖安装后手机本机资源版本升到 259，已经部署过的本机服务端会自动刷新。\n- 连接电脑时请配合工作台 1.2.188 使用。完整包仍为 2.4.242。"
+  "notes": "Android 2.4.249（重要更新）\n\n- 同步手机本机模式的 Flash/Pro 压缩窗口配置：settings.json 的 modelSettings.deepseek-flash 和 modelSettings.deepseek-v4-pro 都写入 545,000，与电脑客户端和手机环境变量保持一致。\n- 覆盖安装后手机本机资源版本升到 260，已经部署过的本机服务端会自动刷新。\n- 连接电脑时请配合工作台 1.2.189 使用。完整包仍为 2.4.242。"
 }

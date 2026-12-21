@@ -33,6 +33,7 @@ public final class LocalConfig {
     public static final String DEFAULT_BASE_URL = "https://api.deepseek.com/anthropic";
     public static final String DEFAULT_MODEL = "deepseek-flash[1m]";
     public static final String DEFAULT_EFFORT = "low";
+    private static final int AUTO_COMPACT_WINDOW = 545000;
 
     private LocalConfig() {
     }
@@ -303,13 +304,31 @@ public final class LocalConfig {
             env.put("ANTHROPIC_SMALL_FAST_MODEL", haikuModel(model));
             env.put("CLAUDE_CODE_SUBAGENT_MODEL", haikuModel(model));
             env.remove("ANTHROPIC_API_KEY");
-            env.put("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "545000");
+            env.put("CLAUDE_CODE_AUTO_COMPACT_WINDOW", String.valueOf(AUTO_COMPACT_WINDOW));
             env.put("DISABLE_AUTOUPDATER", "1");
             env.put("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
             // Alpine 用系统 ripgrep（musl），避免官方内置 ripgrep 的 glibc 依赖
             env.put("USE_BUILTIN_RIPGREP", "0");
             if (effort.isEmpty()) env.remove("CLAUDE_CODE_EFFORT_LEVEL");
             else env.put("CLAUDE_CODE_EFFORT_LEVEL", effort);
+            // 与电脑端一致：终端直接运行 claude 时按规范模型名读取各自的自动压缩窗口，
+            // Flash 和 Pro 两档都对齐，避免只命中 Flash 或沿用旧值。
+            JSONObject modelSettings = root.optJSONObject("modelSettings");
+            if (modelSettings == null && !root.has("modelSettings")) {
+                modelSettings = new JSONObject();
+                root.put("modelSettings", modelSettings);
+            }
+            if (modelSettings != null) {
+                for (String name : new String[]{"deepseek-flash", "deepseek-v4-pro"}) {
+                    JSONObject setting = modelSettings.optJSONObject(name);
+                    if (setting == null) {
+                        if (modelSettings.has(name)) continue;
+                        setting = new JSONObject();
+                        modelSettings.put(name, setting);
+                    }
+                    setting.put("autoCompactWindow", AUTO_COMPACT_WINDOW);
+                }
+            }
             // 服务端通过临时 --settings 跳过 WebFetch 域名预检，个人配置保持原样。
         });
     }

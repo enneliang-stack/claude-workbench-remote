@@ -11,12 +11,13 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 已发布 APK（2.4.248 精简版，2.4.242 完整版）
+## 已发布 APK（2.4.249 精简版，2.4.242 完整版）
 
 - [下载完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk)（208,663,477 字节，约 199 MiB）。首次使用手机本机环境时安装，内置 Claude Code 2.1.346、Alpine 和 47 个离线依赖。
   SHA-256 `882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311`
-- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.248/ClaudeWorkbench-slim.apk)（10,364,061 字节）。适合手机本机环境已准备好的用户覆盖更新。
-  SHA-256 `8c0719c59027a83b3058506eda9d7ae39398566585cc82909e35cecd3b33184a`
+- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.249/ClaudeWorkbench-slim.apk)（10,364,061 字节）。适合手机本机环境已准备好的用户覆盖更新。
+  SHA-256 `8ed9a81398a7afc0bc1f3d35348bce0f692071ac1911b1735d384b17dc62c3fd`
+- 2.4.249（重要更新）同步手机本机模式的 Flash/Pro 压缩窗口配置：settings.json 的 modelSettings.deepseek-flash 和 modelSettings.deepseek-v4-pro 都写入 545,000，与电脑客户端和手机环境变量保持一致。手机本机资源版本 260，配套电脑客户端 1.2.189。
 - 2.4.248（重要更新）修复手机本机模式下上下文自动压缩后阶段性说明消失的问题：压缩摘要续跑时追加固定的阶段进度提醒，并明确优先于“不要铺垫”的续跑措辞；系统提示同步注明压缩或自动续跑后同样适用。手机本机资源版本 259，配套电脑客户端 1.2.188。
 - 2.4.247（重要更新）上下文自动压缩点下调到约 51.2 万 token（1M 的 49%），手机本机模式同步 545,000 压缩窗口；覆盖安装后手机本机资源版本 258，已部署的本机服务端会自动刷新。手机连接电脑时随电脑工作台 1.2.183 生效。
 - 2.4.246 图片查看器新增长按「保存图片」：点开图片后长按弹出保存菜单，保存到手机相册，支持聊天图片、工具/本地图片和外链图片，适配深色与浅色主题。手机本机资源版本 257，配套电脑客户端 1.2.181。
