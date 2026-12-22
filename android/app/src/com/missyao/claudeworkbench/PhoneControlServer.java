@@ -46,6 +46,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.regex.Pattern;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.Executor;
 
 /**
@@ -61,7 +62,6 @@ public final class PhoneControlServer {
     private static final int MAX_BODY = 2 * 1024 * 1024;
     private static final Pattern SENSITIVE_DIGITS =
         Pattern.compile("(?<!\\d)(?:\\d[ -]?){12,18}\\d(?!\\d)");
-    private static final Pattern OTP_CODE = Pattern.compile("\\d{4,8}");
     private static final Object LOCK = new Object();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Executor MAIN_EXEC = command -> {
@@ -87,7 +87,9 @@ public final class PhoneControlServer {
     private static String token = "";
     private static int port = 0;
 
-    private static volatile boolean paused;
+    private static final PhoneControlPolicy.Requests REQUESTS = new PhoneControlPolicy.Requests();
+    // 每个连接由独立工作线程处理，投递到主线程前捕获本次请求。
+    private static final ThreadLocal<PhoneControlPolicy.Request> CURRENT = new ThreadLocal<>();
     private static volatile boolean refreshingRun;
     // App 手机页当前是否停在一个对话上（由 WebView 的 JS 桥接上报）。
     private static volatile String phoneChatConv = "";
@@ -113,7 +115,7 @@ public final class PhoneControlServer {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(PREF_ENABLED, enabled).apply();
         appContext = c.getApplicationContext();
         if (enabled) {
-            paused = false;
+            clearPause();
             TaskStatus.clearActions();
             if (service != null) start(service);
             else writeConfig(c, false, 0, "");
@@ -175,7 +177,7 @@ public final class PhoneControlServer {
     }
 
     public static boolean isPaused() {
-        return paused;
+        return REQUESTS.isPaused();
     }
 
     static synchronized void setAppForeground(boolean visible) {
@@ -209,9 +211,9 @@ public final class PhoneControlServer {
         return TaskStatus.overlay(appForeground);
     }
 
-    public static void setPaused(boolean value) { paused = value; }
+    public static void setPaused(boolean value) { REQUESTS.pause(value); }
 
-    public static void clearPause() { paused = false; }
+    public static void clearPause() { setPaused(false); }
 
     /** 悬浮窗每秒查一次 Claude 是否还在跑，用来区分「进行中」和「已完成」。 */
     public static void refreshRunState() {
@@ -236,6 +238,7 @@ public final class PhoneControlServer {
     static void stopConversation(String id) {
         final Context c = appContext;
         if (c == null || id == null || id.isEmpty()) return;
+        REQUESTS.cancel(id);
         new Thread(() -> {
             try {
                 LocalEngine.phoneServerCall(c, "POST", "/api/stop", new JSONObject().put("id", id), 3000);
@@ -362,7 +365,8 @@ public final class PhoneControlServer {
 
     private static void stop() {
         TaskStatus.clearActions();
-        paused = false;
+        REQUESTS.cancel(null);
+        clearPause();
         synchronized (LOCK) {
             try {
                 if (serverSocket != null) serverSocket.close();
@@ -489,9 +493,10 @@ public final class PhoneControlServer {
                 respond(s.getOutputStream(), 405, error("方法不支持"));
                 return;
             }
-            if (paused && !"/status".equals(path)) {
-                respond(s.getOutputStream(), 200, error("用户正在悬浮窗插话/暂停，手机操作已暂停"));
-                return;
+            if (!"/status".equals(path)) {
+                PhoneControlPolicy.Request request = REQUESTS.begin(body.optString("conversationId"));
+                CURRENT.set(request);
+                request.check();
             }
             String label = actionTextFor(path, body);
             if (!label.isEmpty()) {
@@ -539,14 +544,26 @@ public final class PhoneControlServer {
                     FloatingControl.requestRefresh();
                 }
             }
+            if (CURRENT.get() != null) CURRENT.get().check();
             audit(path, body, result);
             respond(s.getOutputStream(), 200, result);
+        } catch (TimeoutException e) {
+            try {
+                respond(s.getOutputStream(), 200, error("等待手机响应超时，结果未知，请先核实，不要重复操作")
+                    .put("code", "unknown_result"));
+            } catch (Exception ignored) {
+            }
         } catch (Exception e) {
             try {
                 respond(s.getOutputStream(), 200, error(String.valueOf(e.getMessage())));
             } catch (Exception ignored) {
             }
         } finally {
+            PhoneControlPolicy.Request request = CURRENT.get();
+            if (request != null) {
+                REQUESTS.end(request);
+                CURRENT.remove();
+            }
             try {
                 s.close();
             } catch (Exception ignored) {
@@ -619,9 +636,17 @@ public final class PhoneControlServer {
 
     private static <T> T onMain(Callable<T> callable) throws Exception {
         requireService();
-        FutureTask<T> task = new FutureTask<>(callable);
-        MAIN.post(task);
-        return task.get(8, TimeUnit.SECONDS);
+        final PhoneControlPolicy.Request request = CURRENT.get();
+        FutureTask<T> task = new FutureTask<>(() -> {
+            if (request != null) request.check();
+            return callable.call();
+        });
+        if (!MAIN.post(task)) throw new IllegalStateException("手机主线程不可用");
+        try {
+            return PhoneControlPolicy.await(task, 8, TimeUnit.SECONDS);
+        } finally {
+            if (task.isCancelled()) MAIN.removeCallbacks(task);
+        }
     }
 
     private static AccessibilityNodeInfo root() throws Exception {
@@ -635,7 +660,7 @@ public final class PhoneControlServer {
         o.put("accessibility", service != null);
         o.put("running", isRunning());
         o.put("port", port);
-        o.put("paused", paused);
+        o.put("paused", isPaused());
         String action = TaskStatus.currentAction();
         o.put("toolBusy", !action.isEmpty());
         o.put("claudeRunning", TaskStatus.isRunning());
@@ -652,15 +677,43 @@ public final class PhoneControlServer {
         return o;
     }
 
-    private static JSONObject ui(JSONObject body) throws Exception {
+    // 仅显式请求时短暂观察。最多取五次新窗口，等待在连接线程上，不重放动作。
+    private static AccessibilityNodeInfo waitWindow(java.util.function.Predicate<AccessibilityNodeInfo> ready)
+            throws Exception {
+        long start = System.nanoTime();
         AccessibilityNodeInfo r = root();
+        for (int i = 0; i < 4 && (r == null || !ready.test(r)); i++) {
+            if (System.nanoTime() - start >= TimeUnit.MILLISECONDS.toNanos(1200)) break;
+            Thread.sleep(250);
+            r = root();
+        }
+        return r;
+    }
+
+    private static boolean hasText(AccessibilityNodeInfo root, String query) {
+        try {
+            List<AccessibilityNodeInfo> found = root.findAccessibilityNodeInfosByText(query);
+            if (found != null) for (AccessibilityNodeInfo n : found) {
+                if (n != null && n.isVisibleToUser() && !n.isPassword()
+                        && (query.equals(str(n.getText()).trim())
+                        || query.equals(str(n.getContentDescription()).trim()))) return true;
+            }
+        } catch (IllegalStateException ignored) {
+            // 窗口正在切换。是否出现仍以最后一次实际返回的可见节点为准。
+        }
+        return false;
+    }
+
+    private static JSONObject ui(JSONObject body) throws Exception {
+        String query = body == null ? "" : body.optString("wait_for", "").trim();
+        if (query.length() > 160) return error("等待文字过长");
+        AccessibilityNodeInfo r = query.isEmpty() ? root() : waitWindow(w -> hasText(w, query));
+        if (r == null) {
+            return error("当前没有可读窗口").put("code", "no_window")
+                .put("nodes", new JSONArray()).put("count", 0);
+        }
         JSONObject o = new JSONObject();
         o.put("ok", true);
-        if (r == null) {
-            o.put("error", "当前没有可读窗口");
-            o.put("nodes", new JSONArray());
-            return o;
-        }
         int max = body != null ? body.optInt("max_nodes", DEFAULT_UI_NODES) : DEFAULT_UI_NODES;
         if (max <= 0) max = DEFAULT_UI_NODES;
         max = Math.min(max, MAX_UI_NODES);
@@ -671,37 +724,57 @@ public final class PhoneControlServer {
         o.put("screen", screen);
         o.put("package", str(r.getPackageName()));
         JSONArray nodes = new JSONArray();
-        collect(r, nodes, 0, new int[]{0}, max);
-        redactOtpCodes(nodes);
+        PhoneControlPolicy.Scan scan = new PhoneControlPolicy.Scan();
+        scan.visit(false);
+        collect(r, nodes, 0, scan, max, dm);
+        // 在判断整屏风险后再截断文字，避免只显示验证码前几位。
+        boolean observed = false;
+        for (int i = 0; i < nodes.length(); i++) {
+            JSONObject item = nodes.getJSONObject(i);
+            item.put("text", trunc(scan.redact(item.optString("text")), 160));
+            if (item.has("desc")) item.put("desc", trunc(scan.redact(item.optString("desc")), 100));
+            if (item.has("hint")) item.put("hint", trunc(scan.redact(item.optString("hint")), 80));
+            if (!query.isEmpty() && (query.equals(item.optString("text").trim())
+                    || query.equals(item.optString("desc").trim()))) observed = true;
+        }
+        if (!query.isEmpty()) o.put("waitMatched", observed);
+        o.put("truncated", scan.truncated || scan.incomplete);
+        o.put("scanIncomplete", scan.incomplete);
         o.put("nodes", nodes);
         o.put("count", nodes.length());
         return o;
     }
 
-    private static void collect(AccessibilityNodeInfo node, JSONArray out, int depth, int[] count, int max) {
-        if (node == null || depth > 24 || count[0] >= MAX_TREE || out.length() >= max) return;
-        count[0]++;
-        Rect rect = new Rect();
-        node.getBoundsInScreen(rect);
+    private static void collect(AccessibilityNodeInfo node, JSONArray out, int depth,
+                                PhoneControlPolicy.Scan scan, int max, DisplayMetrics dm) {
+        if (node == null) { scan.incomplete = true; return; }
         // 密码框绝不把内容/提示交给模型，只告诉它「这里是密码框」。
         boolean password = node.isPassword();
-        String text = password ? "" : redactSensitiveDigits(str(node.getText()));
-        String desc = password ? "" : redactSensitiveDigits(str(node.getContentDescription()));
+        String text = password ? "" : str(node.getText());
+        String desc = password ? "" : str(node.getContentDescription());
         String hint = password ? "" : (Build.VERSION.SDK_INT >= 26 ? str(node.getHintText()) : "");
+        boolean included = out.length() < max && node.isVisibleToUser();
+        Rect rect = new Rect();
+        if (included) {
+            node.getBoundsInScreen(rect);
+            included = rect.intersect(0, 0, dm.widthPixels, dm.heightPixels);
+        }
+        scan.inspect(text, included);
+        scan.inspect(desc, included);
+        scan.inspect(hint, included);
         boolean clickable = node.isClickable();
         boolean editable = node.isEditable();
         boolean scrollable = node.isScrollable();
         boolean checkable = node.isCheckable();
-        boolean visible = node.isVisibleToUser();
         boolean interesting = !text.isEmpty() || !desc.isEmpty() || !hint.isEmpty()
                 || clickable || editable || scrollable || checkable || node.isFocused()
                 || node.isSelected();
-        if (interesting && visible && rect.width() > 0 && rect.height() > 0 && out.length() < max) {
+        if (interesting && included && !rect.isEmpty()) {
             try {
                 JSONObject o = new JSONObject();
-                o.put("text", trunc(text, 160));
-                if (!desc.isEmpty()) o.put("desc", trunc(desc, 100));
-                if (!hint.isEmpty()) o.put("hint", trunc(hint, 80));
+                o.put("text", redactSensitiveDigits(text));
+                if (!desc.isEmpty()) o.put("desc", redactSensitiveDigits(desc));
+                if (!hint.isEmpty()) o.put("hint", redactSensitiveDigits(hint));
                 o.put("id", trunc(str(node.getViewIdResourceName()), 100));
                 o.put("cls", trunc(str(node.getClassName()), 80));
                 o.put("bounds", rect.left + "," + rect.top + "," + rect.right + "," + rect.bottom);
@@ -718,16 +791,17 @@ public final class PhoneControlServer {
                 o.put("password", password);
                 out.put(o);
             } catch (Exception ignored) {
+                scan.incomplete = true;
             }
         }
         int n = node.getChildCount();
         for (int i = 0; i < n; i++) {
-            if (out.length() >= max || count[0] >= MAX_TREE) break;
-            AccessibilityNodeInfo child = null;
+            if (depth >= 24 || scan.visited >= MAX_TREE) { scan.incomplete = true; break; }
+            if (!scan.visit(out.length() >= max)) break;
             try {
-                child = node.getChild(i);
-                collect(child, out, depth + 1, count, max);
+                collect(node.getChild(i), out, depth + 1, scan, max, dm);
             } catch (Exception ignored) {
+                scan.incomplete = true;
             }
         }
     }
@@ -767,74 +841,37 @@ public final class PhoneControlServer {
         return SENSITIVE_DIGITS.matcher(s).replaceAll("[数字已隐藏]");
     }
 
-    /** 验证码界面里单独出现的 4-8 位数字也隐藏。 */
-    private static void redactOtpCodes(JSONArray nodes) {
-        boolean otpScreen = false;
-        for (int i = 0; i < nodes.length(); i++) {
-            JSONObject o = nodes.optJSONObject(i);
-            if (o == null) continue;
-            String s = o.optString("text", "") + " "
-                + o.optString("desc", "") + " " + o.optString("hint", "");
-            if (s.contains("验证码")) {
-                otpScreen = true;
-                break;
-            }
-        }
-        if (!otpScreen) return;
-        for (int i = 0; i < nodes.length(); i++) {
-            JSONObject o = nodes.optJSONObject(i);
-            if (o == null) continue;
-            try {
-                if (OTP_CODE.matcher(o.optString("text", "").trim()).matches()) {
-                    o.put("text", "[验证码已隐藏]");
-                }
-                if (OTP_CODE.matcher(o.optString("desc", "").trim()).matches()) {
-                    o.put("desc", "[验证码已隐藏]");
-                }
-            } catch (Exception ignored) {
-            }
+    private static void matchNodes(List<AccessibilityNodeInfo> nodes, String query, boolean exact,
+                                   PhoneControlPolicy.Matches<AccessibilityNodeInfo> matches) {
+        for (AccessibilityNodeInfo n : nodes) {
+            if (n == null || !n.isVisibleToUser() || n.isPassword()) continue;
+            String text = redactSensitiveDigits(str(n.getText()));
+            String desc = redactSensitiveDigits(str(n.getContentDescription()));
+            String hint = Build.VERSION.SDK_INT >= 26 ? redactSensitiveDigits(str(n.getHintText())) : "";
+            int score = PhoneControlPolicy.rank(query, exact, text, desc, hint);
+            // 精确模式的部分匹配只参与同一父控件的敏感判断，不作为点击候选。
+            if (score == 0 && (!exact || PhoneControlPolicy.rank(query, false, text, desc, hint) == 0)) continue;
+            AccessibilityNodeInfo parent = n.isEnabled() ? clickableAncestor(n) : null;
+            // 同个可点击节点的图标、文字和描述只算一个目标。子节点和父节点都检查。
+            AccessibilityNodeInfo target = parent != null ? parent : n;
+            matches.add(target, score, sensitive(nodeText(n)) || sensitive(nodeText(target)));
         }
     }
 
-    private static AccessibilityNodeInfo findNode(String query, boolean exact) throws Exception {
-        if (query == null || query.trim().isEmpty()) return null;
-        String q = query.trim();
-        String ql = q.toLowerCase(Locale.ROOT);
-        AccessibilityNodeInfo contains = null;
-
-        // 先用系统按文字查找，避免每次都遍历整棵树；找不到再退回全量扫描。
-        AccessibilityNodeInfo r = root();
-        if (r != null) {
-            List<AccessibilityNodeInfo> found = null;
-            try { found = r.findAccessibilityNodeInfosByText(q); } catch (Exception ignored) {
-            }
-            if (found != null) {
-                for (AccessibilityNodeInfo n : found) {
-                    if (n == null || !n.isVisibleToUser()) continue;
-                    String s = nodeText(n);
-                    if (s.isEmpty()) continue;
-                    boolean hit = exact ? s.equals(q) : s.toLowerCase(Locale.ROOT).contains(ql);
-                    if (!hit) continue;
-                    AccessibilityNodeInfo clickable = clickableAncestor(n);
-                    if (clickable != null) return clickable;
-                    if (contains == null) contains = n;
-                }
-            }
+    private static PhoneControlPolicy.Matches<AccessibilityNodeInfo> findNode(
+            AccessibilityNodeInfo root, String query, boolean exact) throws Exception {
+        PhoneControlPolicy.Matches<AccessibilityNodeInfo> matches = new PhoneControlPolicy.Matches<>();
+        // 保留系统快速查询。仅在没有合适命中时，回退到带提示文字的树扫描。
+        List<AccessibilityNodeInfo> found = null;
+        try { found = root.findAccessibilityNodeInfosByText(query); } catch (Exception ignored) {
         }
-        if (contains != null) return contains;
-
-        for (AccessibilityNodeInfo n : allNodes()) {
-            if (n == null || !n.isVisibleToUser()) continue;
-            String s = nodeText(n);
-            if (s.isEmpty()) continue;
-            String sl = s.toLowerCase(Locale.ROOT);
-            boolean hit = exact ? s.equals(q) : sl.contains(ql);
-            if (!hit) continue;
-            AccessibilityNodeInfo clickable = clickableAncestor(n);
-            if (clickable != null) return clickable;
-            if (contains == null) contains = n;
+        if (found != null) matchNodes(found, query, exact, matches);
+        if (matches.target == null) {
+            List<AccessibilityNodeInfo> nodes = new ArrayList<>();
+            collectAll(root, nodes, 0, new int[]{0});
+            matchNodes(nodes, query, exact, matches);
         }
-        return contains;
+        return matches;
     }
 
     private static AccessibilityNodeInfo clickableAncestor(AccessibilityNodeInfo n) {
@@ -846,23 +883,24 @@ public final class PhoneControlServer {
         return null;
     }
 
-    private static AccessibilityNodeInfo focusedEditable() throws Exception {
+    private static PhoneControlPolicy.Matches<AccessibilityNodeInfo> focusedEditable() throws Exception {
+        PhoneControlPolicy.Matches<AccessibilityNodeInfo> fields = new PhoneControlPolicy.Matches<>();
         AccessibilityNodeInfo r = root();
-        if (r != null) {
-            try {
-                AccessibilityNodeInfo f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-                if (f != null && f.isEditable()) return f;
-            } catch (Exception ignored) {
+        if (r == null) return fields;
+        try {
+            AccessibilityNodeInfo f = r.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (f != null && f.isEditable()) {
+                fields.addEditable(f, true);
+                return fields;
             }
+        } catch (Exception ignored) {
         }
-        AccessibilityNodeInfo first = null;
-        for (AccessibilityNodeInfo n : allNodes()) {
-            if (n == null || !n.isVisibleToUser()) continue;
-            if (!n.isEditable()) continue;
-            if (n.isFocused()) return n;
-            if (first == null) first = n;
+        List<AccessibilityNodeInfo> nodes = new ArrayList<>();
+        collectAll(r, nodes, 0, new int[]{0});
+        for (AccessibilityNodeInfo n : nodes) {
+            if (n.isVisibleToUser() && n.isEditable()) fields.addEditable(n, n.isFocused());
         }
-        return first;
+        return fields;
     }
 
     private static JSONObject tap(JSONObject body) throws Exception {
@@ -870,7 +908,7 @@ public final class PhoneControlServer {
         int y = body.optInt("y", -1);
         if (x < 0 || y < 0) return error("缺少 x/y");
         DisplayMetrics dm = screenMetrics();
-        if (x > dm.widthPixels || y > dm.heightPixels) return error("坐标超出屏幕");
+        if (x >= dm.widthPixels || y >= dm.heightPixels) return error("坐标超出屏幕");
         boolean ok = tapAt(x, y);
         JSONObject o = new JSONObject();
         o.put("ok", ok);
@@ -939,22 +977,36 @@ public final class PhoneControlServer {
         if (text.isEmpty()) return error("缺少 text");
         if (sensitive(text)) return needsUser("目标文字涉及密码/支付/验证码，已交还用户");
         boolean exact = body.optBoolean("exact", false);
-        AccessibilityNodeInfo node = findNode(text, exact);
-        if (node == null) return error("没找到文字：" + text);
+        AccessibilityNodeInfo r = root();
+        if (r == null) return error("当前没有可读窗口").put("code", "no_window");
+        PhoneControlPolicy.Matches<AccessibilityNodeInfo> matches = findNode(r, text, exact);
+        AccessibilityNodeInfo node = matches.target;
+        if (node == null) return error("没找到文字：" + redactSensitiveDigits(text));
+        if (matches.sensitive) return needsUser("目标控件涉及密码/支付/验证码，已交还用户");
+        if (matches.ambiguous) {
+            return error("有多个匹配控件，未点击。请读取界面并明确目标").put("code", "ambiguous");
+        }
+        if (!node.isEnabled() || !node.isVisibleToUser()) return error("目标控件不可用，未点击");
         String matched = nodeText(node);
-        if (sensitive(matched)) return needsUser("目标控件涉及密码/支付/验证码，已交还用户");
+        DisplayMetrics dm = screenMetrics();
         Rect rect = new Rect();
         node.getBoundsInScreen(rect);
-        boolean clicked = false;
-        String method = "gesture";
-        try {
-            clicked = onMain(() -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK));
-        } catch (Exception ignored) {
+        if (!rect.intersect(0, 0, dm.widthPixels, dm.heightPixels) || rect.isEmpty()) {
+            return error("目标控件不在屏幕内，未点击");
         }
-        if (clicked) {
-            method = "click";
-        } else {
-            clicked = tapAt((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+        // 异常或超时无法判断是否已执行，绝不二次点按。仅明确拒绝时允许坐标回退。
+        boolean clicked = onMain(() -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+        String method = "click";
+        if (!clicked) {
+            Rect now = new Rect();
+            if (!node.refresh() || !node.isVisibleToUser() || !node.isEnabled()
+                    || !matched.equals(nodeText(node))) return error("目标已变化，未补点");
+            node.getBoundsInScreen(now);
+            if (!now.intersect(0, 0, dm.widthPixels, dm.heightPixels) || !rect.equals(now)) {
+                return error("目标位置已变化，未补点");
+            }
+            method = "gesture";
+            clicked = tapAt(rect.centerX(), rect.centerY());
         }
         JSONObject o = new JSONObject();
         o.put("ok", clicked);
@@ -968,9 +1020,12 @@ public final class PhoneControlServer {
     private static JSONObject typeText(JSONObject body) throws Exception {
         String text = body.optString("text", "");
         if (text.isEmpty()) return error("缺少 text");
-        AccessibilityNodeInfo node = focusedEditable();
+        PhoneControlPolicy.Matches<AccessibilityNodeInfo> fields = focusedEditable();
+        if (fields.ambiguous) return error("有多个输入框，未写入。请先点选目标输入框").put("code", "ambiguous");
+        AccessibilityNodeInfo node = fields.target;
         if (node == null) return error("没有找到输入框，请先用 phone_tap_text 点一下输入框");
         if (node.isPassword()) return needsUser("目标是密码框，已交还用户");
+        if (!node.isVisibleToUser() || !node.isEnabled()) return error("目标输入框不可用，未写入");
         String targetText = nodeText(node);
         if (sensitive(targetText)) return needsUser("目标输入框涉及密码/验证码/支付，已交还用户");
         if (text.matches("[0-9]{4,8}") && screenContains("验证码")) {
@@ -983,6 +1038,8 @@ public final class PhoneControlServer {
             try {
                 onMain(() -> node.performAction(AccessibilityNodeInfo.ACTION_FOCUS));
                 ok = onMain(() -> node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b));
+            } catch (TimeoutException | InterruptedException e) {
+                throw e;
             } catch (Exception ignored) {
             }
         }
@@ -1041,24 +1098,35 @@ public final class PhoneControlServer {
         if (pkg.isEmpty()) {
             List<AppEntry> apps = installedApps(pm);
             String nl = name.toLowerCase(Locale.ROOT);
+            PhoneControlPolicy.Matches<String> matches = new PhoneControlPolicy.Matches<>();
             for (AppEntry e : apps) {
-                if (e.label.equalsIgnoreCase(name) || e.label.toLowerCase(Locale.ROOT).contains(nl)
-                        || e.pkg.equalsIgnoreCase(name)) {
-                    pkg = e.pkg;
-                    label = e.label;
-                    break;
-                }
+                int score = e.pkg.equalsIgnoreCase(name) ? 3 : e.label.equalsIgnoreCase(name) ? 2
+                        : e.label.toLowerCase(Locale.ROOT).contains(nl) ? 1 : 0;
+                if (score > matches.rank) label = e.label;
+                matches.add(e.pkg, score, false);
             }
+            if (matches.ambiguous) {
+                return error("有多个匹配的 App，未启动。请核对后使用完整包名").put("code", "ambiguous");
+            }
+            if (matches.target != null) pkg = matches.target;
         }
         if (pkg.isEmpty()) return error("没找到 App：" + name);
         Intent launch = pm.getLaunchIntentForPackage(pkg);
         if (launch == null) return error("这个 App 没有可启动界面：" + pkg);
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        appContext.startActivity(launch);
+        onMain(() -> {
+            appContext.startActivity(launch);
+            return true;
+        });
         JSONObject o = new JSONObject();
         o.put("ok", true);
         o.put("package", pkg);
         o.put("label", label);
+        if (body.optBoolean("wait_foreground", false)) {
+            final String expected = pkg;
+            AccessibilityNodeInfo active = waitWindow(w -> expected.equals(str(w.getPackageName())));
+            o.put("foreground", active != null && expected.equals(str(active.getPackageName())));
+        }
         return o;
     }
 

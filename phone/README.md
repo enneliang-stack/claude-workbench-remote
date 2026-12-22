@@ -116,10 +116,10 @@ python phone/fetch-offline-packages.py
 手机端启动 Claude 时，`server.js` 会加 `--mcp-config /opt/workbench/phone-mcp.json`，
 Claude 因此看到 10 个 `phone_*` 工具：
 
-- `phone_status` / `phone_ui`：读屏和当前界面
+- `phone_status` / `phone_ui`：读屏保持节点、坐标、可用性和开关状态，默认省略冗余值。`full: true` 返回全部字段，不改变原节点上限。可选 `wait_for` 短暂等候文字或描述，`waitMatched` 只说明本次返回是否有精确匹配。遇到 `truncated`、`scanIncomplete` 不能推断屏幕上不存在某项。
 - `phone_tap` / `phone_tap_text` / `phone_type` / `phone_swipe`
 - `phone_global`（back/home/recents/通知/快捷设置）
-- `phone_open_app` / `phone_apps`
+- `phone_open_app` / `phone_apps`。打开时可选 `wait_foreground: true`，仅确认包名，不代表页面已就绪。等待不会重新发起打开动作。
 - `phone_screenshot`
 
 调用链：Claude → `phone-mcp.js`（proot 内 stdio MCP）→

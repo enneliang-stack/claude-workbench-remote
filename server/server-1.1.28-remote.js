@@ -3326,6 +3326,19 @@ function compactEvent(ev, state) {
   return ev;
 }
 
+// 只有新版精简页确认拿到完整快照后，才允许忽略后续不可见的增量。
+// 仍以原始序号对齐 SSE。换轮、结束、未知序号或旧页一律沿用原有校验。
+function compactPollUnchanged(current, params, lazyEdits) {
+  if (!current?.busy || !current.live?.turnId || params.get('knownTurnId') !== current.live.turnId) return false;
+  const raw = params.get('knownSeq');
+  if (raw === String(current.seq)) return true;
+  if (!lazyEdits || params.get('stableCompact') !== '1') return false;
+  const known = Number(raw);
+  const lastChange = current.live.compactChangedSeq;
+  return Number.isSafeInteger(known) && known >= 0 && String(known) === raw &&
+    Number.isSafeInteger(lastChange) && lastChange <= known && known < current.seq;
+}
+
 function conversationLiveState(id, compact, lazyEdits) {
   const runner = runners.get(id);
   const running = !!runner?.busy;
@@ -3629,6 +3642,16 @@ class Runner {
       ev.taskSnapshot = phoneTaskSnapshot();
     }
     this.seq += 1;
+    if (this.live) {
+      // liveAddText 已写入本次增量。刚超过长度上限时摘要会多一个省略号，仍须更新一次。
+      // 工具参数在 block_set 才出现在精简视图。所有其他事件（包括插话和审批）都使旧快照失效。
+      const b = this.live.lastBlock;
+      const hidden = ev.t === 'delta' && (ev.kind === 'input_json' ||
+        (ev.kind === 'thinking' && b?.type === 'thinking' && b.key === ev.key &&
+          typeof b.text === 'string' && typeof ev.text === 'string' &&
+          b.text.length - ev.text.length > COMPACT_THINK_CHARS));
+      if (!hidden) this.live.compactChangedSeq = this.seq;
+    }
     broadcast({ convId: this.id, seq: this.seq, ...ev });
   }
 
@@ -5969,8 +5992,7 @@ async function handleApi(req, res, url) {
     if (polling && compact && url.searchParams.get('liveOnly') === '1') {
       // 只在客户端持有同一轮的完整快照时省去重复数据。结束、换轮和旧客户端仍返回原响应。
       const current = runners.get(id);
-      if (current?.busy && current.live?.turnId && url.searchParams.get('knownTurnId') === current.live.turnId &&
-          url.searchParams.get('knownSeq') === String(current.seq)) {
+      if (compactPollUnchanged(current, url.searchParams, lazyEdits)) {
         return json(res, { id, cwd: conv.cwd, total, contextTokens, running: true,
           streamSeq: current.seq, unchanged: true, live: null });
       }

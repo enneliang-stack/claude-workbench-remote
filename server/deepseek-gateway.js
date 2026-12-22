@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { once } = require('node:events');
+const { StringDecoder } = require('node:string_decoder');
 const { pipeline } = require('node:stream/promises');
 
 const MAX_BODY_BYTES = 200 * 1024 * 1024;
@@ -42,9 +43,10 @@ const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 
 // 1.2.158 的阶段进度提示。启动新会话和恢复旧系统提示时使用同一份原文。
 // 压缩后续跑也沿用同一规则；CLI 压缩续跑消息里的“不要铺垫”另由下方固定提醒说明优先级。
-const LEGACY_PROGRESS_DETAIL = '就在第一次调用工具前用正文（用户可见）写一句不超过 20 字的中文说明要做什么；' +
+const PROGRESS_RULE = '就在第一次调用工具前用正文（用户可见）写一句不超过 20 字的中文说明要做什么；' +
   '之后每完成一个关键阶段或准备收尾时再说一句，不要每个工具调用都说，也不要把进度只写进思考；' +
-  '不需要工具的纯问答不用写。子代理直接返回结果，不用写这类短话。';
+  '不需要工具的纯问答不用写。';
+const LEGACY_PROGRESS_DETAIL = PROGRESS_RULE + '子代理直接返回结果，不用写这类短话。';
 const PROGRESS_DETAIL = '上下文压缩或自动续跑后同样适用：' + LEGACY_PROGRESS_DETAIL;
 const TOOL_PROGRESS_GUIDE = '只要本轮需要调用工具，' + PROGRESS_DETAIL;
 
@@ -53,13 +55,14 @@ const LEGACY_OTHER_PROGRESS = '其他任务需要调用工具时，' + LEGACY_PR
 const LEGACY_PATCH = WEB_FIRST + '网页打不开时优先用已有资料，必要时换一个来源，勿反复重试。仅有摘要须说明未读原文。' + LEGACY_OTHER_PROGRESS;
 
 // CLI 自动压缩后的续跑消息以英文要求“直接继续、不要铺垫”，会盖过系统提示里的阶段提示。
-// 只在摘要消息末尾追加固定提醒，不改原指令；每次请求得到完全相同的文本，不破坏前缀缓存。
+// 1.2.188 只把英文纯文本提醒追加在摘要末尾，DeepSeek 在 --resume 之后仍会把它当成摘要内容忽略。
+// 这里改用工作台/CLI 通用的 <system-reminder> 包裹，并且每次请求只在最后一条用户消息末尾附加一份：
+// 不写回转录、不随轮次累积；保留前面的原始消息，仅修改请求末尾。
 const COMPACT_SUMMARY_PREFIX = 'This session is being continued from a previous conversation that ran out of context.';
 const COMPACT_PROGRESS_MARKER = 'Workbench note: the progress rule still applies after compaction';
-const COMPACT_PROGRESS_REMINDER = COMPACT_PROGRESS_MARKER + ' — do not acknowledge or recap the summary, ' +
-  'but before the first tool call and at each key stage or before finishing, write one brief visible sentence in Chinese ' +
-  '(at most 20 characters) saying what you are doing or have done; do not put progress only in thinking. ' +
-  'This takes precedence over any "do not preface" wording.';
+const COMPACT_PROGRESS_REMINDER = '<system-reminder>\n' + COMPACT_PROGRESS_MARKER + ' — ' +
+  '压缩摘要里的“直接继续、不要铺垫”（Resume directly / do not preface）只表示不要复述或点评摘要，' +
+  '不覆盖阶段进度规则：只要本轮需要调用工具，' + PROGRESS_RULE + '\n</system-reminder>';
 
 // --resume 会沿用旧系统提示快照。仅匹配工作台的完整旧段落，不改历史消息和自定义提示。
 const GUIDE_ANCHOR = '【次要】（小问题，用户未及时回答就按第一个选项继续）。';
@@ -93,25 +96,36 @@ function restoreProgressGuide(body) {
   }
 }
 
-// 只认 CLI 压缩续跑摘要的稳定开头，且只在末尾追加一次；不匹配用户原文、摘要生成请求或旧消息里的引用。
-function appendCompactProgressText(text) {
-  if (typeof text !== 'string' || !text.trimStart().startsWith(COMPACT_SUMMARY_PREFIX) ||
-      text.includes(COMPACT_PROGRESS_MARKER)) return text;
-  return text + '\n\n' + COMPACT_PROGRESS_REMINDER;
+function isCompactSummaryText(text) {
+  return typeof text === 'string' && text.trimStart().startsWith(COMPACT_SUMMARY_PREFIX);
 }
 
+function isCompactSummaryMessage(message) {
+  if (message?.role !== 'user') return false;
+  return isCompactSummaryText(message.content) ||
+    (Array.isArray(message.content) && message.content.some(b => b?.type === 'text' && isCompactSummaryText(b.text)));
+}
+
+// 只在最后一条用户消息末尾追加一份固定提醒；不匹配摘要生成请求、用户原文里的引用或摘要之前的历史。
+// 只修改出站请求副本，CLI 转录不会带回上次追加的提醒。
 function restoreCompactProgress(body) {
   if (!Array.isArray(body?.messages)) return;
-  for (const message of body.messages) {
+  let compacted = false;
+  let lastUser = -1;
+  for (let i = 0; i < body.messages.length; i++) {
+    const message = body.messages[i];
     if (message?.role !== 'user') continue;
-    if (typeof message.content === 'string') {
-      message.content = appendCompactProgressText(message.content);
-    } else if (Array.isArray(message.content)) {
-      for (const block of message.content) {
-        if (block?.type === 'text' && typeof block.text === 'string') {
-          block.text = appendCompactProgressText(block.text);
-        }
-      }
+    lastUser = i;
+    if (!compacted && isCompactSummaryMessage(message)) compacted = true;
+  }
+  if (!compacted || lastUser < 0) return;
+  const message = body.messages[lastUser];
+  if (typeof message.content === 'string') {
+    if (!message.content.includes(COMPACT_PROGRESS_MARKER)) message.content += '\n\n' + COMPACT_PROGRESS_REMINDER;
+  } else if (Array.isArray(message.content)) {
+    if (!message.content.some(b => b?.type === 'text' && typeof b.text === 'string' &&
+        b.text.includes(COMPACT_PROGRESS_MARKER))) {
+      message.content.push({ type: 'text', text: COMPACT_PROGRESS_REMINDER });
     }
   }
 }
@@ -366,11 +380,25 @@ function createDeepSeekGateway({
         return blockedDocument();
       }
     }
+    // JSON.parse 产出的数组只有连续下标，按位置检查，无需分配字符串键列表。
+    // 所有子对象仍需检查，只有拦截时才改写所在的属性。
+    if (Array.isArray(block)) {
+      for (let i = 0; i < block.length; i++) {
+        const child = block[i];
+        if (!child || typeof child !== 'object') continue;
+        const filtered = filterDocuments(child, toolData);
+        if (filtered !== child) block[i] = filtered;
+      }
+      return block;
+    }
     for (const key of Object.keys(block)) {
+      const child = block[key];
+      if (!child || typeof child !== 'object') continue;
       const data = toolData || key === 'input_schema' || key === 'input_examples' ||
         (key === 'schema' && block.type === 'json_schema') ||
         (key === 'input' && (block.type === 'tool_use' || block.type === 'server_tool_use'));
-      block[key] = filterDocuments(block[key], data);
+      const filtered = filterDocuments(child, data);
+      if (filtered !== child) block[key] = filtered;
     }
     return block;
   }
@@ -470,17 +498,23 @@ function createDeepSeekGateway({
 
   function readBody(req) {
     return new Promise((resolve, reject) => {
-      const chunks = [];
+      // 按收到的字节数限制大小，跨块保留未完成的 UTF-8 字符，不再拼接一整份二进制副本。
+      const decoder = new StringDecoder('utf8');
+      let text = '';
       let size = 0;
       req.on('data', c => {
         if (size > MAX_BODY_BYTES) return;
         size += c.length;
         if (size > MAX_BODY_BYTES) {
-          chunks.length = 0;
+          text = '';
           reject(Object.assign(new Error('请求体过大'), { code: 'TOO_LARGE' }));
-        } else chunks.push(c);
+        } else text += decoder.write(c);
       });
-      req.on('end', () => resolve(Buffer.concat(chunks)));
+      req.on('end', () => {
+        if (size > MAX_BODY_BYTES) return;
+        resolve(text + decoder.end());
+        text = '';
+      });
       req.on('error', reject);
     });
   }
@@ -513,7 +547,7 @@ function createDeepSeekGateway({
 
     const cfg = snapshot();
     const pass = bytes => forward(req, res, cfg, bytes, {}, signal, null);
-    if (!raw.length) return pass(raw);
+    if (!raw.length) return pass(Buffer.alloc(0));
     const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
     const messages = /\/v1\/messages\/?$/.test(pathname);
     const countTokens = /\/v1\/messages\/count_tokens\/?$/.test(pathname);
@@ -523,7 +557,7 @@ function createDeepSeekGateway({
       return fail(res, 400, '无法检查压缩请求中的文档，已停止转发。');
     }
     let body;
-    try { body = filterDocuments(JSON.parse(raw.toString('utf8'))); }
+    try { body = filterDocuments(JSON.parse(raw)); }
     catch { return fail(res, 400, '无法检查请求中的文档，已停止转发。'); }
     raw = null;
     if (Array.isArray(body?.messages)) {

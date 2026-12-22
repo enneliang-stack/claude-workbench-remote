@@ -8776,7 +8776,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     const known = !stateOnly && S.running && !S.needsResumeSync && !snapshotRequest?.resuming &&
       conversation?.id === S.convId && live && liveSnapshotSequences.has(live) &&
       liveSnapshotSequences.get(live) === live.seq
-      ? '&knownTurnId=' + encodeURIComponent(live.turnId) + '&knownSeq=' + live.seq : '';
+      ? '&stableCompact=1&knownTurnId=' + encodeURIComponent(live.turnId) + '&knownSeq=' + live.seq : '';
     const request = api('/api/conversation?id=' + encodeURIComponent(S.convId) +
       '&limit=1&light=1' + MOBILE_COMPACT + (stateOnly ? '&stateOnly=1' : '&liveOnly=1' + known), { timeout: 8000 });
     statePollRequest = request;
@@ -8881,6 +8881,12 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           refreshConversation();
         }
         return;
+      }
+      // 隐藏增量不会改变实时区。保留已核对的完整快照序号，仅在上下文用量变化时更新标题栏。
+      if (data.unchanged && !data.live && S.conv && data.contextTokens > 0 &&
+          data.contextTokens !== S.conv.contextTokens) {
+        S.conv.contextTokens = data.contextTokens;
+        updateHeader();
       }
       const live = data.live;
       if (!live) return;

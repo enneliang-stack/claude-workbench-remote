@@ -62,7 +62,7 @@ function callApp(path, body) {
         try {
           resolve(JSON.parse(text));
         } catch {
-          resolve({ ok: false, error: '手机控制返回无法解析：' + text.slice(0, 300) });
+          resolve({ ok: false, error: '手机控制返回无法解析，请先核实当前状态' });
         }
       });
     });
@@ -77,14 +77,33 @@ function textResult(text, isError) {
   return { content: [{ type: 'text', text: String(text == null ? '' : text) }], isError: !!isError };
 }
 
+// 仅压缩新服务完整提供的默认值。全量模式、未知字段和未识别的节点保持原样。
+const optionalFlags = ['editable', 'scrollable', 'checkable', 'focused', 'selected', 'password'];
+function uiResult(r, full) {
+  if (full || !Array.isArray(r.nodes) || !r.nodes.length) return r;
+  if (!r.nodes.every(n => n && typeof n.text === 'string' && typeof n.id === 'string' &&
+      typeof n.clickable === 'boolean' && typeof n.enabled === 'boolean' &&
+      typeof n.checked === 'boolean' && optionalFlags.every(k => typeof n[k] === 'boolean'))) return r;
+  const { nodes, ...info } = r;
+  return { ...info, defaults: '省略的 text、id 为空串，其余省略的布尔字段均为 false。', nodes: nodes.map(n => {
+    const out = { ...n };
+    if (!n.text) delete out.text;
+    if (!n.id) delete out.id;
+    for (const k of optionalFlags) if (!n[k]) delete out[k];
+    if (!n.checkable && !n.checked) delete out.checked;
+    return out;
+  }) };
+}
+
 function summarize(r) {
-  if (r && r.ok) {
-    if (r.png) return textResult('截图已获取（图片在结果里）', false);
-    if (r.nodes) return textResult(JSON.stringify(r), false);
-    return textResult(JSON.stringify(r), false);
+  if (r?.ok && !r.error) return textResult(JSON.stringify(r), false);
+  const error = r?.error || r?.message || '操作失败';
+  // 部分模型只接收到结果正文。传递接管和错误类型，不透出其他失败载荷。
+  if (r?.needsUser || r?.code || r?.disabled) {
+    return textResult(JSON.stringify({ ok: false, error, code: r.code,
+      needsUser: r.needsUser, disabled: r.disabled }), true);
   }
-  const msg = (r && (r.error || r.message)) || '操作失败';
-  return textResult(msg, true);
+  return textResult(error, true);
 }
 
 const TOOLS = [
@@ -95,11 +114,13 @@ const TOOLS = [
   },
   {
     name: 'phone_ui',
-    description: '读取当前安卓界面。返回可见控件的文字/描述/提示、是否可点击/可输入、屏幕坐标 bounds 和中心点 cx/cy。目标明确时不要每次整屏读取；只有找不到控件时再调用。',
+    description: '读取当前安卓界面。返回可见控件的文字/描述/提示、是否可点击/可输入、屏幕坐标 bounds 和中心点 cx/cy。按需读取。truncated 或 scanIncomplete 时，未返回的内容可能仍然存在。',
     inputSchema: {
       type: 'object',
       properties: {
-        max_nodes: { type: 'number', description: '最多返回多少个节点，默认 180，最大 600' }
+        max_nodes: { type: 'number', description: '最多返回多少个节点，默认 180，最大 600' },
+        full: { type: 'boolean', description: '需要所有默认字段时设为 true。两种格式保留相同节点。' },
+        wait_for: { type: 'string', description: '可选，短暂等候完全匹配此文字或描述再读屏。waitMatched 只表示返回中有匹配项。' }
       }
     }
   },
@@ -129,7 +150,7 @@ const TOOLS = [
   },
   {
     name: 'phone_type',
-    description: '向当前焦点输入框（或第一个输入框）写入文字。密码框、验证码框、支付相关输入框会被拒绝并交还用户。',
+    description: '向当前焦点或唯一可见输入框写入文字。多个输入框时请先聚焦目标。密码框、验证码框、支付相关输入框会被拒绝并交还用户。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -173,7 +194,8 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'App 名称（如“微信”）或包名（如 com.tencent.mm）' }
+        name: { type: 'string', description: 'App 名称（如“微信”）或包名（如 com.tencent.mm）' },
+        wait_foreground: { type: 'boolean', description: '可选，短暂等待目标包进入前台。foreground 仅表示前台包名是否匹配，未确认勿重复启动。' }
       },
       required: ['name']
     }
@@ -192,7 +214,11 @@ const TOOLS = [
 
 const HANDLERS = {
   phone_status: () => callApp('/status'),
-  phone_ui: a => callApp('/ui', { max_nodes: Number(a.max_nodes) || 180 }),
+  phone_ui: async a => {
+    const r = await callApp('/ui', { max_nodes: Number(a.max_nodes) || 180,
+      wait_for: typeof a.wait_for === 'string' ? a.wait_for.trim() || undefined : undefined });
+    return r?.ok ? uiResult(r, a.full === true) : r;
+  },
   phone_tap: a => callApp('/tap', { x: Number(a.x), y: Number(a.y) }),
   phone_tap_text: a => callApp('/tap_text', { text: String(a.text || ''), exact: !!a.exact }),
   phone_type: a => callApp('/type', { text: String(a.text || '') }),
@@ -201,7 +227,7 @@ const HANDLERS = {
     duration: Number(a.duration || 350)
   }),
   phone_global: a => callApp('/global', { action: String(a.action || '') }),
-  phone_open_app: a => callApp('/open_app', { name: String(a.name || '') }),
+  phone_open_app: a => callApp('/open_app', { name: String(a.name || ''), wait_foreground: a.wait_foreground === true || undefined }),
   phone_apps: () => callApp('/apps'),
   phone_screenshot: () => callApp('/screenshot')
 };
@@ -228,7 +254,7 @@ async function handle(msg) {
   if (method === 'tools/call') {
     const name = params && params.name;
     const args = (params && params.arguments) || {};
-    const fn = HANDLERS[name];
+    const fn = Object.prototype.hasOwnProperty.call(HANDLERS, name) && HANDLERS[name];
     if (!fn) {
       return send({
         jsonrpc: '2.0', id,

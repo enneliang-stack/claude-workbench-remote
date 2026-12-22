@@ -47,10 +47,10 @@ def build_server():
     )
 
     phone_guide_def = """const PHONE_GUIDE = [
-  '你可以通过 phone_* MCP 工具操作这台安卓手机：先用 phone_ui 查看当前界面，再用 phone_tap、phone_tap_text、phone_type、phone_swipe、phone_global、phone_open_app 执行。',
+  '用 phone_* 操作这台安卓手机。界面或目标不明确时用 phone_ui 查证，等待已知文字可传 wait_for。',
   '密码框、支付、转账、验证码等敏感操作必须交还用户，不要尝试输入或点击；工具返回 needsUser 时停下来让用户处理。',
-  '每次操作手机前用一句不超过 20 字的中文说明要做什么；操作后可以再用 phone_ui 确认结果。',
-  '手机操作要快：目标明确时直接用 phone_tap_text / phone_open_app / phone_global，不必每次都读整屏；只有找不到控件时才用 phone_ui，并传 max_nodes=180 左右。',
+  '每次操作手机前用一句不超过 20 字的中文说明要做什么。按实际状态核实结果，已确认的不重复读屏，结果未知先查证，不重复点击。',
+  '目标明确时直接用 phone_tap_text / phone_open_app / phone_global，无需先读整屏。需要核实前台包名时可给 phone_open_app 传 wait_foreground。',
 ].join('\\n');
 
 """
