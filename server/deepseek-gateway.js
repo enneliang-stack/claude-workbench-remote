@@ -42,7 +42,6 @@ const MAX_DOCUMENTS = 20;
 const sha256 = value => crypto.createHash('sha256').update(value).digest('hex');
 
 // 1.2.158 的阶段进度提示。启动新会话和恢复旧系统提示时使用同一份原文。
-// 压缩后续跑也沿用同一规则；CLI 压缩续跑消息里的“不要铺垫”另由下方固定提醒说明优先级。
 const PROGRESS_RULE = '就在第一次调用工具前用正文（用户可见）写一句不超过 20 字的中文说明要做什么；' +
   '之后每完成一个关键阶段或准备收尾时再说一句，不要每个工具调用都说，也不要把进度只写进思考；' +
   '不需要工具的纯问答不用写。';
@@ -54,15 +53,14 @@ const WEB_FIRST = '联网搜索和阅读网页时，直接调用工具，不要�
 const LEGACY_OTHER_PROGRESS = '其他任务需要调用工具时，' + LEGACY_PROGRESS_DETAIL;
 const LEGACY_PATCH = WEB_FIRST + '网页打不开时优先用已有资料，必要时换一个来源，勿反复重试。仅有摘要须说明未读原文。' + LEGACY_OTHER_PROGRESS;
 
-// CLI 自动压缩后的续跑消息以英文要求“直接继续、不要铺垫”，会盖过系统提示里的阶段提示。
-// 1.2.188 只把英文纯文本提醒追加在摘要末尾，DeepSeek 在 --resume 之后仍会把它当成摘要内容忽略。
-// 这里改用工作台/CLI 通用的 <system-reminder> 包裹，并且每次请求只在最后一条用户消息末尾附加一份：
-// 不写回转录、不随轮次累积；保留前面的原始消息，仅修改请求末尾。
 const COMPACT_SUMMARY_PREFIX = 'This session is being continued from a previous conversation that ran out of context.';
-const COMPACT_PROGRESS_MARKER = 'Workbench note: the progress rule still applies after compaction';
-const COMPACT_PROGRESS_REMINDER = '<system-reminder>\n' + COMPACT_PROGRESS_MARKER + ' — ' +
-  '压缩摘要里的“直接继续、不要铺垫”（Resume directly / do not preface）只表示不要复述或点评摘要，' +
-  '不覆盖阶段进度规则：只要本轮需要调用工具，' + PROGRESS_RULE + '\n</system-reminder>';
+const COMPACT_REQUEST = 'Your task is to create a detailed summary of the conversation so far';
+const CLI_RESUME = 'Continue the conversation from where it left off without asking the user any further questions. ' +
+  'Resume directly — do not acknowledge the summary, do not recap what was happening, do not preface with "I\'ll continue" or similar. ' +
+  'Pick up the last task as if the break never happened.';
+const CONTINUE_TASK = '从上次进度继续，不复述摘要。当前阶段内直接调用工具，转入下个阶段前要先向用户简短说明新目标。';
+const STAGE_GUIDE = '开始多步任务时，先用一句中文说打算做什么。换阶段时也要先说一句，如“已定位原因，接下来修复并验证”。' +
+  '一个阶段只说一次，连续查阅或处理多个文件属于同一阶段。纯问答和子代理无需说明。';
 
 // --resume 会沿用旧系统提示快照。仅匹配工作台的完整旧段落，不改历史消息和自定义提示。
 const GUIDE_ANCHOR = '【次要】（小问题，用户未及时回答就按第一个选项继续）。';
@@ -87,45 +85,63 @@ function restoreProgressText(text) {
   return text;
 }
 
-function restoreProgressGuide(body) {
-  if (typeof body.system === 'string') body.system = restoreProgressText(body.system);
-  else if (Array.isArray(body.system)) {
-    for (const b of body.system) {
-      if (b?.type === 'text' && typeof b.text === 'string') b.text = restoreProgressText(b.text);
+function hasUserText(message, matches) {
+  if (message?.role !== 'user') return false;
+  const { content } = message;
+  if (typeof content === 'string') return matches(content);
+  return Array.isArray(content) && content.some(b =>
+    b?.type === 'text' && typeof b.text === 'string' && matches(b.text));
+}
+
+function isSummaryRequest(text) {
+  const t = text.trimStart();
+  return t.startsWith(COMPACT_REQUEST) ||
+    (t.startsWith('CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.') && t.includes(COMPACT_REQUEST));
+}
+
+// 只改 CLI 摘要转录路径后的固定续跑段落，模板不匹配就原样转发。
+function resumeText(text) {
+  if (!text.trimStart().startsWith(COMPACT_SUMMARY_PREFIX)) return text;
+  const pos = text.lastIndexOf(CLI_RESUME);
+  if (pos < 0 || !/read the full transcript at: [^\r\n]+\.jsonl\r?\n$/.test(text.slice(0, pos))) return text;
+  const tail = text.slice(pos + CLI_RESUME.length);
+  if (tail.trim() && !/^\r?\n\r?\nThe messages after this summary are the most recent messages from before compaction, kept verbatim\./.test(tail)) return text;
+  return text.slice(0, pos) + CONTINUE_TASK + tail;
+}
+
+function progressGuideFor(messages) {
+  const last = messages.findLast(m => m?.role === 'user');
+  if (hasUserText(last, isSummaryRequest)) return GUIDE_ANCHOR;
+
+  // 工具结果同样是 user 消息，续跑摘要只在首条 user 的顶层文本里识别。
+  const first = messages.find(m => m?.role === 'user');
+  if (!first) return CURRENT_GUIDE;
+  const block = typeof first.content === 'string' ? first :
+    Array.isArray(first.content) && first.content.find(b =>
+      b?.type === 'text' && typeof b.text === 'string' && b.text.trimStart().startsWith(COMPACT_SUMMARY_PREFIX));
+  if (!block) return CURRENT_GUIDE;
+  const key = block === first ? 'content' : 'text';
+  const next = resumeText(block[key]);
+  if (next === block[key]) return CURRENT_GUIDE;
+  block[key] = next;
+  // 上一步有正文且本次仅回传工具结果时，避免把同一阶段继续拆成逐步播报。
+  if (Array.isArray(last.content) && last.content.length && last.content.every(b => b?.type === 'tool_result')) {
+    const previous = messages.findLast(m => m?.role === 'assistant')?.content;
+    if (Array.isArray(previous) && previous.some(b => b?.type === 'text' && typeof b.text === 'string' && b.text.trim()) &&
+        previous.some(b => b?.type === 'tool_use' && b.id && b.id === last.content[0].tool_use_id)) {
+      last.content.push({ type: 'text', text: '<system-reminder>刚刚已说明进度。同一阶段内直接调用工具，转入新阶段前再简短说明。</system-reminder>' });
     }
   }
+  return GUIDE_ANCHOR + STAGE_GUIDE;
 }
 
-function isCompactSummaryText(text) {
-  return typeof text === 'string' && text.trimStart().startsWith(COMPACT_SUMMARY_PREFIX);
-}
-
-function isCompactSummaryMessage(message) {
-  if (message?.role !== 'user') return false;
-  return isCompactSummaryText(message.content) ||
-    (Array.isArray(message.content) && message.content.some(b => b?.type === 'text' && isCompactSummaryText(b.text)));
-}
-
-// 只在最后一条用户消息末尾追加一份固定提醒；不匹配摘要生成请求、用户原文里的引用或摘要之前的历史。
-// 只修改出站请求副本，CLI 转录不会带回上次追加的提醒。
-function restoreCompactProgress(body) {
-  if (!Array.isArray(body?.messages)) return;
-  let compacted = false;
-  let lastUser = -1;
-  for (let i = 0; i < body.messages.length; i++) {
-    const message = body.messages[i];
-    if (message?.role !== 'user') continue;
-    lastUser = i;
-    if (!compacted && isCompactSummaryMessage(message)) compacted = true;
-  }
-  if (!compacted || lastUser < 0) return;
-  const message = body.messages[lastUser];
-  if (typeof message.content === 'string') {
-    if (!message.content.includes(COMPACT_PROGRESS_MARKER)) message.content += '\n\n' + COMPACT_PROGRESS_REMINDER;
-  } else if (Array.isArray(message.content)) {
-    if (!message.content.some(b => b?.type === 'text' && typeof b.text === 'string' &&
-        b.text.includes(COMPACT_PROGRESS_MARKER))) {
-      message.content.push({ type: 'text', text: COMPACT_PROGRESS_REMINDER });
+function restoreProgressGuide(body) {
+  const guide = progressGuideFor(body.messages);
+  const adapt = text => restoreProgressText(text).replace(CURRENT_GUIDE, guide);
+  if (typeof body.system === 'string') body.system = adapt(body.system);
+  else if (Array.isArray(body.system)) {
+    for (const b of body.system) {
+      if (b?.type === 'text' && typeof b.text === 'string') b.text = adapt(b.text);
     }
   }
 }
@@ -563,7 +579,6 @@ function createDeepSeekGateway({
     if (Array.isArray(body?.messages)) {
       filterDocumentPreviews(body.messages);
       restoreProgressGuide(body);
-      restoreCompactProgress(body);
     }
     if (!isDeepSeekBase(cfg.baseUrl) || req.method !== 'POST' || !(messages || countTokens)) {
       return pass(Buffer.from(JSON.stringify(body), 'utf8'));

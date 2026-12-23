@@ -11,12 +11,13 @@
 电脑端使用方式：安装 1.2.0+ 的统一客户端，侧栏「手机连接」里开启访问并复制地址；
 手机 App 粘贴地址即可。同一 Wi-Fi 不需要 Tailscale 账号。
 
-## 已发布 APK（2.4.251 精简版，2.4.242 完整版）
+## 已发布 APK（2.4.252 精简版，2.4.242 完整版）
 
 - [下载完整包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk)（208,663,477 字节，约 199 MiB）。首次使用手机本机环境时安装，内置 Claude Code 2.1.346、Alpine 和 47 个离线依赖。
   SHA-256 `882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311`
-- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.251/ClaudeWorkbench-slim.apk)（10,376,349 字节）。适合手机本机环境已准备好的用户覆盖更新。
-  SHA-256 `6c097c4e07d57d5cc7ba6fcec11a408cca402b7ee607950f95d16a822d0be7ab`
+- [下载精简包](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.252/ClaudeWorkbench-slim.apk)（10,376,349 字节）。适合手机本机环境已准备好的用户覆盖更新。
+  SHA-256 `53b13be706c9ca06b8ebe255aaf84035118c2a79a755e6600f321cecaa8a2a84`
+- 2.4.252（重要更新）优化手机本机模式下 DeepSeek 长对话自动压缩后的进度说明。开始多步任务或切换阶段前，助手会优先简述下一步目标，方便及时调整方向。同一阶段连续查阅文件或调用工具时，减少逐项播报。本机资源版本 263，配套电脑工作台 1.2.197。
 - 2.4.251（重要更新）修复运行中途自动压缩上下文后「上下文对话已压缩」分隔条始终沉在消息末尾的问题：现在分隔条固定插在压缩发生时的位置，手机本机模式和手机页与电脑端 1.2.196 表现一致；切回对话、刷新或实时增量都不会重复插条或错位。包含 2.4.250 的全部改动。本机资源版本 262，配套电脑工作台 1.2.196。
 - 2.4.250（重要更新）更新手机本机的压缩后进度提醒和读屏返回，减少手机页重复传输，改进控件匹配与暂停处理。本机资源版本 261，配套电脑工作台 1.2.196。
 - 2.4.249（重要更新）同步手机本机模式的 Flash/Pro 压缩窗口配置：settings.json 的 modelSettings.deepseek-flash 和 modelSettings.deepseek-v4-pro 都写入 545,000，与电脑客户端和手机环境变量保持一致。手机本机资源版本 260，配套电脑客户端 1.2.189。

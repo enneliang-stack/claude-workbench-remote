@@ -1,12 +1,12 @@
 {
-  "versionCode": 292,
-  "versionName": "2.4.251",
+  "versionCode": 293,
+  "versionName": "2.4.252",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk",
   "sha256": "882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311",
   "fullVersionCode": 283,
   "fullVersionName": "2.4.242",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.251/ClaudeWorkbench-slim.apk",
-  "slimSha256": "6c097c4e07d57d5cc7ba6fcec11a408cca402b7ee607950f95d16a822d0be7ab",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.252/ClaudeWorkbench-slim.apk",
+  "slimSha256": "53b13be706c9ca06b8ebe255aaf84035118c2a79a755e6600f321cecaa8a2a84",
   "important": true,
-  "notes": "Android 2.4.251（重要更新）\n\n- 修复运行中途自动压缩上下文的对话里「上下文对话已压缩」分隔条始终沉在消息末尾的问题：现在分隔条固定插在压缩发生时的位置，手机本机模式和手机页与电脑端 1.2.196 表现一致；切回对话、刷新或实时增量都不会重复插条或错位。\n- 包含 2.4.250 的改动：手机本机模式同步压缩后阶段进度提醒；读屏省略冗余默认值、支持等待文字出现和确认前台应用；目标有歧义时不任意点击输入，改善暂停与插话并加强敏感信息遮盖；减少图文请求内存复制和手机页重复传输。\n- 本机资源更新至 262。远程模式配套电脑工作台 1.2.196，完整包仍为 2.4.242。"
+  "notes": "Android 2.4.252（重要更新）\n\n- 优化手机本机模式下 DeepSeek 长对话自动压缩后的进度说明。开始多步任务或切换阶段前，助手会优先简述下一步目标，方便及时调整方向。同一阶段连续查阅文件或调用工具时，减少逐项播报。\n- 保留 2.4.251 的压缩分隔条修复，普通对话沿用原有进度规则。\n- 覆盖安装后本机资源更新至 263。远程模式配套电脑工作台 1.2.197，完整包仍为 2.4.242。"
 }
