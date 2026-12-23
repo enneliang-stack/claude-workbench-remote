@@ -1,12 +1,12 @@
 {
-  "versionCode": 293,
-  "versionName": "2.4.252",
+  "versionCode": 294,
+  "versionName": "2.4.253",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk",
   "sha256": "882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311",
   "fullVersionCode": 283,
   "fullVersionName": "2.4.242",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.252/ClaudeWorkbench-slim.apk",
-  "slimSha256": "53b13be706c9ca06b8ebe255aaf84035118c2a79a755e6600f321cecaa8a2a84",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.253/ClaudeWorkbench-slim.apk",
+  "slimSha256": "03c0a50a993e8d858aa7d1e01edd43c2daba56eb86442a6308338844efde7e0f",
   "important": true,
-  "notes": "Android 2.4.252（重要更新）\n\n- 优化手机本机模式下 DeepSeek 长对话自动压缩后的进度说明。开始多步任务或切换阶段前，助手会优先简述下一步目标，方便及时调整方向。同一阶段连续查阅文件或调用工具时，减少逐项播报。\n- 保留 2.4.251 的压缩分隔条修复，普通对话沿用原有进度规则。\n- 覆盖安装后本机资源更新至 263。远程模式配套电脑工作台 1.2.197，完整包仍为 2.4.242。"
+  "notes": "Android 2.4.253（重要更新）\n\n- 修复手机页在长对话任务刚结束时，上滑查看结论会跳到前几条旧消息的问题：任务结束刷新历史会在上方补入更早的消息，现在会保持正在阅读的结论位置不动。手机连接电脑和手机本机模式均已同步。\n- 覆盖安装后本机资源更新至 264。远程模式配套电脑工作台 1.2.200，完整包仍为 2.4.242。"
 }

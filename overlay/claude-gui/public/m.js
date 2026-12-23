@@ -2530,8 +2530,9 @@
     const oldTop = keepPosition ? box.scrollTop : 0;
     const oldGap = keepPosition ? box.scrollHeight - oldTop - box.clientHeight : 0;
     const wasNear = oldGap < NEAR_BOTTOM_PX;
-    let liveVisible = false, scrollAnchor = null;
+    let liveVisible = false, scrollAnchor = null, precedingAnchor = null;
     readingAnchor = null;
+    const oldWindowStart = renderedStart;
     if (keepPosition && (readingHistory || !wasNear)) {
       const bounds = box.getBoundingClientRect();
       const boxTop = bounds.top;
@@ -2546,6 +2547,12 @@
           scrollAnchor = { id: node.dataset.quoteRow, mi: node.dataset.mi, offset: r.top - boxTop };
           break;
         }
+      }
+      // 视口停在实时区（历史消息都已滑出屏幕上方）时，记下最后一条历史消息的位置：
+      // 结束刷新可能往窗口上方补入更早的消息，靠它补偿整段历史下移。
+      if (!scrollAnchor && nodes.length) {
+        const node = nodes[nodes.length - 1];
+        precedingAnchor = { id: node.dataset.quoteRow, mi: node.dataset.mi, offset: node.getBoundingClientRect().top - boxTop };
       }
     }
     box.innerHTML = '';
@@ -2642,18 +2649,33 @@
       readingHistory = false;
       lastScrollTop = box.scrollTop;
     } else {
-      box.scrollTop = oldTop;
       readingHistory = true;
-      lastScrollTop = box.scrollTop;
-      if (scrollAnchor) {
-        const { id, mi, offset } = scrollAnchor;
-        const node = id ? [...box.querySelectorAll('[data-mi]')].find(n =>
-          n.dataset.quoteRow === id || n.quoteRows?.includes(id)) : box.querySelector('[data-mi="' + mi + '"]');
-        if (node) {
-          readingAnchor = { node, offset, until: performance.now() + 1800 };
-          settleReadingAnchor();
-        }
+      const windowGrew = !!(S.conv && Number.isFinite(S.conv.start) && S.conv.start < oldWindowStart);
+      const findNode = a => {
+        if (!a) return null;
+        const { id, mi } = a;
+        if (id) return [...box.querySelectorAll('[data-mi]')].find(n =>
+          n.dataset.quoteRow === id || n.quoteRows?.includes(id)) || null;
+        // 无消息 id 的旧节点按序号查找；窗口向上扩过页时序号整体后移，不能沿用旧序号。
+        return windowGrew ? null : box.querySelector('[data-mi="' + mi + '"]');
+      };
+      let pinned = scrollAnchor || precedingAnchor;
+      let node = pinned ? findNode(pinned) : null;
+      if (!node && scrollAnchor && precedingAnchor) {
+        pinned = precedingAnchor;
+        node = findNode(pinned);
       }
+      box.scrollTop = oldTop;
+      if (node) {
+        readingAnchor = { node, offset: pinned.offset, until: performance.now() + 1800 };
+        settleReadingAnchor();
+      } else if (windowGrew) {
+        // 没有可用的历史消息锚点（整屏都是实时区），刷新又往窗口上方补了更早的消息：
+        // 沿用旧 scrollTop 会落到刚补进来的旧消息上，改按离底部的距离恢复。
+        const maxTop = Math.max(0, box.scrollHeight - box.clientHeight);
+        box.scrollTop = Math.max(0, maxTop - oldGap);
+      }
+      lastScrollTop = box.scrollTop;
     }
     rememberRenderedBase();
     scheduleProcessCollapseUpdate();
@@ -2664,6 +2686,7 @@
   // 记录当前 DOM 对应到哪一版消息：后台同步若只换了数组、没来得及重建 DOM，就不能增量插入。
   let renderedBase = 0;
   let renderedFirstId = '';
+  let renderedStart = 0;
 
   function messageKey(m) {
     if (!m) return '';
@@ -2675,6 +2698,7 @@
     const all = (S.conv && S.conv.messages) || [];
     renderedBase = all.length;
     renderedFirstId = messageKey(all[0]);
+    renderedStart = Number.isFinite(S.conv && S.conv.start) ? S.conv.start : 0;
   }
 
   /** 普通用户消息/压缩摘要会强制结束上一轮，可作为“新旧分组不会再合并”的硬边界。 */
