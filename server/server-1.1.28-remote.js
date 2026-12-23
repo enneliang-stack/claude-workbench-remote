@@ -3755,6 +3755,7 @@ class Runner {
       seq: this.seq,
       users: this.live.users.map(u => ({ ...u })),
       blocks: this.live.blocks.map(b => ({ ...b })),
+      ...(this.live.compacts?.length && { compacts: this.live.compacts.map(c => ({ ...c })) }),
       ...(this.live.webActivity && { webActivity: this.live.webActivity }),
       permission: this.live.permission ? { ...this.live.permission } : null,
       ask: this.live.ask ? {
@@ -3983,11 +3984,18 @@ class Runner {
         this.emit({ t: 'thinking_tokens', n: ev.estimated_tokens || 0 });
       } else if (ev.subtype === 'compact_boundary') {
         const cm = ev.compact_metadata || ev.compactMetadata || {};
+        const post = cm.post_tokens || cm.postTokens || 0;
+        // 运行中途 CLI 自动压缩：记下当前实时块位置，切回对话时才能把分隔条还原在原位置。
+        const afterBlocks = this.live ? this.live.blocks.length : null;
+        if (this.live && afterBlocks != null) {
+          (this.live.compacts || (this.live.compacts = [])).push({ afterBlocks, post });
+        }
         this.emit({
           t: 'compact_boundary',
           trigger: cm.trigger || '',
           pre: cm.pre_tokens || cm.preTokens || 0,
-          post: cm.post_tokens || cm.postTokens || 0
+          post,
+          ...(afterBlocks != null && { afterBlocks })
         });
       }
       return;

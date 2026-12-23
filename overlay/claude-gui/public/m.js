@@ -2871,6 +2871,14 @@
     return el('div', 'compact-divider', '上下文对话已压缩');
   }
 
+  /** 记下运行中途压缩的位置：按压缩时已输出的块数，重建实时区时把分隔条放回原处 */
+  function recordLiveCompact(live, ev) {
+    if (!live) return;
+    const afterBlocks = typeof ev.afterBlocks === 'number' ? ev.afterBlocks : (live.blocks || []).length;
+    const compacts = live.compacts || (live.compacts = []);
+    if (!compacts.some(c => c.afterBlocks === afterBlocks)) compacts.push({ afterBlocks, post: ev.post || 0 });
+  }
+
   // 长消息（例如一整段 App 日志）默认收起，和电脑端保持一致。
   const LONG_USER_TEXT_CHARS = 1200;
   const LONG_USER_TEXT_LINES = 16;
@@ -8046,6 +8054,20 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
     const users = S.live.users || [];
     const blocks = S.live.blocks || [];
+    // 中途被压缩过的轮次：按压缩发生时已输出的块数，把分隔条还原进实时区
+    const compacts = (Array.isArray(S.live.compacts) ? S.live.compacts : [])
+      .map(c => c && c.afterBlocks)
+      .filter(n => Number.isInteger(n) && n >= 0)
+      .sort((a, b) => a - b);
+    let compactIndex = 0;
+    const flushCompacts = upto => {
+      while (compactIndex < compacts.length && compacts[compactIndex] <= upto) {
+        if (!box.lastElementChild || !box.lastElementChild.classList.contains('compact-divider')) {
+          box.appendChild(compactDividerNode());
+        }
+        compactIndex += 1;
+      }
+    };
     const webAt = S.live.webActivity ? markup?.webPosition?.([S.live]) : -1;
     // 实时轮次接在历史后面：从历史最后一条用户输入开始算间隔。
     const prevActivity = lastRenderedLiveActivity(box);
@@ -8059,6 +8081,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     }
 
     for (let i = 0; i <= blocks.length; i++) {
+      flushCompacts(i);
       if (i === webAt) markLiveProcessBreak();
       for (const u of byPos.get(i) || []) {
         const at = parseChatTime(u.ts);
@@ -8582,6 +8605,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         break;
 
       case 'compact_boundary': {
+        recordLiveCompact(S.live, ev);
         const box = $('#liveTurn') || $('#messages');
         if (box) {
           const last = box.lastElementChild;
@@ -8712,7 +8736,10 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       else if (ev.t === 'ask' || ev.t === 'ask_resolved') {
         if (ev.t === 'ask_resolved') recordAskResult(live, ev, live.ask);
         live.ask = S.pendingAsk;
-      } else if (ev.t === 'compact_boundary' && ev.post) data.contextTokens = Number(ev.post);
+      } else if (ev.t === 'compact_boundary') {
+        recordLiveCompact(live, ev);
+        if (ev.post) data.contextTokens = Number(ev.post);
+      }
       live.seq = ev.seq;
     }
   }
