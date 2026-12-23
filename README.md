@@ -235,7 +235,7 @@ apk/                       双模式 APK 更新清单和安装说明
 pc\开启IPv6直连.cmd
 ```
 
-脚本只开启已连接物理网卡的 `ms_tcpip6`，不做端口映射。输出里出现
+脚本会开启已连接物理网卡的 `ms_tcpip6`；如果网卡已有公网 IPv6 却没有 IPv6 默认路由（路由器只下发前缀/DNS），还会按路由器地址补一条持久默认路由并验证能访问 IPv6 外网（失败自动撤销），不做端口映射。输出里出现
 240e / 2001 开头的地址、`tailscale netcheck` 显示 `IPv6: yes` 后，手机打开
 电脑端，App 日志应显示「直连」。本机已验证 Tailscale 状态里出现
 `claude-phone active; direct [240e:...]`。
