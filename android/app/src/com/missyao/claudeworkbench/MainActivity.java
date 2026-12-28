@@ -1656,6 +1656,16 @@ public class MainActivity extends Activity {
     }
 
     private void showPhoneConfigDialog(boolean thenInstall) {
+        showPhoneConfigDialog(thenInstall, false);
+    }
+
+    /** 手机本机页的「填写」按钮：在 App 内打开原生手机端配置窗口 */
+    void openPhoneConfigFromPage() {
+        if (!"phone".equals(mode)) return;
+        showPhoneConfigDialog(false, true);
+    }
+
+    private void showPhoneConfigDialog(boolean thenInstall, boolean fromPage) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(2), 0, dp(2), 0);
@@ -1665,7 +1675,7 @@ public class MainActivity extends Activity {
         box.addView(key, marginTop(dp(5)));
 
         box.addView(linkLine("还没有 API Key？点此获取：",
-            "https://platform.deepseek.com/sign_in", 6));
+            "https://platform.deepseek.com/api_keys", 6));
 
         EditText base = edit("Base URL", LocalConfig.baseUrl(this), false);
         base.setText(LocalConfig.baseUrl(this));
@@ -1692,6 +1702,8 @@ public class MainActivity extends Activity {
                 refreshHomeStatus();
                 if (thenInstall) {
                     handler.post(this::showInstallDialog);
+                } else if (fromPage) {
+                    applyPhoneConfigFromPage();
                 } else {
                     Toast.makeText(this, "已保存，重新进入手机端后生效", Toast.LENGTH_LONG).show();
                 }
@@ -1699,6 +1711,36 @@ public class MainActivity extends Activity {
             },
             "取消", d -> true,
             null, null, MUTED, false, 0);
+    }
+
+    /** 把页面里刚才保存的配置同步到已运行的本机服务，并让手机页刷新状态 */
+    private void applyPhoneConfigFromPage() {
+        if (phonePort <= 0 || webView == null || !"phone".equals(mode)) {
+            Toast.makeText(this, "已保存，重新进入手机端后生效", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final int port = phonePort;
+        new Thread(() -> {
+            boolean synced = true;
+            try {
+                LocalEngine.refreshPhoneSettings(this, port);
+            } catch (Exception e) {
+                synced = false;
+                LocalEngine.log(this, "手机端配置同步失败：" + e.getClass().getSimpleName());
+            }
+            final boolean ok = synced;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (ok) {
+                    Toast.makeText(this, "API Key 已保存，可以开始使用了", Toast.LENGTH_SHORT).show();
+                    if (webView != null && "phone".equals(mode)) {
+                        webView.evaluateJavascript("window.__wbApiKeySaved&&window.__wbApiKeySaved()", null);
+                    }
+                } else {
+                    Toast.makeText(this, "已保存，重新进入手机端后生效", Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "phone-config-apply").start();
     }
 
     private void showInstallDialog() {

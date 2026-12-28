@@ -153,9 +153,9 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .balance-recharge {
   display: flex; align-items: center; justify-content: center;
-  height: 40px; padding: 0 0 2px; border-radius: 10px;
+  width: 100%; height: 40px; padding: 0 0 2px; border: 0; border-radius: 10px;
   background: var(--accent); color: var(--accent-ink);
-  font-size: 14px; font-weight: 650; text-decoration: none;
+  font-family: inherit; font-size: 14px; font-weight: 650; text-decoration: none; cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
 .balance-recharge:active { opacity: .85; }
@@ -544,12 +544,13 @@ html[data-theme="light"] .sheet.conv-actions { background: transparent; }
   color: var(--red); font-size: 13px; line-height: 1.55;
   margin-top: 6px; white-space: pre-wrap; word-break: break-word;
 }
-.msg.assistant .err-block.has-recharge { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.msg.assistant .err-block.has-recharge,
+.msg.assistant .err-block.has-keyfill { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .msg.assistant .err-block .err-recharge {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
-  height: 24px; padding: 0 10px 2px; border-radius: 7px;
+  height: 24px; padding: 0 10px 2px; border: 0; border-radius: 7px;
   background: var(--accent); color: var(--accent-ink);
-  font-size: 12px; font-weight: 600; line-height: 1; text-decoration: none; white-space: nowrap;
+  font-family: inherit; font-size: 12px; font-weight: 600; line-height: 1; text-decoration: none; white-space: nowrap; cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
 .msg.assistant .err-block .err-recharge:active { opacity: .85; }
@@ -1607,6 +1608,33 @@ button.status-ov-row:active { background: var(--panel-2); }
   background: var(--accent); color: var(--accent-ink); border-color: transparent;
 }
 .confirm-actions .btn:disabled { opacity: .45; cursor: default; }
+
+/* ---------- 填写 DeepSeek API Key ---------- */
+.api-key-sheet { overflow-y: auto; }
+.api-key-sheet-links { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 0 16px 10px; }
+.api-key-get {
+  display: inline-flex; align-items: center; gap: 5px; padding: 9px 12px; border-radius: 10px;
+  border: 1px solid rgba(224, 138, 95, .45); background: rgba(224, 138, 95, .12);
+  color: var(--accent); font-size: 13px; font-weight: 650; text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.api-key-get:active { opacity: .85; }
+.api-key-sheet-field { display: flex; align-items: center; gap: 8px; padding: 0 16px 8px; }
+.api-key-sheet-field input {
+  flex: 1; min-width: 0; height: 42px; padding: 0 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 15px; outline: none;
+}
+.api-key-sheet-field input:focus { border-color: var(--accent); }
+.api-key-sheet-show {
+  flex: 0 0 auto; height: 42px; padding: 0 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px; cursor: pointer;
+}
+.api-key-sheet-status { min-height: 18px; padding: 0 16px 4px; font-size: 12.5px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.api-key-sheet-status.error { color: var(--red); }
+.api-key-sheet-status.ok { color: var(--green); }
+.api-key-sheet-status.warn { color: var(--accent); }
+.api-key-sheet-actions .btn.wide:disabled { opacity: .5; cursor: default; }
 .confirm-card .new-folder-parent {
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   font-size: 11.5px; word-break: break-all;

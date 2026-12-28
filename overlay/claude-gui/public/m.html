@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="/icon-180.png?v=20261127j">
 <link rel="icon" href="/icon-192.png?v=20261127j" type="image/png">
 <title>Claude Code 工作台</title>
-<link rel="stylesheet" href="/m.css?v=20261219c">
+<link rel="stylesheet" href="/m.css?v=20261228a">
 <link rel="modulepreload" href="/artifact-files.js?v=20261214f">
 </head>
 <body>
@@ -152,6 +152,31 @@
         <span class="balance-value"></span>
       </div>
       <a class="balance-recharge" id="balanceRecharge" href="https://platform.deepseek.com/top_up" target="_blank" rel="noopener noreferrer" title="打开 DeepSeek 开放平台充值页面">充值</a>
+      <button type="button" class="balance-recharge" id="balanceFillKey" title="填写 DeepSeek API Key" hidden>填写</button>
+    </div>
+  </div>
+
+  <!-- 填写 DeepSeek API Key -->
+  <div id="apiKeySheet" class="sheet" role="dialog" aria-label="填写 DeepSeek API Key" hidden>
+    <div class="sheet-card api-key-sheet">
+      <header class="sheet-hd">
+        <b>填写 DeepSeek API Key</b>
+        <button id="apiKeySheetClose" class="icon-btn" aria-label="关闭">×</button>
+      </header>
+      <div class="sheet-note">在 DeepSeek 开放平台创建 API Key：登录后点左侧「API keys」→「创建 API key」，复制以 sk- 开头的一整串字符，粘贴到下面。保存后会验证并切换当前用户的 Claude Code 到 DeepSeek。</div>
+      <div class="api-key-sheet-links">
+        <a class="api-key-get" id="apiKeySheetGet" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer" title="打开 DeepSeek 开放平台 API keys 页面">获取 API Key ↗</a>
+      </div>
+      <div class="api-key-sheet-field">
+        <input id="apiKeySheetInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-..." enterkeyhint="done" aria-describedby="apiKeySheetNote">
+        <button type="button" id="apiKeySheetShow" class="api-key-sheet-show" aria-pressed="false">显示</button>
+      </div>
+      <div class="sheet-note" id="apiKeySheetNote">密钥只保存在本机；验证和调用时会发送给 DeepSeek。</div>
+      <div class="api-key-sheet-status" id="apiKeySheetStatus" role="status" aria-live="polite"></div>
+      <div class="api-key-sheet-actions">
+        <button type="button" class="btn primary wide" id="apiKeySheetSave">保存并验证</button>
+        <button type="button" class="btn wide" id="apiKeySheetCancel">取消</button>
+      </div>
     </div>
   </div>
 
@@ -451,6 +476,6 @@
 <script src="/ref-digest.js?v=20261219b"></script>
 <script src="/quote-locator.js?v=20261219b"></script>
 <script src="/reply-markup.js?v=20261219b"></script>
-<script src="/m.js?v=20261219c" onerror="document.getElementById('pageLoadError').hidden=false"></script>
+<script src="/m.js?v=20261228a" onerror="document.getElementById('pageLoadError').hidden=false"></script>
 </body>
 </html>

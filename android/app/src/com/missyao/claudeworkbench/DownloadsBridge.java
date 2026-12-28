@@ -81,6 +81,12 @@ public class DownloadsBridge {
         activity.runOnUiThread(activity::showHome);
     }
 
+    /** 手机本机模式：打开原生「手机端配置」窗口修改 API Key */
+    public boolean openApiKeySettings() {
+        activity.runOnUiThread(activity::openPhoneConfigFromPage);
+        return true;
+    }
+
     /** App 内远程电脑页的「重连」：让原生重新探测地址并重建 WebView。 */
     public boolean reconnectPc() {
         return activity.reconnectPcFromPage();

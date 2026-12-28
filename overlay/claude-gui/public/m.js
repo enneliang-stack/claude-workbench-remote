@@ -346,7 +346,7 @@
 
   // 余额气泡状态：点右上角余额按钮后在按钮下方弹出小卡片，带刷新和充值入口
   const BALANCE_RECHARGE_URL = 'https://platform.deepseek.com/top_up';
-  const balanceView = { status: 'idle', value: '', error: '' };
+  const balanceView = { status: 'idle', value: '', error: '', needsKey: false };
   let balanceRequest = null;
   let balanceRequestForce = false;
 
@@ -367,18 +367,35 @@
     return /余额不足|insufficient[\s_-]*balance|API\s*Error:\s*402\b|HTTP\s*402\b/i.test(String(message || ''));
   }
 
-  /** 余额耗尽的结论错误行后面带「充值」按钮，和 PC 客户端一致 */
+  function isApiKeyErrorText(message) {
+    return /API\s*Key|设置 DeepSeek API|please run \/login|not logged in|authentication[ _-]?(?:fails|failed|error)|invalid api key/i.test(String(message || ''));
+  }
+
+  function needsApiKeyError(message) {
+    return /未配置\s*DeepSeek\s*密钥|未配置\s*API\s*Key|API\s*Key\s*无效|HTTP\s*401\b|HTTP\s*403\b|invalid api key|authentication/i.test(String(message || ''));
+  }
+
+  /** 余额耗尽的结论错误行后面带「充值」按钮；没有 Key / Key 无效时带「填写」按钮，和 PC 客户端一致 */
   function errorBlockNode(message) {
     const div = el('div', 'err-block', message);
-    if (!isBalanceErrorText(message)) return div;
-    div.classList.add('has-recharge');
-    const a = el('a', 'err-recharge');
-    a.href = BALANCE_RECHARGE_URL;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.title = '打开 DeepSeek 开放平台充值页面';
-    a.appendChild(el('span', 'err-recharge-label', '充值'));
-    div.appendChild(a);
+    if (isBalanceErrorText(message)) {
+      div.classList.add('has-recharge');
+      const a = el('a', 'err-recharge');
+      a.href = BALANCE_RECHARGE_URL;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.title = '打开 DeepSeek 开放平台充值页面';
+      a.appendChild(el('span', 'err-recharge-label', '充值'));
+      div.appendChild(a);
+    } else if (isApiKeyErrorText(message)) {
+      div.classList.add('has-keyfill');
+      const btn = el('button', 'err-recharge err-keyfill');
+      btn.type = 'button';
+      btn.title = '填写 DeepSeek API Key';
+      btn.appendChild(el('span', 'err-recharge-label', '填写'));
+      btn.addEventListener('click', () => openApiKeyEntry());
+      div.appendChild(btn);
+    }
     return div;
   }
 
@@ -403,6 +420,12 @@
     if (value) {
       value.textContent = busy ? '正在查询…' : failed ? balanceView.error : balanceView.value;
     }
+    // 没有 Key / Key 无效时，把「充值」换成「填写」；填好后再显示「充值」
+    const fill = !!balanceView.needsKey;
+    const recharge = $('#balanceRecharge');
+    const fillBtn = $('#balanceFillKey');
+    if (recharge) recharge.hidden = fill;
+    if (fillBtn) fillBtn.hidden = !fill;
     // 宽高随内容变化（如错误文案变长），右对齐位置要跟着重算
     if (!pop.hidden) positionBalancePopover();
   }
@@ -432,6 +455,7 @@
     const list = Array.isArray(data && data.balances) ? data.balances : [];
     balanceView.error = '';
     balanceView.value = '';
+    balanceView.needsKey = false;
     if (!list.length) {
       if (data && data.isAvailable === false) {
         balanceView.status = 'error';
@@ -526,6 +550,7 @@
         balanceView.status = 'error';
         balanceView.value = '';
         balanceView.error = msg;
+        balanceView.needsKey = needsApiKeyError(raw);
       }
       balanceRequest = null;
       balanceRequestForce = false;
@@ -534,6 +559,139 @@
     })();
     balanceRequest = request;
     return request;
+  }
+
+  // ------------------------------------------------------------ 填写 DeepSeek API Key
+
+  const apiKeySheetState = { saving: false, onSaved: null, seq: 0 };
+
+  function setApiKeySheetStatus(message, kind) {
+    const status = $('#apiKeySheetStatus');
+    if (!status) return;
+    status.textContent = message || '';
+    status.className = 'api-key-sheet-status' + (kind ? ' ' + kind : '');
+  }
+
+  function setApiKeySheetSaving(saving) {
+    apiKeySheetState.saving = saving;
+    const save = $('#apiKeySheetSave');
+    if (!save) return;
+    save.disabled = saving;
+    save.textContent = saving ? '正在验证…' : '保存并验证';
+    for (const id of ['#apiKeySheetCancel', '#apiKeySheetClose', '#apiKeySheetInput', '#apiKeySheetShow']) {
+      const node = $(id);
+      if (node) node.disabled = saving;
+    }
+  }
+
+  async function refreshApiKeySheetHint() {
+    const seq = apiKeySheetState.seq;
+    try {
+      const info = await api('/api/deepseek-key');
+      if (seq !== apiKeySheetState.seq) return;
+      const note = $('#apiKeySheetNote');
+      const input = $('#apiKeySheetInput');
+      if (!note || !input) return;
+      if (info && info.configured) {
+        const hint = info.hint ? '（' + info.hint + '）' : '';
+        note.textContent = '当前已保存 DeepSeek API Key' + hint + '，粘贴新的 Key 可替换；密钥只保存在本机。';
+        input.placeholder = '已保存' + hint + '，粘贴新 Key 替换';
+      } else {
+        note.textContent = '密钥只保存在本机；验证和调用时会发送给 DeepSeek。';
+        input.placeholder = 'sk-...';
+      }
+    } catch { /* 读不到已保存状态时保留默认提示 */ }
+  }
+
+  /** 手机本机模式的 API Key 由 App 原生配置管理：让原生打开「手机端配置」窗口 */
+  function openNativeApiKeySettings() {
+    if (!IS_PHONE_LOCAL) return false;
+    const bridge = window.AndroidDownloads;
+    if (bridge && typeof bridge.openApiKeySettings === 'function') {
+      try { if (bridge.openApiKeySettings()) return true; } catch { /* 退回下方提示 */ }
+    }
+    return false;
+  }
+
+  function openApiKeyEntry(opts = {}) {
+    if (IS_PHONE_LOCAL) {
+      if (openNativeApiKeySettings()) return;
+      toast('请在 App 主页「设置 → API Key 与模型」中填写 DeepSeek API Key', 'err');
+      return;
+    }
+    openApiKeySheet(opts);
+  }
+
+  /** App 原生「手机端配置」保存并同步到本机服务后回调 */
+  window.__wbApiKeySaved = function () {
+    loadBoot().catch(() => {});
+    toast('API Key 已保存，可以开始使用了', '');
+  };
+
+  function openApiKeySheet(opts = {}) {
+    const sheet = $('#apiKeySheet');
+    if (!sheet) return;
+    apiKeySheetState.onSaved = typeof opts.onSaved === 'function' ? opts.onSaved : null;
+    apiKeySheetState.seq++;
+    const input = $('#apiKeySheetInput');
+    if (!input) return;
+    input.value = '';
+    input.type = 'password';
+    input.placeholder = 'sk-...';
+    const show = $('#apiKeySheetShow');
+    if (show) { show.setAttribute('aria-pressed', 'false'); show.textContent = '显示'; }
+    const note = $('#apiKeySheetNote');
+    if (note) note.textContent = '密钥只保存在本机；验证和调用时会发送给 DeepSeek。';
+    setApiKeySheetSaving(false);
+    setApiKeySheetStatus('', '');
+    sheet.hidden = false;
+    refreshApiKeySheetHint();
+  }
+
+  function closeApiKeySheet() {
+    const sheet = $('#apiKeySheet');
+    if (!sheet || sheet.hidden) return;
+    sheet.hidden = true;
+    apiKeySheetState.onSaved = null;
+    apiKeySheetState.seq++;
+    const input = $('#apiKeySheetInput');
+    if (input) input.value = '';
+  }
+
+  async function submitApiKeySheet() {
+    if (apiKeySheetState.saving) return;
+    const input = $('#apiKeySheetInput');
+    if (!input) return;
+    const key = input.value.trim();
+    if (!key) {
+      setApiKeySheetStatus('请先粘贴 API Key。', 'error');
+      try { input.focus(); } catch { /* ignore */ }
+      return;
+    }
+    if (key.length > 512 || !/^sk-[A-Za-z0-9_-]{10,}$/.test(key)) {
+      setApiKeySheetStatus('Key 格式看起来不对，DeepSeek 的 Key 通常以 sk- 开头。', 'error');
+      try { input.focus(); input.select(); } catch { /* ignore */ }
+      return;
+    }
+    setApiKeySheetSaving(true);
+    setApiKeySheetStatus('正在验证并保存…', '');
+    try {
+      const data = await api('/api/deepseek-key', { method: 'POST', body: JSON.stringify({ key }), timeout: 50000 });
+      const onSaved = apiKeySheetState.onSaved;
+      const noBalance = !!(data && data.state === 'NoBalance');
+      const balanceText = data && data.balance ? '（当前余额：' + data.balance + '）' : '';
+      setApiKeySheetSaving(false);
+      closeApiKeySheet();
+      toast(noBalance ? 'API Key 已保存，但账户余额不足，请先充值' + balanceText : 'API Key 已保存，可以开始使用了', noBalance ? 'err' : '');
+      try { await loadBoot(); } catch { /* ignore */ }
+      if (onSaved) { try { onSaved(data); } catch (e) { console.error(e); } }
+    } catch (e) {
+      const sheet = $('#apiKeySheet');
+      if (!sheet || sheet.hidden) return;
+      setApiKeySheetSaving(false);
+      setApiKeySheetStatus(e.message || '保存 API Key 失败，请稍后重试。', 'error');
+      try { input.focus(); input.select(); } catch { /* ignore */ }
+    }
   }
 
   function saveFolderCollapsed() {
@@ -12962,6 +13120,39 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (balanceRefresh) balanceRefresh.onclick = () => { void loadBalance(true); };
     const balanceRecharge = $('#balanceRecharge');
     if (balanceRecharge) balanceRecharge.onclick = () => closeBalancePopover();
+    const balanceFillKey = $('#balanceFillKey');
+    if (balanceFillKey) balanceFillKey.onclick = () => {
+      closeBalancePopover();
+      openApiKeyEntry({ onSaved: () => openBalancePopover() });
+    };
+    const apiKeySheetEl = $('#apiKeySheet');
+    if (apiKeySheetEl) {
+      let apiKeyBackdropPressed = false;
+      apiKeySheetEl.onpointerdown = e => { apiKeyBackdropPressed = e.target === apiKeySheetEl; };
+      apiKeySheetEl.onclick = e => {
+        if (apiKeyBackdropPressed && e.target === apiKeySheetEl && !apiKeySheetState.saving) closeApiKeySheet();
+        apiKeyBackdropPressed = false;
+      };
+      const apiKeySheetClose = $('#apiKeySheetClose');
+      if (apiKeySheetClose) apiKeySheetClose.onclick = closeApiKeySheet;
+      const apiKeySheetCancel = $('#apiKeySheetCancel');
+      if (apiKeySheetCancel) apiKeySheetCancel.onclick = closeApiKeySheet;
+      const apiKeySheetSave = $('#apiKeySheetSave');
+      if (apiKeySheetSave) apiKeySheetSave.onclick = () => { void submitApiKeySheet(); };
+      const apiKeySheetShow = $('#apiKeySheetShow');
+      if (apiKeySheetShow) apiKeySheetShow.onclick = () => {
+        const apiKeyInput = $('#apiKeySheetInput');
+        if (!apiKeyInput) return;
+        const show = apiKeyInput.type === 'password';
+        apiKeyInput.type = show ? 'text' : 'password';
+        apiKeySheetShow.setAttribute('aria-pressed', String(show));
+        apiKeySheetShow.textContent = show ? '隐藏' : '显示';
+      };
+      const apiKeyInput = $('#apiKeySheetInput');
+      if (apiKeyInput) apiKeyInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); void submitApiKeySheet(); }
+      });
+    }
     // 旧缓存页面可能还带列表刷新按钮；存在时才绑定，避免整页初始化被中断
     const refreshBtn = $('#refreshBtn');
     if (refreshBtn) refreshBtn.onclick = () => { loadBoot().catch(e => toast(e.message, 'err')); };
