@@ -346,7 +346,7 @@
 
   // 余额气泡状态：点右上角余额按钮后在按钮下方弹出小卡片，带刷新和充值入口
   const BALANCE_RECHARGE_URL = 'https://platform.deepseek.com/top_up';
-  const balanceView = { status: 'idle', label: '', value: '', error: '' };
+  const balanceView = { status: 'idle', value: '', error: '' };
   let balanceRequest = null;
   let balanceRequestForce = false;
 
@@ -399,11 +399,6 @@
     }
     const spinner = pop.querySelector('.balance-spinner');
     if (spinner) spinner.hidden = !busy;
-    const label = pop.querySelector('.balance-label');
-    if (label) {
-      label.hidden = busy || failed || !balanceView.label;
-      label.textContent = balanceView.label || '';
-    }
     const value = pop.querySelector('.balance-value');
     if (value) {
       value.textContent = busy ? '正在查询…' : failed ? balanceView.error : balanceView.value;
@@ -436,12 +431,10 @@
   function applyBalanceResult(data) {
     const list = Array.isArray(data && data.balances) ? data.balances : [];
     balanceView.error = '';
-    balanceView.label = '总余额';
     balanceView.value = '';
     if (!list.length) {
       if (data && data.isAvailable === false) {
         balanceView.status = 'error';
-        balanceView.label = '';
         balanceView.error = 'DeepSeek 余额不可用';
       } else {
         balanceView.status = 'ok';
@@ -531,7 +524,6 @@
           btn.title = msg;
         }
         balanceView.status = 'error';
-        balanceView.label = '';
         balanceView.value = '';
         balanceView.error = msg;
       }
