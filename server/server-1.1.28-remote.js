@@ -24,7 +24,7 @@ const { createPinnedHistory } = require('./pinned-history.js');
 const { createTranscriptCache } = require('./transcript-cache.js');
 const { createQuotePositions } = require('./quote-positions.js');
 const { createTurnMeta, isPeakTime, createTurnTiming } = require('./turn-meta.js');
-const { createDeepSeekGateway, isDeepSeekBase, cliSettingsRevision, TOOL_PROGRESS_GUIDE } = require('./deepseek-gateway.js');
+const { createDeepSeekGateway, isDeepSeekBase, cliSettingsRevision, ASK_USER_GUIDE, TOOL_PROGRESS_GUIDE } = require('./deepseek-gateway.js');
 const { prepareCloudFiles, stripCloudMarker, resolveCloudFiles } = require('./deepseek-attachments.js');
 
 const ROOT = __dirname;
@@ -185,10 +185,8 @@ const ASK_AUTO_MS = 40000;
 const ASK_MAJOR_MS = 30 * 60 * 1000;
 const ASK_GUIDE = [
   '工作台只允许已勾选并在发送前确认的附件通过云解析通道上传。其他文档只在本地处理，禁止调用外部服务或通过命令上传原件、分片、页面图片、OCR 或编码内容。仅提取任务必需的文字或统计结果。若用户要求不外发内容，不能把原文打印到对话或工具输出；如需云解析请用户自行勾选并确认。',
-  '本客户端由用户在桌面上操作。除非会明显影响最终结果、涉及不可逆操作或存在方向性分歧，',
-  '否则不要向用户提问，自行选择合理默认值并在结果里说明。',
-  '必须使用 AskUserQuestion 时：把推荐选项放在第一个；在 header 开头标注【重要】',
-  '（方向性/不可逆决策，必须等用户回答）或【次要】（小问题，用户未及时回答就按第一个选项继续）。',
+  '本客户端由用户在桌面上操作。',
+  ASK_USER_GUIDE,
   TOOL_PROGRESS_GUIDE,
   '审查代码或排查故障时，确认问题须指出触发条件和对应证据；证据不足标为待验证，若影响修法再做最小核验。'
 ].join('');
@@ -1595,7 +1593,7 @@ function applyMetaLine(state, o) {
   }
   // 助手正文优先于用户提问作为侧栏预览：任务跑完后显示最终结论
   if (o.type === 'assistant') {
-    if (!o.isSidechain) {
+    if (!o.isSidechain && !isSyntheticNoResponse(o.message)) {
       const c = o.message && o.message.content;
       if (Array.isArray(c)) {
         const t = c.filter(b => b && b.type === 'text').map(b => b.text || '')
@@ -1947,6 +1945,15 @@ function looksLikeCompactSummaryText(text) {
   return /^\s*(?:This session is being continued|The summary below covers)/i.test(s);
 }
 
+/** CLI 在请求被中断/取消时写入的占位回复（不是模型输出）：界面显示成「已停止」提示而不是普通结论 */
+function isSyntheticNoResponse(msg) {
+  if (!msg || msg.model !== '<synthetic>') return false;
+  const content = msg.content;
+  return Array.isArray(content) && content.length === 1 &&
+    !!content[0] && content[0].type === 'text' &&
+    String(content[0].text || '').trim() === 'No response requested.';
+}
+
 /** 把一个会话文件解析成前端可直接渲染的消息数组 */
 function createTranscriptParser() {
   const messages = [];
@@ -2200,6 +2207,13 @@ function createTranscriptParser() {
         lastAssistant = entry;
       }
       if (entry.blocks[0]?.placeholder) entry.blocks.pop();
+      if (isSyntheticNoResponse(msg)) {
+        // 中断请求的占位回复：不算模型正文和模型用量，保留标记块供客户端渲染成“已停止”提示
+        if (!entry.blocks.some(b => b.syntheticStop)) {
+          entry.blocks.push({ type: 'text', text: 'No response requested.', syntheticStop: true });
+        }
+        return;
+      }
       if (msg.usage) entry.usage = msg.usage;
       if (msg.model) entry.model = msg.model;
       if (typeof o.effort === 'string' && o.effort) entry.effort = o.effort;
@@ -2449,7 +2463,7 @@ function handoffMessages(messages, maxMessages = 40, maxChars = 20000) {
         awaitingOwner.length = 0;
       }
     } else if (m.role === 'assistant') {
-      if (latestReply < 0 && m.blocks?.some(b => b.type === 'text' && !b.placeholder && b.text?.trim())) {
+      if (latestReply < 0 && m.blocks?.some(b => b.type === 'text' && !b.placeholder && !b.syntheticStop && b.text?.trim())) {
         latestReply = i;
       }
       if (i >= first || i === latestReply) awaitingOwner.push(i);
@@ -2480,7 +2494,7 @@ function handoffMessages(messages, maxMessages = 40, maxChars = 20000) {
       let text = '';
       for (const b of m.blocks || []) {
         if (!b) continue;
-        if (b.type === 'text' && !b.placeholder && b.text && b.text.trim()) {
+        if (b.type === 'text' && !b.placeholder && !b.syntheticStop && b.text && b.text.trim()) {
           text += (text ? '\n' : '') + b.text.trim();
         } else if (b.type === 'tool_use' && b.name) {
           const inp = b.input || {};
@@ -3166,11 +3180,51 @@ let runners = new Map(); // convId -> Runner
 const phoneTaskEpoch = Number(process.hrtime.bigint() / 1000n);
 let phoneTaskRevision = 0;
 const phoneTaskEnds = [];
+const PHONE_TOOL_STATUS = {
+  Bash: '运行命令', Read: '读取文件', Edit: '编辑文件', Write: '编辑文件',
+  MultiEdit: '编辑文件', NotebookEdit: '编辑文件', Grep: '正在搜索', Glob: '正在搜索',
+  WebSearch: '联网查询中', WebFetch: '联网查询中', Task: '调用子代理', Agent: '调用子代理',
+  TodoWrite: '更新待办中', ExitPlanMode: '整理计划中', AskUserQuestion: '等待回答',
+  Skill: '调用技能', ToolSearch: '查找工具'
+};
+
+function isPhoneToolName(name) {
+  return /^(?:mcp__phone__|phone_)/.test(String(name || ''));
+}
+
+/** 当前这一轮在做什么：供 App 悬浮状态条显示（正在思考 / 操作手机中 / 运行命令…） */
+function phoneRunnerStatus(r) {
+  if (!r || !r.busy) return '';
+  if (r.compacting) return '正在压缩上下文';
+  const live = r.live;
+  if (!live) return '正在思考';
+  if (live.ask) return '等待回答';
+  if (live.permission) return '等待确认';
+  const blocks = Array.isArray(live.blocks) ? live.blocks : [];
+  const last = blocks.length ? blocks[blocks.length - 1] : null;
+  if (!last) return '正在思考';
+  if (last.type === 'thinking') return '正在思考';
+  if (last.type === 'text') return '正在回复';
+  if (last.type === 'tool_use') {
+    if (last.done || last.result != null) return '正在思考';
+    const name = String(last.name || '');
+    if (isPhoneToolName(name)) return '操作手机中';
+    return PHONE_TOOL_STATUS[name] || '使用工具';
+  }
+  return '正在思考';
+}
+
 function phoneTaskSnapshot() {
   const active = [...runners.values()].filter(r => r.busy);
   return {
     ok: true, id: active[0]?.id || '', running: !!active.length, count: active.length,
     runningIds: active.map(r => r.id),
+    // 单任务时带当前状态；phoneUsedIds 记录本轮已经用过手机操作的会话，App 侧据此保持插话/停止浮窗
+    status: active.length === 1 ? phoneRunnerStatus(active[0]) : '',
+    statusSeq: active.length === 1 ? (Number(active[0].seq) || 0) : 0,
+    statusTurn: active.length === 1 ? (active[0].turnId || '') : '',
+    phoneUsedIds: active.filter(r => Array.isArray(r.live?.blocks) && r.live.blocks.some(b =>
+      b && b.type === 'tool_use' && isPhoneToolName(b.name))).map(r => r.id),
     epoch: phoneTaskEpoch, revision: phoneTaskRevision, ends: phoneTaskEnds
   };
 }
@@ -3555,6 +3609,7 @@ class Runner {
     this.child = null;
     this.busy = false;
     this.stopping = false;
+    this.compacting = false;
     this.stderr = '';
     this.msgSeq = 0;
     this.currentMsgId = null;
@@ -3569,6 +3624,7 @@ class Runner {
     this.pendingPerms = new Map();
     this.permTimers = new Map();
     this.turnId = null;
+    this.interruptedAsk = null;
     this.mode = conv.permissionMode;
     this.model = conv.model || '';
     this.effort = conv.effort || '';
@@ -3756,6 +3812,7 @@ class Runner {
       users: this.live.users.map(u => ({ ...u })),
       blocks: this.live.blocks.map(b => ({ ...b })),
       ...(this.live.compacts?.length && { compacts: this.live.compacts.map(c => ({ ...c })) }),
+      ...(this.compacting && { compacting: true }),
       ...(this.live.webActivity && { webActivity: this.live.webActivity }),
       permission: this.live.permission ? { ...this.live.permission } : null,
       ask: this.live.ask ? {
@@ -3851,6 +3908,7 @@ class Runner {
     this.initModel = '';
     this.stderr = '';
     this.stopping = false;
+    this.compacting = false;
 
     this.settingsRevision = cliSettingsRevision(readClaudeSettings());
     const child = spawnClaude(args, this.cwd);
@@ -3896,6 +3954,7 @@ class Runner {
       const message = `无法启动 Claude：${friendlyApiError(err.message)}`;
       if (wasBusy) {
         this.live = null;
+        this.compacting = false;
         this.emit({ t: 'run_end', stopped: this.stopping, error: this.stopping ? null : message, cost: null });
       } else this.emit({ t: 'error', message });
     });
@@ -3917,6 +3976,7 @@ class Runner {
         this.recordEndMeta(startedAt ? Math.max(0, Date.now() - startedAt) : null,
           null, this.runUsage || null, stopped, stopped ? null : msg);
         this.live = null;
+        this.compacting = false;
         this.emit({
           t: 'run_end',
           stopped,
@@ -3929,6 +3989,7 @@ class Runner {
         });
       }
       this.live = null;
+      this.compacting = false;
       this.clearProcessWork();
       this.permMeta.clear();
       this.clearAsks();
@@ -3960,6 +4021,7 @@ class Runner {
         });
       } else if (ev.subtype === 'status') {
         const compactError = ev.compact_error || ev.compactError || null;
+        this.compacting = ev.status === 'compacting';
         this.emit({
           t: 'status',
           status: ev.status,
@@ -3983,6 +4045,7 @@ class Runner {
       } else if (ev.subtype === 'thinking_tokens') {
         this.emit({ t: 'thinking_tokens', n: ev.estimated_tokens || 0 });
       } else if (ev.subtype === 'compact_boundary') {
+        this.compacting = false;
         const cm = ev.compact_metadata || ev.compactMetadata || {};
         const post = cm.post_tokens || cm.postTokens || 0;
         // 运行中途 CLI 自动压缩：记下当前实时块位置，切回对话时才能把分隔条还原在原位置。
@@ -4223,7 +4286,9 @@ class Runner {
       const turnUsagePeak = this.runUsagePeak;
       const turnUsageOffpeak = this.runUsageOffpeak;
       const setupFailed = ev.terminal_reason === 'turn_setup_failed';
-      const isError = !this.stopping && (setupFailed || !!ev.is_error || (typeof ev.subtype === 'string' && ev.subtype !== 'success'));
+      const stopped = this.stopping || this.isAskInterruption(ev);
+      this.interruptedAsk = null;
+      const isError = !stopped && (setupFailed || !!ev.is_error || (typeof ev.subtype === 'string' && ev.subtype !== 'success'));
       let error = null;
       if (isError) {
         const detail = typeof ev.result === 'string' ? ev.result.trim() : '';
@@ -4233,7 +4298,7 @@ class Runner {
       }
       this.recordEndMeta(
         typeof ev.duration_ms === 'number' ? ev.duration_ms : null,
-        turnCost, turnUsage, this.stopping, error);
+        turnCost, turnUsage, stopped, error);
       this.runUsage = null;
       this.runUsagePeak = null;
       this.runUsageOffpeak = null;
@@ -4242,7 +4307,7 @@ class Runner {
         subtype: ev.subtype,
         isError,
         error,
-        stopped: this.stopping,
+        stopped,
         cost: turnCost,
         duration: ev.duration_ms,
         usage: turnUsage,
@@ -4253,6 +4318,7 @@ class Runner {
         stopReason: ev.stop_reason
       });
       this.live = null;
+      this.compacting = false;
       this.permMeta.clear();
       this.clearAsks();
       this.scheduleIdleKill();
@@ -4333,28 +4399,20 @@ class Runner {
     }
   }
 
-  /** 判断一组问题是否属于“必须等用户”的方向性问题 */
-  askIsMajor(questions) {
-    const MAJOR = /【重要】|\[重要\]|重要决策|方向性|不可逆|重大|风险|删除|覆盖|批准|plan approval|approve the plan/i;
+  // 只读模型给出的分级。同组有多选时，不替用户猜选项组合。
+  askTimeoutAction(questions) {
+    if (!questions.length || questions.length > 4) return 'stop';
+    const seen = new Set();
     for (const q of questions) {
-      if (!q || typeof q !== 'object') continue;
-      const text = `${q.header || ''} ${q.question || ''}`;
-      if (MAJOR.test(text)) return true;
-      if (!Array.isArray(q.options) || q.options.length === 0) return true;
+      if (typeof q?.header !== 'string' || !q.header.trimStart().startsWith('【次要】') ||
+          q.header.includes('【重要】') || typeof q.question !== 'string' ||
+          !q.question.trim() || seen.has(q.question)) return 'stop';
+      seen.add(q.question);
+      if (!Array.isArray(q.options) || q.options.length < 2 || q.options.length > 4) return 'stop';
+      const labels = q.options.map(opt => typeof opt?.label === 'string' ? opt.label.trim() : '');
+      if (labels.includes('') || new Set(labels).size !== labels.length) return 'stop';
     }
-    return false;
-  }
-
-  /** 次要问题的自动答案：每题取第一个选项（系统提示要求模型把推荐项放第一个） */
-  askAutoAnswers(questions) {
-    const answers = {};
-    for (const q of questions) {
-      if (!q || typeof q.question !== 'string') return null;
-      const opt = Array.isArray(q.options) ? q.options.find(o => o && typeof o.label === 'string') : null;
-      if (!opt) return null;
-      answers[q.question] = opt.label;
-    }
-    return Object.keys(answers).length ? answers : null;
+    return questions.some(q => q.multiSelect) ? 'decide' : 'first';
   }
 
   startAsk(requestId, req) {
@@ -4364,12 +4422,13 @@ class Runner {
       b.name === 'AskUserQuestion' && !b.done && !b.askResult &&
       b.input?.questions?.length === questions.length &&
       questions.every((q, i) => q?.question === b.input.questions[i]?.question))?.id || requestId;
-    const autoAnswers = this.askAutoAnswers(questions);
-    const major = this.askIsMajor(questions) || !autoAnswers;
+    const onTimeout = this.askTimeoutAction(questions);
+    const major = onTimeout === 'stop';
     const meta = {
       requestId,
       toolUseId,
       questions,
+      onTimeout,
       major,
       autoAt: major ? null : Date.now() + ASK_AUTO_MS,
       cancelAt: major ? Date.now() + ASK_MAJOR_MS : null
@@ -4399,11 +4458,11 @@ class Runner {
     const timer = setTimeout(() => {
       if (!this.pendingPerms.has(meta.requestId)) return;
       if (meta.major) {
-        // 大方向问题等很久也没人回答：安全取消并让模型收尾，不永久占用进程
         this.respondAsk(meta.requestId, null, { cancel: true, timeout: true });
+      } else if (meta.onTimeout === 'decide') {
+        this.respondAsk(meta.requestId, null, { cancel: true, decide: true });
       } else {
-        const answers = this.askAutoAnswers(meta.questions || []);
-        if (answers) this.respondAsk(meta.requestId, answers, { auto: true });
+        this.respondAsk(meta.requestId, null, { auto: true });
       }
     }, meta.major ? ASK_MAJOR_MS : ASK_AUTO_MS);
     timer.unref?.();
@@ -4431,56 +4490,61 @@ class Runner {
     return info;
   }
 
+  // 中断一轮不会关闭 CLI。仅将该提问对应的中断结果标为已停止，保留其他错误。
+  isAskInterruption(ev) {
+    const pending = this.interruptedAsk;
+    return !!pending && pending.turnId === this.turnId && ev.subtype === 'error_during_execution' &&
+      ev.stop_reason === 'tool_use' && !ev.api_error_status && ev.terminal_reason !== 'turn_setup_failed' &&
+      Array.isArray(ev.permission_denials) && ev.permission_denials.some(d =>
+        d?.tool_name === 'AskUserQuestion' && d.tool_use_id === pending.toolUseId);
+  }
+
   respondAsk(requestId, answers, opts = {}) {
     const meta = this.askMeta.get(requestId);
     if (!meta || !this.pendingPerms.has(requestId)) return false;
+
+    const finalAnswers = Object.create(null);
+    let response;
+    if (opts.cancel) {
+      const message = opts.timeout
+        ? '问题等待超时，未获授权，停止本轮，等待用户明确答复。'
+        : (opts.decide ? '用户未回答这组次要问题。' : '用户跳过了这个问题。') +
+          '请根据已有信息自行判断继续，这不代表授权。';
+      response = { behavior: 'deny', message };
+      if (opts.timeout) response.interrupt = true;
+    } else {
+      if (opts.auto) {
+        if (meta.onTimeout !== 'first') return false;
+        answers = Object.fromEntries(meta.questions.map(q => [q.question, q.options[0].label]));
+      }
+      if (!answers || typeof answers !== 'object' || Array.isArray(answers) || !meta.questions.length) return false;
+      for (const q of meta.questions) {
+        const text = q?.question;
+        if (typeof text !== 'string' || !text.trim() || Object.hasOwn(finalAnswers, text) ||
+            !Object.hasOwn(answers, text) || typeof answers[text] !== 'string' || !answers[text].trim()) return false;
+        finalAnswers[text] = answers[text].trim();
+      }
+      response = { behavior: 'allow', updatedInput: { questions: meta.questions, answers: finalAnswers } };
+    }
+    // 校验完整且已写入 CLI 后才移除待答状态，防止空白提交被替换为首项。
+    if (!this.write({
+      type: 'control_response',
+      response: { subtype: 'success', request_id: requestId, response }
+    })) return false;
     this.pendingPerms.delete(requestId);
     this.askMeta.delete(requestId);
     const timer = this.askTimers.get(requestId);
     if (timer) { clearTimeout(timer); this.askTimers.delete(requestId); }
-    if (this.live && this.live.ask && this.live.ask.requestId === requestId) this.live.ask = null;
+    if (this.live?.ask?.requestId === requestId) this.live.ask = null;
 
     if (opts.cancel) {
-      const message = opts.timeout
-        ? '用户长时间没有回答问题，这个问题已自动取消。请先结束这一轮并等用户回来后再继续，不要自行做出方向性决定。'
-        : '用户取消了这个问题，请根据已有信息自行判断继续，必要时在结果里说明你的假设。';
-      this.write({
-        type: 'control_response',
-        response: {
-          subtype: 'success',
-          request_id: requestId,
-          response: { behavior: 'deny', message }
-        }
-      });
+      if (response.interrupt) this.interruptedAsk = { turnId: this.turnId, toolUseId: meta.toolUseId };
       this.emit({
         t: 'ask_resolved', requestId, answers: null,
-        auto: false, cancelled: true, timeout: !!opts.timeout
+        auto: false, cancelled: true, timeout: !!opts.timeout, decide: !!opts.decide
       });
       return true;
     }
-
-    const finalAnswers = Object.create(null);
-    for (const q of meta.questions) {
-      const text = String((q && q.question) || '');
-      let value = answers && typeof answers[text] === 'string' ? answers[text].trim() : '';
-      if (!value) {
-        const opt = (q.options || [])[0];
-        value = opt && typeof opt.label === 'string' ? opt.label : '按你的推荐继续';
-      }
-      finalAnswers[text] = value;
-    }
-
-    this.write({
-      type: 'control_response',
-      response: {
-        subtype: 'success',
-        request_id: requestId,
-        response: {
-          behavior: 'allow',
-          updatedInput: { questions: meta.questions, answers: finalAnswers }
-        }
-      }
-    });
     const result = answeredQuestions(meta.questions, finalAnswers, !!opts.auto);
     if (result && this.live) {
       const key = 'tool:' + meta.toolUseId;
@@ -4577,6 +4641,7 @@ class Runner {
 
     this.busy = true;
     this.stopping = false;
+    this.compacting = false;
     this.runUsage = null;
     this.runUsagePeak = null;
     this.runUsageOffpeak = null;
@@ -4701,6 +4766,14 @@ class Runner {
     try { this.child.kill(); } catch { /* ignore */ }
   }
 
+  /** 工作台退出/重启时给仍在运行的一轮补收尾记录：重开后仍能看到「■ 已停止」和已产生的用量统计 */
+  recordShutdownStop() {
+    if (!this.busy) return;
+    const startedAt = this.live && this.live.startedAt;
+    const duration = startedAt ? Math.max(0, Date.now() - startedAt) : null;
+    this.recordEndMeta(duration, null, this.runUsage || null, true, null);
+  }
+
   kill({ removing = false } = {}) {
     const wasBusy = this.busy;
     this.stopping = true;
@@ -4711,6 +4784,7 @@ class Runner {
     this.busy = false;
     if (IS_PHONE && wasBusy) this.emit({ t: 'run_end', stopped: true, removing, cost: null });
     this.live = null;
+    this.compacting = false;
     this.clearProcessWork();
     this.clearPerms();
     this.clearAsks();
@@ -6274,19 +6348,9 @@ async function handleApi(req, res, url) {
     if (!r) return json(res, { error: '会话未运行' }, 400);
     const requestId = String(body.requestId || '');
     if (!r.askMeta.has(requestId)) return json(res, { error: '问题已经结束' }, 409);
-    let answers = null;
-    if (body.answers != null) {
-      if (typeof body.answers !== 'object' || Array.isArray(body.answers)) {
-        return json(res, { error: '答案格式无效' }, 400);
-      }
-      answers = {};
-      for (const [k, v] of Object.entries(body.answers)) {
-        if (typeof v !== 'string') return json(res, { error: '答案格式无效' }, 400);
-        answers[k] = v;
-      }
-    }
-    const ok = r.respondAsk(requestId, answers, { cancel: !!body.cancel });
-    return json(res, { ok });
+    const ok = r.respondAsk(requestId, body.answers, { cancel: body.cancel === true });
+    if (!ok) return json(res, { error: '未能提交，请检查每道题的答案和当前会话状态。' }, 400);
+    return json(res, { ok: true });
   }
 
   if (p === '/api/fs' && req.method === 'GET') {
@@ -6771,11 +6835,19 @@ async function main() {
   process.exit(1);
 }
 
+/** 退出前给仍在运行的轮次写一条「已停止」收尾记录；写盘失败不影响退出 */
+function recordBusyRunnersForExit() {
+  for (const r of runners.values()) {
+    try { r.recordShutdownStop(); } catch (e) { console.error('[shutdown] 记录运行中任务失败', e.message); }
+  }
+}
+
 let shuttingDown = false;
 async function shutdown() {
   if (shuttingDown) return;
   shuttingDown = true;
   server.close();
+  recordBusyRunnersForExit();
   for (const r of runners.values()) r.kill();
   try {
     await Promise.allSettled([...pinJobs.values()]);
@@ -6787,6 +6859,7 @@ process.on('SIGTERM', shutdown);
 process.on('exit', () => {
   for (const file of [...launchSettingsFiles]) removeLaunchSettings(file);
   try { deepseekGateway?.close(); } catch { /* ignore */ }
+  recordBusyRunnersForExit();
   turnMeta.close();
   try { writeDirtyState(); } catch (e) { console.error('[state] 退出保存失败', e.message); }
   for (const r of runners.values()) {

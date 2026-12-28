@@ -1,12 +1,12 @@
 {
-  "versionCode": 294,
-  "versionName": "2.4.253",
+  "versionCode": 295,
+  "versionName": "2.4.254",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk",
   "sha256": "882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311",
   "fullVersionCode": 283,
   "fullVersionName": "2.4.242",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.253/ClaudeWorkbench-slim.apk",
-  "slimSha256": "03c0a50a993e8d858aa7d1e01edd43c2daba56eb86442a6308338844efde7e0f",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.254/ClaudeWorkbench-slim.apk",
+  "slimSha256": "436c8113a6275a8013e84284ece1527a9244fb7eaa65318530da680232d8bee5",
   "important": true,
-  "notes": "Android 2.4.253（重要更新）\n\n- 修复手机页在长对话任务刚结束时，上滑查看结论会跳到前几条旧消息的问题：任务结束刷新历史会在上方补入更早的消息，现在会保持正在阅读的结论位置不动。手机连接电脑和手机本机模式均已同步。\n- 覆盖安装后本机资源更新至 264。远程模式配套电脑工作台 1.2.200，完整包仍为 2.4.242。"
+  "notes": "Android 2.4.254（重要更新）\n\n- 悬浮状态条改为显示当前状态（正在思考、操作手机中、运行命令等），不再只显示「任务进行中」。\n- 本轮用过手机操作后，切出 App 时屏幕边缘的插话/停止小窗整轮常驻，不再随思考和操作切换闪烁；App 内不显示。设置 →「插话与停止悬浮窗」可关闭。\n- 同步手机页最新改动：右上角余额改为气泡卡片并带充值按钮，余额不足结论后也带充值按钮；任务异常中断显示「■ 已停止（任务异常中断）」；上下文压缩期间持续显示压缩提示；压缩打断的对话按 PC 端规则显示整轮用量和费用。\n- 覆盖安装后本机资源更新至 265。远程模式配套电脑工作台 1.2.205，完整包仍为 2.4.242。"
 }

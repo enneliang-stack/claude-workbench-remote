@@ -344,15 +344,134 @@
     return request.promise;
   }
 
+  // 余额气泡状态：点右上角余额按钮后在按钮下方弹出小卡片，带刷新和充值入口
+  const BALANCE_RECHARGE_URL = 'https://platform.deepseek.com/top_up';
+  const balanceView = { status: 'idle', label: '', value: '', error: '' };
+  let balanceRequest = null;
+  let balanceRequestForce = false;
+
+  function balanceAmount(info) {
+    const symbol = info && info.currency === 'CNY' ? '¥' : info && info.currency === 'USD' ? '$' : '';
+    return `${symbol}${(info && info.total_balance) ?? '-'}`;
+  }
+
   function formatBalance(data) {
     const list = Array.isArray(data && data.balances) ? data.balances : [];
     if (!list.length) {
       return data && data.isAvailable === false ? '余额不可用' : '余额 --';
     }
-    return list.map(info => {
-      const symbol = info.currency === 'CNY' ? '¥' : info.currency === 'USD' ? '$' : '';
-      return `${symbol}${info.total_balance ?? '-'}`;
-    }).join(' / ');
+    return list.map(balanceAmount).join(' / ');
+  }
+
+  function isBalanceErrorText(message) {
+    return /余额不足|insufficient[\s_-]*balance|API\s*Error:\s*402\b|HTTP\s*402\b/i.test(String(message || ''));
+  }
+
+  /** 余额耗尽的结论错误行后面带「充值」按钮，和 PC 客户端一致 */
+  function errorBlockNode(message) {
+    const div = el('div', 'err-block', message);
+    if (!isBalanceErrorText(message)) return div;
+    div.classList.add('has-recharge');
+    const a = el('a', 'err-recharge');
+    a.href = BALANCE_RECHARGE_URL;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.title = '打开 DeepSeek 开放平台充值页面';
+    a.appendChild(el('span', 'err-recharge-label', '充值'));
+    div.appendChild(a);
+    return div;
+  }
+
+  function renderBalancePopover() {
+    const pop = $('#balancePopover');
+    if (!pop) return;
+    const card = pop.querySelector('.balance-card');
+    if (!card) return;
+    const busy = balanceView.status === 'loading';
+    const failed = balanceView.status === 'error';
+    const warn = balanceView.status === 'warn';
+    card.classList.toggle('busy', busy);
+    card.classList.toggle('error', failed || warn);
+    const refresh = $('#balanceRefresh');
+    if (refresh) {
+      refresh.disabled = busy;
+      refresh.classList.toggle('spinning', busy);
+    }
+    const spinner = pop.querySelector('.balance-spinner');
+    if (spinner) spinner.hidden = !busy;
+    const label = pop.querySelector('.balance-label');
+    if (label) {
+      label.hidden = busy || failed || !balanceView.label;
+      label.textContent = balanceView.label || '';
+    }
+    const value = pop.querySelector('.balance-value');
+    if (value) {
+      value.textContent = busy ? '正在查询…' : failed ? balanceView.error : balanceView.value;
+    }
+    // 宽高随内容变化（如错误文案变长），右对齐位置要跟着重算
+    if (!pop.hidden) positionBalancePopover();
+  }
+
+  function positionBalancePopover() {
+    const layer = $('#balancePopover');
+    if (!layer || layer.hidden) return;
+    const btn = $('#balanceBtn');
+    const card = layer.querySelector('.balance-card');
+    if (!btn || !card) return;
+    const rect = btn.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const hd = document.querySelector('.hd');
+    const hdRect = hd ? hd.getBoundingClientRect() : null;
+    const padRight = hd ? (parseFloat(getComputedStyle(hd).paddingRight) || 0) : 12;
+    const leftEdge = (vv?.offsetLeft || 0) + 8;
+    // 贴在右上角：右边缘和顶栏右侧内容对齐，顶部落在顶栏下方
+    const rightEdge = (vv?.offsetLeft || 0) + (vv?.width || innerWidth) - Math.max(8, padRight);
+    const width = card.offsetWidth;
+    const left = Math.max(leftEdge, rightEdge - width);
+    const topBase = hdRect ? Math.max(rect.bottom, hdRect.bottom) : rect.bottom;
+    card.style.top = Math.round(topBase + 6) + 'px';
+    card.style.left = Math.round(left) + 'px';
+  }
+
+  function applyBalanceResult(data) {
+    const list = Array.isArray(data && data.balances) ? data.balances : [];
+    balanceView.error = '';
+    balanceView.label = '总余额';
+    balanceView.value = '';
+    if (!list.length) {
+      if (data && data.isAvailable === false) {
+        balanceView.status = 'error';
+        balanceView.label = '';
+        balanceView.error = 'DeepSeek 余额不可用';
+      } else {
+        balanceView.status = 'ok';
+        balanceView.value = '暂无数据';
+      }
+      return;
+    }
+    balanceView.status = data && data.isAvailable === false ? 'warn' : 'ok';
+    balanceView.value = list.map(balanceAmount).join(' / ');
+  }
+
+  function openBalancePopover() {
+    const pop = $('#balancePopover');
+    if (!pop || !pop.hidden) return;
+    pop.hidden = false;
+    renderBalancePopover();
+    void loadBalance(true);
+  }
+
+  function closeBalancePopover() {
+    const pop = $('#balancePopover');
+    if (!pop || pop.hidden) return;
+    pop.hidden = true;
+  }
+
+  function toggleBalancePopover() {
+    const pop = $('#balancePopover');
+    if (!pop) return;
+    if (pop.hidden) openBalancePopover();
+    else closeBalancePopover();
   }
 
   function friendlyBalanceError(message) {
@@ -372,33 +491,57 @@
     return text;
   }
 
-  async function loadBalance(force) {
+  function loadBalance(force) {
     const btn = $('#balanceBtn');
-    if (!btn || btn.dataset.busy) return '';
-    btn.dataset.busy = '1';
-    if (force) btn.textContent = '查询中…';
-    try {
-      const data = await api('/api/balance' + (force ? '?refresh=1' : ''), { timeout: 25000 });
-      if (!data || data.ok === false) {
-        throw new Error((data && data.error) || '余额不可用');
-      }
-      const text = formatBalance(data);
-      btn.textContent = text;
-      btn.title = text;
-      if (force) toast(text);
-      return text;
-    } catch (e) {
-      const raw = /未知接口/.test(e.message)
-        ? '余额接口需要重启一次工作台客户端后生效'
-        : e.message;
-      const msg = friendlyBalanceError(raw);
-      btn.textContent = '余额 --';
-      btn.title = msg;
-      if (force) toast(msg, 'err');
-      return '';
-    } finally {
-      delete btn.dataset.busy;
+    if (balanceRequest) {
+      if (!force || balanceRequestForce) return balanceRequest;
+      // 启动时的后台查询还没回来，弹窗里先保持“正在查询…”，等它结束后再强制刷新
+      balanceView.status = 'loading';
+      balanceView.error = '';
+      renderBalancePopover();
+      return balanceRequest.then(() => loadBalance(true));
     }
+    balanceRequestForce = !!force;
+    if (force) {
+      if (btn) btn.textContent = '查询中…';
+      balanceView.status = 'loading';
+      balanceView.error = '';
+      renderBalancePopover();
+    }
+    const request = (async () => {
+      let result = '';
+      try {
+        const data = await api('/api/balance' + (force ? '?refresh=1' : ''), { timeout: 25000 });
+        if (!data || data.ok === false) {
+          throw new Error((data && data.error) || '余额不可用');
+        }
+        result = formatBalance(data);
+        if (btn) {
+          btn.textContent = result;
+          btn.title = result;
+        }
+        applyBalanceResult(data);
+      } catch (e) {
+        const raw = /未知接口/.test(e.message)
+          ? '余额接口需要重启一次工作台客户端后生效'
+          : e.message;
+        const msg = friendlyBalanceError(raw);
+        if (btn) {
+          btn.textContent = '余额 --';
+          btn.title = msg;
+        }
+        balanceView.status = 'error';
+        balanceView.label = '';
+        balanceView.value = '';
+        balanceView.error = msg;
+      }
+      balanceRequest = null;
+      balanceRequestForce = false;
+      renderBalancePopover();
+      return result;
+    })();
+    balanceRequest = request;
+    return request;
   }
 
   function saveFolderCollapsed() {
@@ -469,6 +612,7 @@
     else if (top.id === 'agentSheet') closeAgentSheet();
     else if (top.id === 'statusSheet') closeStatusSheet();
     else if (top.id === 'mobileQuoteNote') closeMobileQuoteNote();
+    else if (top.id === 'balancePopover') closeBalancePopover();
     else top.hidden = true;
     return true;
   }
@@ -1374,6 +1518,7 @@
       closeDiffSheet();
     }
     closeChatSettings();
+    closeBalancePopover();
     endComposerComposition();
     if (S.convId) {
       saveDraft(S.convId);
@@ -2022,6 +2167,40 @@
       (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
   }
 
+  /** 没有 turn-meta 记录时，用转录消息上的 usage / model / effort / 时间补出这一块的统计 */
+  function deriveTurnMetaMobile(msgs, userTs) {
+    let usage = null;
+    let usagePeak = null;
+    let usageOffpeak = null;
+    let model = '';
+    let effort = '';
+    for (const m of msgs || []) {
+      if (!m) continue;
+      if (m.model) model = m.model;
+      if (m.effort) effort = m.effort;
+      const u = m.usage;
+      if (!u) continue;
+      if (m.ts) {
+        if (isPeakTimeMobile(m.ts)) usagePeak = sumUsageMobile(usagePeak, u);
+        else usageOffpeak = sumUsageMobile(usageOffpeak, u);
+      }
+      usage = sumUsageMobile(usage, u);
+    }
+    let duration = null;
+    const last = msgs && msgs[msgs.length - 1];
+    if (last && last.ts && userTs) {
+      const d = new Date(last.ts).getTime() - new Date(userTs).getTime();
+      if (isFinite(d) && d >= 0) duration = d;
+    }
+    if (!usage && duration == null) return null;
+    const out = { usage, duration, ts: last && last.ts };
+    if (model) out.model = model;
+    if (effort) out.effort = effort;
+    if (usagePeak) out.usagePeak = usagePeak;
+    if (usageOffpeak) out.usageOffpeak = usageOffpeak;
+    return out;
+  }
+
   function subagentMaybeLiveMobile(a) {
     if (!a || a.finished) return false;
     if (a.live) return true;
@@ -2360,6 +2539,21 @@
     const out = [];
     let cur = null;
     let pendingUserStop = null;
+    let curUserTs = null;
+    let afterCompact = false;
+    let compactPrior = null;
+    let lastCompactTs = null;
+    // 压缩前各块的转录用量（含高峰/空闲桶）：整轮记录缺失时给后一块兜底合并显示
+    const addCompactPrior = (usage, ts) => {
+      if (!usage) return;
+      const prev = compactPrior || { usage: null, usagePeak: null, usageOffpeak: null };
+      const next = { usage: sumUsageMobile(prev.usage, usage), usagePeak: prev.usagePeak, usageOffpeak: prev.usageOffpeak };
+      if (ts) {
+        if (isPeakTimeMobile(ts)) next.usagePeak = sumUsageMobile(next.usagePeak, usage);
+        else next.usageOffpeak = sumUsageMobile(next.usageOffpeak, usage);
+      }
+      compactPrior = next;
+    };
     // 停止标记记在用户消息上、后面又没有助手输出时，单独补一条空轮次。
     const flushUserStop = () => {
       if (!pendingUserStop) return;
@@ -2374,7 +2568,9 @@
         if (!cur) {
           // meta 先留空，下面的 mergeMeta 会并入当前消息一次；先赋值会把这第一条重复累计。
           cur = { id: m.id, role: 'assistant', blocks: [], conclusions: [], segments: [],
-            steers: [], ts: m.ts, meta: null,
+            steers: [], ts: m.ts, meta: null, msgs: [], userTs: curUserTs,
+            compactPrior: afterCompact ? compactPrior : null,
+            compactTs: afterCompact ? lastCompactTs : null,
             userStopped: !!(pendingUserStop && pendingUserStop.stopped),
             userError: (pendingUserStop && pendingUserStop.error) || '' };
           pendingUserStop = null;
@@ -2390,6 +2586,7 @@
         }
         blocks.forEach((b, index) => mobileQuoteBlockIds.set(b, { row: m.id || '', block: index }));
         (cur.quoteRows = cur.quoteRows || []).push(m.id);
+        cur.msgs.push(m);
         const texts = blocks.filter(b => b.type === 'text');
         cur.blocks.push(...blocks);
         if (m.webActivity) (cur.webActivities = cur.webActivities || []).push(m.webActivity);
@@ -2404,12 +2601,30 @@
         } else {
           m.chatTime = chatTimes ? (chatTimes.get(m) || '') : '';
           out.push(m);
+          curUserTs = m.ts || null;
         }
+      } else if (isCompactSummaryMessage(m)) {
+        // 压缩摘要把同一轮切成前后两块：压缩前的那一块只保留用时和命中率
+        if (cur) {
+          cur.cutByCompact = true;
+          for (const mm of cur.msgs || []) addCompactPrior(mm.usage, mm.ts);
+        }
+        cur = null;
+        flushUserStop();
+        m.chatTime = chatTimes ? (chatTimes.get(m) || '') : '';
+        out.push(m);
+        curUserTs = null;
+        afterCompact = true;
+        lastCompactTs = m.ts || null;
       } else {
         cur = null;
         flushUserStop();
         m.chatTime = chatTimes ? (chatTimes.get(m) || '') : '';
         out.push(m);
+        curUserTs = m.ts || null;
+        afterCompact = false;
+        compactPrior = null;
+        lastCompactTs = null;
         // 还没等助手输出就停止/出错：服务端把 stopped / error 记在用户消息上，
         // 和 PC 一样在这一轮下面补一条「已停止」或失败原因。
         if (m.meta && (m.meta.stopped || m.meta.error)) pendingUserStop = m.meta;
@@ -2446,6 +2661,87 @@
         if (tail.length) {
           const last = tail[tail.length - 1];
           last.meta = { ...(last.meta || {}), ...extraSub };
+        }
+      }
+      // 压缩摘要把同一轮切成前后两块：和 PC 一致，前一块只留用时和命中率；
+      // 后一块优先用整轮累计记录，整轮记录缺失时用本块 + 压缩前转录用量兜底合并。
+      if (item.cutByCompact || (item.compactPrior && item.compactPrior.usage)) {
+        const stored = item.meta || null;
+        const ownMeta = deriveTurnMetaMobile(item.msgs, item.userTs);
+        const subFields = src => ({
+          ...(src && src.subUsage && { subUsage: src.subUsage }),
+          ...(src && src.subagentUsage && { subagentUsage: src.subagentUsage }),
+          ...(src && src.subagentAgentIds && { subagentAgentIds: src.subagentAgentIds })
+        });
+        let compactMeta = null;
+        if (item.cutByCompact) {
+          const base = stored || ownMeta;
+          compactMeta = {
+            duration: ownMeta ? ownMeta.duration : null,
+            usage: ownMeta ? ownMeta.usage : null,
+            ts: ownMeta ? ownMeta.ts : (base && base.ts),
+            ...(base && base.model && { model: base.model }),
+            ...(base && base.effort && { effort: base.effort }),
+            ...subFields(base),
+            hideTokensCost: true
+          };
+        } else {
+          let own = 0;
+          for (const mm of item.msgs || []) own += usageTokenTotalMobile(mm.usage);
+          const priorTokens = usageTokenTotalMobile(item.compactPrior.usage);
+          const expected = own + priorTokens;
+          const total = stored ? usageTokenTotalMobile(stored.usage) : 0;
+          const last = item.msgs && item.msgs[item.msgs.length - 1];
+          const sinceCompact = () => {
+            if (!item.compactTs || !last || !last.ts) return null;
+            const d = new Date(last.ts).getTime() - new Date(item.compactTs).getTime();
+            return isFinite(d) && d >= 0 ? d : null;
+          };
+          if (stored && total > 0 && Math.abs(total - expected) <= Math.max(5000, expected * 0.02)) {
+            let duration = ownMeta ? ownMeta.duration : null;
+            if (duration == null) duration = sinceCompact();
+            compactMeta = {
+              duration,
+              usage: ownMeta ? ownMeta.usage : null,
+              ts: stored.ts,
+              ...(stored.model && { model: stored.model }),
+              ...(stored.effort && { effort: stored.effort }),
+              ...(stored.usagePeak && { usagePeak: stored.usagePeak }),
+              ...(stored.usageOffpeak && { usageOffpeak: stored.usageOffpeak }),
+              ...subFields(stored),
+              ...(stored.stopped && { stopped: true }),
+              ...(stored.error && { error: stored.error }),
+              totals: stored.usage
+            };
+          } else if (!stored || !total) {
+            const ownUsage = ownMeta ? ownMeta.usage : null;
+            const totals = sumUsageMobile(ownUsage, item.compactPrior.usage);
+            if (totals && usageTokenTotalMobile(totals) > 0) {
+              const peak = sumUsageMobile(ownMeta && ownMeta.usagePeak, item.compactPrior.usagePeak);
+              const offpeak = sumUsageMobile(ownMeta && ownMeta.usageOffpeak, item.compactPrior.usageOffpeak);
+              const model = (stored && stored.model) || (ownMeta && ownMeta.model);
+              const effort = (stored && stored.effort) || (ownMeta && ownMeta.effort);
+              let duration = ownMeta && ownMeta.duration != null ? ownMeta.duration : (stored ? stored.duration : null);
+              if (duration == null) duration = sinceCompact();
+              compactMeta = {
+                duration,
+                usage: ownUsage,
+                ts: (stored && stored.ts) || (ownMeta && ownMeta.ts),
+                ...(model && { model }),
+                ...(effort && { effort }),
+                ...subFields(stored),
+                ...(stored && stored.stopped && { stopped: true }),
+                ...(stored && stored.error && { error: stored.error }),
+                totals,
+                ...(peak && { usagePeak: peak }),
+                ...(offpeak && { usageOffpeak: offpeak })
+              };
+            }
+          }
+        }
+        if (compactMeta) {
+          item.meta = compactMeta;
+          for (const c of item.conclusions) c.meta = null;
         }
       }
       delete item.segments;
@@ -3084,6 +3380,15 @@
     }
     let stoppedShown = false;
     for (const c of conclusions) {
+      if (c.block && c.block.syntheticStop) {
+        // CLI 中断占位「No response requested.」：有已停止记录时沿用底部的「■ 已停止」
+        if (c.meta) {
+          if (c.meta.stopped) stoppedShown = true;
+          wrap.appendChild(turnMetaNode(c.meta, m.blocks));
+        }
+        if (!(m.meta?.stopped || m.userStopped)) wrap.appendChild(el('div', 'err-block', '■ 已停止（任务异常中断）'));
+        continue;
+      }
       const node = blockNode(c.block);
       if (!node) continue;
       wrap.appendChild(node);
@@ -3094,7 +3399,7 @@
     }
     const errorText = (m.meta && m.meta.error) || m.userError || '';
     if (errorText && !(m.meta?.stopped || m.userStopped)) {
-      wrap.appendChild(el('div', 'err-block', errorText));
+      wrap.appendChild(errorBlockNode(errorText));
     }
     const cwd = S.conv?.cwd || '';
     const fileText = markup?.prepare(finalText)?.text ?? finalText;
@@ -4383,6 +4688,7 @@
   function turnMetaText(meta) {
     const u = meta.usage || {};
     const baseT = meta.totals || u;
+    const hideTokensCost = !!meta.hideTokensCost;
     // subUsage：按 Agent 卡片关联；subagentUsage：服务端按轮次归属的 Skill/Workflow 子代理
     const sub = sumUsageMobile(meta.subUsage, meta.subagentUsage);
     const t = sumUsageMobile(baseT, sub) || {};
@@ -4393,8 +4699,8 @@
     parts.push(turnModelLabelMobile(meta));
     const totalTok = (t.input_tokens || 0) + (t.cache_creation_input_tokens || 0) +
       (t.cache_read_input_tokens || 0) + (t.output_tokens || 0);
-    if (totalTok) parts.push(`${fmtTok(totalTok)} tokens`);
-    // 命中率只算主对话，和 PC 一致
+    if (!hideTokensCost && totalTok) parts.push(`${fmtTok(totalTok)} tokens`);
+    // 命中率只算主对话，和 PC 一致；压缩前那一块即使隐藏 tokens/费用也保留
     if (u) {
       const hitTok = u.cache_read_input_tokens || 0;
       const missTok = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0);
@@ -4407,15 +4713,17 @@
         parts.push(`${rate}%`);
       }
     }
-    const mainEst = usageSplitCnyMobile(meta.usagePeak, meta.usageOffpeak, baseT, meta.ts, model) ||
-      estimateCnyMobile(baseT, meta.ts, model);
-    const subEst = sub
+    const mainEst = !hideTokensCost
+      ? (usageSplitCnyMobile(meta.usagePeak, meta.usageOffpeak, baseT, meta.ts, model) ||
+        estimateCnyMobile(baseT, meta.ts, model))
+      : null;
+    const subEst = !hideTokensCost && sub
       ? (typeof meta.subCostCny === 'number'
         ? { cny: meta.subCostCny }
         : estimateCnyMobile(sub, meta.ts, model))
       : null;
     const cny = (mainEst?.cny || 0) + (subEst?.cny || 0);
-    if (cny > 0.0005) {
+    if (!hideTokensCost && cny > 0.0005) {
       parts.push(`≈¥${cny < 0.01 ? cny.toFixed(3) : cny.toFixed(2)}`);
     }
     return parts.join(' · ');
@@ -8322,9 +8630,15 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     return '正在' + verb + (detail ? '：' + (detail.length > 80 ? detail.slice(0, 80) + '…' : detail) : '…');
   }
 
+  function isCompactingMobile() {
+    return !!(S.running && S.live && S.live.compacting);
+  }
+
   function setRunProgress(text, kind) {
     const box = $('#runProgress');
     if (!box) return;
+    // 压缩期间进度栏固定显示压缩提示，后续事件/轮询/重连快照都不能把它顶掉或清掉
+    if (isCompactingMobile()) { text = '正在压缩上下文…'; kind = 'compact'; }
     if (box.hidden !== !text) box.hidden = !text;
     if (!text) return;
     const cls = 'run-progress' + (kind ? ' ' + kind : '');
@@ -8336,6 +8650,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function syncProgressFromLive() {
     if (!S.running) { setRunProgress('', ''); return; }
+    if (isCompactingMobile()) { setRunProgress('正在压缩上下文…', 'compact'); return; }
     if (S.pendingAsk) { setRunProgress('等待你的回答…', 'wait'); return; }
     if (S.pendingPerm) {
       setRunProgress('等待你的确认：' + (S.pendingPerm.toolName || '操作') + '…', 'wait');
@@ -8562,6 +8877,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         const sameAsk = S.pendingAsk && S.pendingAsk.requestId === ev.requestId;
         S.pendingAsk = ev;
         if (!sameAsk) initAskState();
+        else syncAskDeadline(ev);
         renderPanels();
         setRunProgress('等待你的回答…', 'wait');
         maybeScroll();
@@ -8571,8 +8887,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       case 'ask_extend': {
         // 其他端（或本端请求成功后的广播）重置了倒计时
         if (!S.pendingAsk || S.pendingAsk.requestId !== ev.requestId) break;
-        const inMs = Number(S.pendingAsk.major ? ev.cancelInMs : ev.autoInMs);
-        if (Number.isFinite(inMs) && inMs > 0) askDeadline = Date.now() + inMs;
+        syncAskDeadline(ev);
         break;
       }
 
@@ -8580,7 +8895,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         showAskResult(ev);
         if (S.pendingAsk?.requestId !== ev.requestId) break;
         finishPrompt(true);
-        if (ev.cancelled) toast('问题已取消');
+        if (ev.timeout) toast('长时间未回答，任务已停止');
+        else if (ev.decide) toast('未选择，已交给模型判断');
+        else if (ev.cancelled) toast('已跳过这个问题');
         else if (ev.auto) toast('已按推荐选项自动继续');
         break;
 
@@ -8592,6 +8909,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           (msgBox.scrollHeight - msgBox.scrollTop - msgBox.clientHeight) < msgBox.clientHeight;
         S.running = false;
         S.pendingEcho = null;
+        if (S.live) S.live.compacting = false;
         if (ev.stopped) {
           const meta = { stopped: true };
           if (Number.isFinite(ev.duration)) meta.duration = ev.duration;
@@ -8624,12 +8942,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         break;
 
       case 'error':
+        if (S.live) S.live.compacting = false;
         setRunProgress('', '');
         toast(ev.message || '出错了', 'err');
         break;
 
       case 'compact_boundary': {
         recordLiveCompact(S.live, ev);
+        if (S.live) S.live.compacting = false;
         const box = $('#liveTurn') || $('#messages');
         if (box) {
           const last = box.lastElementChild;
@@ -8648,8 +8968,19 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
       case 'status':
         if (ev.status === 'compacting') {
-          toast('正在压缩上下文…');
+          const already = isCompactingMobile();
+          if (S.live) S.live.compacting = true;
+          if (!already) toast('正在压缩上下文…');
           setRunProgress('正在压缩上下文…', 'compact');
+        } else {
+          const wasCompacting = !!(S.live && S.live.compacting);
+          if (S.live) S.live.compacting = false;
+          if (wasCompacting || ev.compactResult) {
+            if (ev.compactResult === 'failed') toast('自动压缩失败：' + String(ev.compactError || '上下文仍然超过模型上限').slice(0, 200), 'err');
+            else if (ev.compactResult === 'success') toast('上下文已压缩');
+            if (S.running) syncProgressFromLive();
+            else setRunProgress('', '');
+          }
         }
         break;
 
@@ -8760,8 +9091,12 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       else if (ev.t === 'ask' || ev.t === 'ask_resolved') {
         if (ev.t === 'ask_resolved') recordAskResult(live, ev, live.ask);
         live.ask = S.pendingAsk;
+      } else if (ev.t === 'status') {
+        if (ev.status === 'compacting') live.compacting = true;
+        else live.compacting = false;
       } else if (ev.t === 'compact_boundary') {
         recordLiveCompact(live, ev);
+        live.compacting = false;
         if (ev.post) data.contextTokens = Number(ev.post);
       }
       live.seq = ev.seq;
@@ -8941,6 +9276,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       }
       const live = data.live;
       if (!live) return;
+      if (live.ask && live.ask.requestId === S.pendingAsk?.requestId) syncAskDeadline(live.ask);
       const seq = Number.isFinite(live.seq) ? live.seq : -1;
       if (seq >= 0 && seq === S.live?.seq && live.turnId === S.live.turnId) {
         // SSE 已合并到同一序号，首次用完整响应核对后才允许后续省略。
@@ -9129,7 +9465,6 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     panelsKey = key;
     box.innerHTML = '';
     clearAskTimer();
-    if (!ask) askDeadline = 0;
     if (perm) box.appendChild(permPanel(perm));
     if (ask) box.appendChild(askPanel(ask));
     updateHeader();
@@ -9165,40 +9500,36 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   // 用户操作提问面板（点击、输入、滑动）时，自动继续/自动暂停倒计时重置。
   // 倒计时实际由服务端计时，这里同时调用 /api/ask/extend 让服务端重新计时。
-  let askDeadline = 0;
-  let askExtendAt = 0;
-  let askExtendBusy = false;
+  let askClock = null;
 
   function noteAskActivity() {
-    if (!S.pendingAsk || !S.convId) return;
+    if (!S.pendingAsk || !S.convId || !askClock) return;
     const ev = S.pendingAsk;
+    const clock = askClock;
     const id = S.convId;
     const now = Date.now();
     // 由服务端确认后重置倒计时；请求做节流，避免连续打字每个键都发一次。
-    if (askExtendBusy || now - askExtendAt < 1200) return;
-    askExtendAt = now;
-    askExtendBusy = true;
+    if (clock.extending || now - clock.extendAt < 1200) return;
+    clock.extendAt = now;
+    clock.extending = true;
     api('/api/ask/extend', {
       method: 'POST',
       body: JSON.stringify({ id, requestId: ev.requestId }),
       timeout: 6000
     }).then(data => {
-      if (S.convId !== id || S.pendingAsk?.requestId !== ev.requestId) return;
-      const inMs = Number(ev.major ? data.cancelInMs : data.autoInMs);
-      if (Number.isFinite(inMs) && inMs > 0) askDeadline = Date.now() + inMs;
+      if (S.convId === id && S.pendingAsk?.requestId === ev.requestId && askClock === clock) syncAskDeadline(data);
     }).catch(() => { /* 下次操作再试 */ })
-      .finally(() => { askExtendBusy = false; });
+      .finally(() => { clock.extending = false; });
   }
 
   /** 重连/刷新拿到服务端快照时，只在服务端时间更晚时延长，避免把刚重置的倒计时改回去。 */
-  function syncAskDeadline() {
-    if (!S.pendingAsk) { askDeadline = 0; return; }
-    const deadline = S.pendingAsk.major ? S.pendingAsk.cancelAt : S.pendingAsk.autoAt;
-    if (deadline && deadline > askDeadline) askDeadline = deadline;
+  function syncAskDeadline(data = S.pendingAsk) {
+    const deadline = S.pendingAsk.major ? data.cancelAt : data.autoAt;
+    if (askClock && deadline > askClock.deadline) askClock.deadline = deadline;
   }
 
   function initAskState() {
-    askDeadline = 0;
+    askClock = { deadline: 0, extendAt: 0, extending: false };
     if (!S.pendingAsk) {
       S.askSel = null;
       S.askOther = null;
@@ -9233,6 +9564,9 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (q.multiSelect) qd.appendChild(el('div', 'q-hint', '可多选'));
 
       const opts = el('div', 'q-opts');
+      opts.addEventListener('pointermove', e => {
+        if (e.pointerType === 'mouse') noteAskActivity();
+      }, { passive: true });
       const list = Array.isArray(q.options) ? q.options : [];
       list.forEach(opt => {
         const b = el('button', 'q-opt');
@@ -9299,17 +9633,16 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   function startAskCountdown(ev, node) {
     clearAskTimer();
-    askDeadline = ev.major ? ev.cancelAt : ev.autoAt;
-    if (!askDeadline) {
-      node.textContent = '';
-      return;
-    }
+    syncAskDeadline(ev);
     const tick = () => {
-      const left = Math.max(0, Math.round((askDeadline - Date.now()) / 1000));
+      if (!askClock.deadline) return;
+      const left = Math.max(0, Math.ceil((askClock.deadline - Date.now()) / 1000));
       node.innerHTML = ev.major
-        ? `若 <b>${left}</b> 秒内无人回答，这一轮会自动暂停`
-        : `约 <b>${left}</b> 秒后自动按推荐选项继续`;
-      if (left <= 0) clearAskTimer();
+        ? `跳过后由模型判断。<b>${left}</b> 秒未回答，任务会停在这里`
+        : ev.questions.some(q => q.multiSelect)
+          ? `<b>${left}</b> 秒未回答将由模型判断`
+          : `约 <b>${left}</b> 秒后自动按推荐选项继续`;
+      // 问题解决时统一清理定时器，归零后仍可接收另一端迟到的续时。
     };
     tick();
     S.askTimer = setInterval(tick, 1000);
@@ -9395,7 +9728,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       confirmPromptReply(reply);
       if (!cancel) showAskResult({ ...ev, answers });
       finishPrompt(true);
-      if (cancel) toast('问题已取消');
+      if (cancel) toast('已跳过这个问题');
     } catch (e) {
       if (!isCurrent()) return;
       buttons.forEach(b => { b.disabled = false; });
@@ -12619,7 +12952,24 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (diffSheet) diffSheet.addEventListener('click', e => {
       if (e.target === diffSheet) closeDiffSheet();
     });
-    $('#balanceBtn').onclick = () => { loadBalance(true); };
+    $('#balanceBtn').onclick = toggleBalancePopover;
+    const balancePop = $('#balancePopover');
+    if (balancePop) {
+      // 点遮罩关闭；和对话操作菜单一样只认真正从遮罩开始的一次点按
+      let balanceBackdropPressed = false;
+      balancePop.onpointerdown = e => { balanceBackdropPressed = e.target === balancePop; };
+      balancePop.onclick = e => {
+        if (balanceBackdropPressed && e.target === balancePop) closeBalancePopover();
+        balanceBackdropPressed = false;
+      };
+      const repositionBalance = () => positionBalancePopover();
+      window.addEventListener('resize', repositionBalance);
+      window.visualViewport?.addEventListener('resize', repositionBalance);
+    }
+    const balanceRefresh = $('#balanceRefresh');
+    if (balanceRefresh) balanceRefresh.onclick = () => { void loadBalance(true); };
+    const balanceRecharge = $('#balanceRecharge');
+    if (balanceRecharge) balanceRecharge.onclick = () => closeBalancePopover();
     // 旧缓存页面可能还带列表刷新按钮；存在时才绑定，避免整页初始化被中断
     const refreshBtn = $('#refreshBtn');
     if (refreshBtn) refreshBtn.onclick = () => { loadBoot().catch(e => toast(e.message, 'err')); };
@@ -12827,6 +13177,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         closeAttachSheet();
         closeRefSheet();
         closeDownloadsSheet();
+        closeBalancePopover();
         closeStatusSheet();
         closeAgentSheet();
         closePcFileSheet();
@@ -13094,6 +13445,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       else if (el.id === 'agentSheet') closeAgentSheet();
       else if (el.id === 'statusSheet') closeStatusSheet();
       else if (el.id === 'mobileQuoteNote') closeMobileQuoteNote();
+      else if (el.id === 'balancePopover') closeBalancePopover();
       else el.hidden = true;
       return 'handled';
     }

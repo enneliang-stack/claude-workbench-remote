@@ -115,6 +115,54 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .balance-btn:active { background: #1b2028; }
 
+/* DeepSeek 余额气泡：锚定在右上角余额按钮下方 */
+.sheet.balance-pop { padding: 0; background: transparent; }
+.balance-card {
+  position: absolute;
+  width: max-content;
+  min-width: 172px;
+  max-width: min(236px, calc(100vw - 16px));
+  padding: 8px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, .32);
+  animation: balancePopIn .14s ease-out;
+}
+@keyframes balancePopIn { from { opacity: 0; transform: translateY(-4px); } }
+.balance-head { display: flex; align-items: center; gap: 6px; min-height: 32px; }
+.balance-head b { font-size: 12px; font-weight: 600; color: var(--muted); margin-right: auto; }
+.balance-refresh {
+  width: 32px; height: 32px; margin-right: -6px;
+  display: grid; place-items: center;
+  border: 0; border-radius: 999px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.balance-refresh:active { background: var(--panel-2); }
+.balance-refresh:disabled { opacity: .5; }
+.balance-refresh svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.balance-refresh.spinning svg { animation: balanceSpin .8s linear infinite; }
+@keyframes balanceSpin { to { transform: rotate(360deg); } }
+.balance-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-height: 30px; margin: 0 0 10px; font-size: 13px; line-height: 1.45; }
+.balance-label { flex: 0 0 auto; font-size: 12px; color: var(--muted); }
+.balance-value { min-width: 0; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.balance-card.busy .balance-value { font-size: 13px; font-weight: 400; color: var(--muted); }
+.balance-card.error .balance-value { font-size: 12.5px; font-weight: 400; line-height: 1.5; color: var(--red); }
+.balance-spinner {
+  flex: 0 0 auto; width: 12px; height: 12px;
+  border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent);
+  animation: balanceSpin .8s linear infinite;
+}
+.balance-recharge {
+  display: flex; align-items: center; justify-content: center;
+  height: 40px; padding: 0 0 2px; border-radius: 10px;
+  background: var(--accent); color: var(--accent-ink);
+  font-size: 14px; font-weight: 650; text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.balance-recharge:active { opacity: .85; }
+html[data-theme="light"] .sheet.balance-pop { background: transparent; }
+html[data-theme="light"] .balance-card { box-shadow: 0 8px 24px rgba(70, 60, 45, .18); }
+
 .chat-hd { gap: 6px; }
 .chat-title-wrap { min-width: 0; flex: 1; }
 .chat-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -497,6 +545,16 @@ html[data-theme="light"] .sheet.conv-actions { background: transparent; }
   color: var(--red); font-size: 13px; line-height: 1.55;
   margin-top: 6px; white-space: pre-wrap; word-break: break-word;
 }
+.msg.assistant .err-block.has-recharge { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.msg.assistant .err-block .err-recharge {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  height: 24px; padding: 0 10px 2px; border-radius: 7px;
+  background: var(--accent); color: var(--accent-ink);
+  font-size: 12px; font-weight: 600; line-height: 1; text-decoration: none; white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+.msg.assistant .err-block .err-recharge:active { opacity: .85; }
+.msg.assistant .err-block .err-recharge-label { display: inline-block; transform: translateY(.5px); }
 .msg.assistant .txt code {
   background: #1b2028; border-radius: 4px; padding: 1px 5px;
   font: 13px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;

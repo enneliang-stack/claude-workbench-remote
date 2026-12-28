@@ -20,6 +20,12 @@ public final class TaskStatus {
     private static final Set<String> runningIds = new LinkedHashSet<>();
     private static final LinkedHashMap<String, PendingEnds> pending = new LinkedHashMap<>();
     private static String viewedId = "";
+    private static String currentStatus = "";
+    private static String currentStatusId = "";
+    private static String currentStatusTurn = "";
+    private static int statusSeq = -1;
+    // 当前这一轮已经用过手机操作（由手机端快照上报），整轮保留插话/停止小窗
+    private static final Set<String> phoneUsed = new LinkedHashSet<>();
     private static final List<Action> actions = new ArrayList<>();
 
     private static final class PendingEnds {
@@ -113,19 +119,24 @@ public final class TaskStatus {
             // 首次轮询仅建立基线。若此序号的实时结束随后才送达，仍可接收一次。
             pending.clear();
             if (epoch != 0) clearActions();
+            resetDynamic();
             epoch = incomingEpoch;
             awaitBaselineLiveEnd = !liveEnd;
             floor = liveEnd ? incomingRevision - 1 : incomingRevision;
         } else if (incomingRevision == revision && liveEnd && awaitBaselineLiveEnd) {
             floor = revision - 1;
             awaitBaselineLiveEnd = false;
+        } else if (incomingRevision <= revision) {
+            // 同一版本的重复轮询：不重复处理结束事件，但当前状态/手机操作标记要继续刷新
+            if (incomingRevision == revision) updateDynamic(snapshot);
+            return;
         } else {
-            if (incomingRevision <= revision) return;
             awaitBaselineLiveEnd = false;
         }
         legacyPageRunning = false;
         localRunning = Math.max(0, snapshot.optInt("count"));
         readRunningIds(snapshot);
+        updateDynamic(snapshot);
         JSONArray ends = snapshot.optJSONArray("ends");
         for (int i = 0; ends != null && i < ends.length(); i++) {
             JSONObject end = ends.optJSONObject(i);
@@ -134,6 +145,30 @@ public final class TaskStatus {
             }
         }
         revision = incomingRevision;
+    }
+
+    /** 更新轮询快照里的动态信息（不随 run_start/run_end 修订号变化） */
+    private static void updateDynamic(JSONObject snapshot) {
+        if (snapshot.has("statusTurn")) {
+            String turn = snapshot.optString("statusTurn", "");
+            int seq = snapshot.optInt("statusSeq", 0);
+            // 同一轮里按事件序号单调更新；新一轮（turnId 变化）、线程结束或多任务时直接采用
+            if (!turn.isEmpty() && turn.equals(currentStatusTurn) && seq < statusSeq) return;
+            currentStatusTurn = turn;
+            statusSeq = seq;
+        }
+        if (snapshot.has("status")) {
+            currentStatus = snapshot.optString("status", "");
+            currentStatusId = snapshot.optString("id", "");
+        }
+        if (snapshot.has("phoneUsedIds")) {
+            JSONArray ids = snapshot.optJSONArray("phoneUsedIds");
+            phoneUsed.clear();
+            for (int i = 0; ids != null && i < ids.length(); i++) {
+                String id = ids.optString(i, "");
+                if (!id.isEmpty()) phoneUsed.add(id);
+            }
+        }
     }
 
     private static void readRunningIds(JSONObject snapshot) {
@@ -211,6 +246,16 @@ public final class TaskStatus {
         legacyPageId = "";
         runningIds.clear();
         clearActions();
+        resetDynamic();
+    }
+
+    /** 清空轮询快照带来的动态状态（当前状态文字与本轮手机操作标记） */
+    private static void resetDynamic() {
+        phoneUsed.clear();
+        currentStatus = "";
+        currentStatusId = "";
+        currentStatusTurn = "";
+        statusSeq = -1;
     }
 
     static synchronized void engineStarted() {
@@ -233,22 +278,42 @@ public final class TaskStatus {
         return parts.isEmpty() ? "空闲中" : String.join(" · ", parts);
     }
 
+    /** 单任务运行中显示当前状态；操作手机请求正在执行时立即显示“操作手机中” */
+    private static String runningStatus(String id) {
+        for (int i = actions.size() - 1; i >= 0; --i) {
+            String aid = actions.get(i).id;
+            if (aid.isEmpty() || aid.equals(id) || (!currentStatusId.isEmpty() && aid.equals(currentStatusId))) {
+                return "操作手机中";
+            }
+        }
+        if (!currentStatus.isEmpty()) return currentStatus;
+        return "任务进行中";
+    }
+
     static synchronized Overlay overlay(boolean appVisible) {
+        // 在 App 页面里不显示任何任务浮层（状态条、插话/停止小窗、完成提示）
+        if (appVisible) return new Overlay("", "", null);
         String controlId = "";
         for (int i = actions.size() - 1; i >= 0; --i) {
             String id = actions.get(i).id;
             if (!id.isEmpty() && !id.equals(viewedId)) { controlId = id; break; }
         }
+        // 本轮用过手机操作的会话：即使正在思考/执行命令，整轮都保留插话/停止小窗
+        if (controlId.isEmpty()) {
+            for (String id : phoneUsed) {
+                if (!id.isEmpty() && !id.equals(viewedId) && isRunning(id)) { controlId = id; break; }
+            }
+        }
         // While a phone tool is operating, the right-hand status is touch-through.
         // Completed conversations remain individually available when the tool releases the screen.
         if (!controlId.isEmpty()) {
-            String text = pending.isEmpty() && localRunning <= 1 ? "任务进行中" : notificationText();
+            String text = pending.isEmpty() && localRunning <= 1 ? runningStatus(controlId) : notificationText();
             return new Overlay(controlId, text, null);
         }
-        if (appVisible || (!isRunning() && pending.isEmpty())) return new Overlay("", "", null);
+        if (!isRunning() && pending.isEmpty()) return new Overlay("", "", null);
         End next = pending.isEmpty() ? null : pending.values().iterator().next().latest;
         String text = notificationText();
-        if (next == null && localRunning <= 1) text = "任务进行中";
+        if (next == null && localRunning <= 1) text = runningStatus("");
         if (!isRunning() && pending.size() == 1) text = next.text();
         return new Overlay("", text, next);
     }

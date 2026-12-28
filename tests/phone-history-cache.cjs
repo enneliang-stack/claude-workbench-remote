@@ -10,7 +10,7 @@ const vm = require('node:vm');
 test('packaged phone parser resumes appends and retains only page-level metadata work', async t => {
   const assets = process.env.WORKBENCH_PHONE_ASSETS || path.join(__dirname, '../android/app/assets/phone');
   const source = await fs.readFile(path.join(assets, 'server.js'), 'utf8');
-  const parserCode = source.slice(source.indexOf('function createTranscriptParser()'), source.indexOf('function handoffMessages('));
+  const parserCode = source.slice(source.indexOf('function isSyntheticNoResponse('), source.indexOf('function handoffMessages('));
   let lines = 0, lookups = 0;
   const records = new Proxy({}, { get() { lookups++; return { convId: 'test', error: 'fixture' }; } });
   const hydrate = vm.runInNewContext(source.slice(source.indexOf('function withTurnMeta('), source.indexOf('function trimText('))

@@ -63,24 +63,45 @@ const STAGE_GUIDE = '开始多步任务时，先用一句中文说打算做什�
   '一个阶段只说一次，连续查阅或处理多个文件属于同一阶段。纯问答和子代理无需说明。';
 
 // --resume 会沿用旧系统提示快照。仅匹配工作台的完整旧段落，不改历史消息和自定义提示。
-const GUIDE_ANCHOR = '【次要】（小问题，用户未及时回答就按第一个选项继续）。';
-const CURRENT_GUIDE = GUIDE_ANCHOR + TOOL_PROGRESS_GUIDE;
+const OLD_ANCHOR = '【次要】（小问题，用户未及时回答就按第一个选项继续）。';
+const PREVIOUS_ANCHOR = '推荐项放首位，40 秒未答可自动采用。自动选择不代表授权。';
+const SINGLE_ASK_ANCHOR = '单选推荐项放首位。40 秒未答时，单选采用首项，多选自行判断。跳过时自行判断继续。跳过或自动选择均不代表授权。';
+const GUIDE_ANCHOR = '单选推荐项放首位。全组均标【次要】且 40 秒未答时，全为单选则各取首项，含多选则整组自行判断。' +
+  '含重要或未分级问题时，30 分钟未答停止本轮。跳过时自行判断继续。跳过或自动选择均不代表授权。';
+const OLD_ASK = '除非会明显影响最终结果、涉及不可逆操作或存在方向性分歧，否则不要向用户提问，自行选择合理默认值并在结果里说明。' +
+  '必须使用 AskUserQuestion 时：把推荐选项放在第一个；在 header 开头标注【重要】（方向性/不可逆决策，必须等用户回答）或' + OLD_ANCHOR;
+const ASK_PREFIX = '仅在需要用户授权或用户的决定会明显影响结果时提问。使用 AskUserQuestion 时，header 以【重要】或【次要】开头。' +
+  '方向、授权或高风险事项标【重要】，未获明确答复不得执行相关操作。仅低风险且可安全默认的问题标【次要】，';
+const ASK_USER_GUIDE = ASK_PREFIX + GUIDE_ANCHOR;
+const LEGACY_ASKS = [OLD_ASK, ASK_PREFIX + PREVIOUS_ANCHOR, ASK_PREFIX + SINGLE_ASK_ANCHOR];
 const LEGACY_GUIDES = [
   // 1.2.158 至本次修改前的阶段提示，补上“压缩后续跑同样适用”。
-  [GUIDE_ANCHOR + '只要本轮需要调用工具，' + LEGACY_PROGRESS_DETAIL, CURRENT_GUIDE],
-  [GUIDE_ANCHOR + WEB_FIRST + LEGACY_OTHER_PROGRESS, CURRENT_GUIDE],
-  [GUIDE_ANCHOR + LEGACY_PATCH, CURRENT_GUIDE],
+  ['只要本轮需要调用工具，' + LEGACY_PROGRESS_DETAIL, ''],
+  [WEB_FIRST + LEGACY_OTHER_PROGRESS, ''],
+  [LEGACY_PATCH, ''],
   // 1.2.162–163 没有阶段提示，需同时匹配电脑端或手机端紧随其后的规则。
   ...[
     '工具选择：优先用现有能力，不要为一次性任务临时安装工具链。',
     '审查代码或排查故障时，确认问题须指出触发条件和对应证据；'
-  ].map(next => [GUIDE_ANCHOR + next, CURRENT_GUIDE + next])
+  ].map(next => [next, next])
 ];
 
-function restoreProgressText(text) {
-  if (!text.includes(GUIDE_ANCHOR) || text.includes(CURRENT_GUIDE)) return text;
-  for (const [before, after] of LEGACY_GUIDES) {
-    if (text.includes(before)) return text.replace(before, after);
+function restoreProgressText(text, getGuide) {
+  for (const old of LEGACY_ASKS) {
+    if (!text.includes(old)) continue;
+    for (const device of ['本客户端由用户在桌面上操作。', '本客户端由用户在手机上操作。']) {
+      text = text.replace(device + old, device + ASK_USER_GUIDE);
+    }
+  }
+  // 旧版自定义系统提示可能只保留了旧锚点，仍按原逻辑适配进度。
+  for (const anchor of [GUIDE_ANCHOR, SINGLE_ASK_ANCHOR, PREVIOUS_ANCHOR, OLD_ANCHOR]) {
+    if (!text.includes(anchor)) continue;
+    if (text.includes(anchor + TOOL_PROGRESS_GUIDE)) {
+      return text.replace(anchor + TOOL_PROGRESS_GUIDE, anchor + getGuide());
+    }
+    for (const [before, suffix] of LEGACY_GUIDES) {
+      if (text.includes(anchor + before)) return text.replace(anchor + before, anchor + getGuide() + suffix);
+    }
   }
   return text;
 }
@@ -111,18 +132,18 @@ function resumeText(text) {
 
 function progressGuideFor(messages) {
   const last = messages.findLast(m => m?.role === 'user');
-  if (hasUserText(last, isSummaryRequest)) return GUIDE_ANCHOR;
+  if (hasUserText(last, isSummaryRequest)) return '';
 
   // 工具结果同样是 user 消息，续跑摘要只在首条 user 的顶层文本里识别。
   const first = messages.find(m => m?.role === 'user');
-  if (!first) return CURRENT_GUIDE;
+  if (!first) return TOOL_PROGRESS_GUIDE;
   const block = typeof first.content === 'string' ? first :
     Array.isArray(first.content) && first.content.find(b =>
       b?.type === 'text' && typeof b.text === 'string' && b.text.trimStart().startsWith(COMPACT_SUMMARY_PREFIX));
-  if (!block) return CURRENT_GUIDE;
+  if (!block) return TOOL_PROGRESS_GUIDE;
   const key = block === first ? 'content' : 'text';
   const next = resumeText(block[key]);
-  if (next === block[key]) return CURRENT_GUIDE;
+  if (next === block[key]) return TOOL_PROGRESS_GUIDE;
   block[key] = next;
   // 上一步有正文且本次仅回传工具结果时，避免把同一阶段继续拆成逐步播报。
   if (Array.isArray(last.content) && last.content.length && last.content.every(b => b?.type === 'tool_result')) {
@@ -132,12 +153,14 @@ function progressGuideFor(messages) {
       last.content.push({ type: 'text', text: '<system-reminder>刚刚已说明进度。同一阶段内直接调用工具，转入新阶段前再简短说明。</system-reminder>' });
     }
   }
-  return GUIDE_ANCHOR + STAGE_GUIDE;
+  return STAGE_GUIDE;
 }
 
 function restoreProgressGuide(body) {
-  const guide = progressGuideFor(body.messages);
-  const adapt = text => restoreProgressText(text).replace(CURRENT_GUIDE, guide);
+  // 识别到工作台的进度段后才改写续跑消息。同一请求只处理一次，摘要任务可返回空串。
+  let guide;
+  const getGuide = () => (guide ??= progressGuideFor(body.messages));
+  const adapt = text => restoreProgressText(text, getGuide);
   if (typeof body.system === 'string') body.system = adapt(body.system);
   else if (Array.isArray(body.system)) {
     for (const b of body.system) {
@@ -647,4 +670,4 @@ function createDeepSeekGateway({
   };
 }
 
-module.exports = { createDeepSeekGateway, isDeepSeekBase, isFlash, attachmentTypes, cliSettingsRevision, buildUpstreamUrl, TOOL_PROGRESS_GUIDE };
+module.exports = { createDeepSeekGateway, isDeepSeekBase, isFlash, attachmentTypes, cliSettingsRevision, buildUpstreamUrl, ASK_USER_GUIDE, TOOL_PROGRESS_GUIDE };

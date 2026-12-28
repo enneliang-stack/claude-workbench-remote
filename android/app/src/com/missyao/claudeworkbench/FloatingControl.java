@@ -57,6 +57,8 @@ public final class FloatingControl {
     // 跟随 App 的浅色/深色主题（设置里切换后 1 秒内同步到悬浮窗）
     private static final String PREFS = "remote";
     private static final String PREF_THEME = "app_theme";
+    // 设置里可关闭屏幕边缘的插话/停止小窗；默认开启
+    private static final String PREF_EDGE_ENABLED = "floating_edge_enabled";
     private boolean lightTheme;
     private boolean paletteReady;
     private int colPanel, colStroke, colText, colMuted, colFaint;
@@ -96,6 +98,19 @@ public final class FloatingControl {
         if (control != null) control.handler.post(() -> {
             if (instance == control && control.panel != null) control.refreshWindows();
         });
+    }
+
+    /** 屏幕边缘的插话/停止小窗是否允许显示（设置里可关闭，默认开启） */
+    static boolean isEdgeEnabled(Context c) {
+        return c == null || c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(PREF_EDGE_ENABLED, true);
+    }
+
+    static void setEdgeEnabled(Context c, boolean enabled) {
+        if (c == null) return;
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(PREF_EDGE_ENABLED, enabled).apply();
+        requestRefresh();
     }
 
     private FloatingControl(AccessibilityService service) {
@@ -792,9 +807,9 @@ public final class FloatingControl {
         hide();
         messageBtn.setVisibility(View.GONE);
         doneBtn.setVisibility(View.GONE);
-        statusText.setText(display.text);
+        if (!display.text.contentEquals(statusText.getText())) statusText.setText(display.text);
         showStatusBar();
-        if (edgeConversation.isEmpty()) {
+        if (edgeConversation.isEmpty() || !isEdgeEnabled(service)) {
             hideEdge();
         } else {
             resumeBtn.setVisibility(PhoneControlServer.isPaused() ? View.VISIBLE : View.GONE);

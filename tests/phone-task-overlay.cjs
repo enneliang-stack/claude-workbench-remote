@@ -58,8 +58,20 @@ test('two local runners retain their own task status and MCP conversation IDs', 
       process.nextTick(() => model.emit('spawn'));
       return model;
     };
-    process.on('message', ({ finish, failure, partial }) => {
+    process.on('message', ({ finish, failure, partial, tool, toolDone }) => {
       const model = fixtureModels.get(finish);
+      if (tool) {
+        const frame = { type: 'assistant', message: { id: 'tool-msg-' + tool.id, content: [{ type: 'tool_use', id: tool.id, name: tool.name, input: tool.input || {} }] } };
+        model.log(frame);
+        model.stdout.write(JSON.stringify(frame) + '\\n');
+        return;
+      }
+      if (toolDone) {
+        const frame = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolDone, content: 'done' }] } };
+        model.log({ ...frame, timestamp: new Date().toISOString(), cwd: ROOT });
+        model.stdout.write(JSON.stringify(frame) + '\\n');
+        return;
+      }
       if (partial) {
         const frame = { type: 'assistant', message: { id: 'partial-output', content: [{ type: 'text', text: '已有内容' }] } };
         model.log(frame);
@@ -204,4 +216,35 @@ test('two local runners retain their own task status and MCP conversation IDs', 
     assert.ok(history.messages[0].id);
     if (partial) assert.equal(history.messages[1].blocks[0].text, '已有内容');
   }
+
+  // The App status pill reads the current action from the snapshot, and the edge
+  // interject/stop window must stay for the rest of a turn that has used phone tools.
+  async function waitSnapshot(check, label) {
+    let state = await api('phone/current');
+    for (let i = 0; !check(state) && i < 100; i++) {
+      await delay(20);
+      state = await api('phone/current');
+    }
+    assert.ok(check(state), label + ': ' + JSON.stringify(state));
+    return state;
+  }
+  const { id: c } = await api('conversation', { cwd: workspace });
+  await api('chat', { id: c, text: '操作手机' });
+  const thinking = await waitSnapshot(s => s.count === 1 && s.id === c && s.status === '正在思考'
+    && Array.isArray(s.phoneUsedIds) && s.phoneUsedIds.length === 0, 'initial thinking status');
+  assert.ok(thinking.statusTurn);
+  child.send({ finish: c, tool: { id: 'tu-phone', name: 'mcp__phone__phone_ui', input: {} } });
+  const acting = await waitSnapshot(s => s.status === '操作手机中' && s.phoneUsedIds.includes(c), 'phone tool status');
+  assert.ok(acting.statusSeq >= thinking.statusSeq);
+  child.send({ finish: c, toolDone: 'tu-phone' });
+  await waitSnapshot(s => s.status === '正在思考' && s.phoneUsedIds.includes(c), 'phone tool finished but turn continues');
+  child.send({ finish: c, tool: { id: 'tu-bash', name: 'Bash', input: { command: 'ls' } } });
+  const running = await waitSnapshot(s => s.status === '运行命令' && s.phoneUsedIds.includes(c), 'bash status keeps phone-used flag');
+  assert.ok(running.statusSeq > acting.statusSeq);
+  child.send({ finish: c, toolDone: 'tu-bash' });
+  await waitSnapshot(s => s.status === '正在思考' && s.phoneUsedIds.includes(c), 'thinking again keeps phone-used flag');
+  child.send({ finish: c });
+  const doneC = await snapshot([]);
+  assert.equal(doneC.status, '');
+  assert.deepEqual(doneC.phoneUsedIds, []);
 });

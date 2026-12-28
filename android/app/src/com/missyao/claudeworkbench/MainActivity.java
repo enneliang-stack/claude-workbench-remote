@@ -2039,6 +2039,16 @@ public class MainActivity extends Activity {
             overlayOk ? "已授权" : "未授权", overlayOk ? GREEN : ORANGE,
             this::openOverlaySettings);
         g2.addView(overlayRow);
+        g2.addView(settingsDivider());
+        boolean edgeOn = FloatingControl.isEdgeEnabled(this);
+        SettingsRow floatingEdgeRow = settingsRow("插话与停止悬浮窗",
+            "操作手机时在屏幕边缘显示", edgeOn ? "已开启" : "已关闭",
+            edgeOn ? GREEN : FAINT, null);
+        floatingEdgeRow.setOnClickListener(v -> {
+            FloatingControl.setEdgeEnabled(this, !FloatingControl.isEdgeEnabled(this));
+            refreshSettingsDialogStatus();
+        });
+        g2.addView(floatingEdgeRow);
         content.addView(g2);
 
         content.addView(settingsGroupLabel("运行与维护"));
@@ -2129,6 +2139,8 @@ public class MainActivity extends Activity {
             storageRow.setStatus(sOk ? "全盘" : "未授权", sOk ? GREEN : ORANGE);
             boolean oOk = Settings.canDrawOverlays(this);
             overlayRow.setStatus(oOk ? "已授权" : "未授权", oOk ? GREEN : ORANGE);
+            boolean fOn = FloatingControl.isEdgeEnabled(this);
+            floatingEdgeRow.setStatus(fOn ? "已开启" : "已关闭", fOn ? GREEN : FAINT);
             String cv = LocalEngine.cachedClaudeVersion(this);
             boolean ci = LocalEngine.isInstalled(this);
             cliRow.setStatus(!cv.isEmpty() ? cv : (ci ? "已安装" : "未安装"),
@@ -3060,7 +3072,8 @@ public class MainActivity extends Activity {
             : "未开启";
         String msg = "开启后，手机端 Claude 可以读取当前屏幕、点按、输入和打开 App。\n"
             + "密码框、支付、转账、验证码会被拒绝并交还给你；不用时可在同一菜单关闭。\n"
-            + "操作时顶部会显示悬浮窗，可停止或插话。悬浮窗内输入需要系统「显示在其他应用上层」"
+            + "操作时顶部会显示当前状态，屏幕边缘会显示插话/停止小窗（可在设置里关闭）。"
+            + "小窗内输入需要系统「显示在其他应用上层」"
             + "权限；没授权时会提示先开启该权限，而不是切走当前页面。\n\n"
             + (auto
                 ? "已授予自动保持权限：系统关闭无障碍后，打开 App 会自动重新开启。\n\n"
