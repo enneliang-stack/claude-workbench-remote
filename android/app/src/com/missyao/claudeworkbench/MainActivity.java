@@ -1665,6 +1665,34 @@ public class MainActivity extends Activity {
         showPhoneConfigDialog(false, true);
     }
 
+    /** 手机本机页余额弹窗切换菜单：列出本机保存的 Key（只返回尾号和标识） */
+    String listPhoneApiKeys() {
+        if (!"phone".equals(mode)) return null;
+        return LocalConfig.apiKeysJson(this);
+    }
+
+    /** 手机本机页余额弹窗切换菜单：切换当前 Key 并立即同步到正在运行的本机服务 */
+    boolean switchPhoneApiKey(String id) {
+        if (!"phone".equals(mode) || id == null || id.isEmpty()) return false;
+        String previous = LocalConfig.activeKeyId(this);
+        if (!LocalConfig.switchApiKey(this, id)) return false;
+        if (id.equals(previous)) return true;
+        try {
+            if (phonePort > 0) LocalEngine.refreshPhoneSettings(this, phonePort);
+        } catch (Exception e) {
+            LocalEngine.log(this, "切换 API Key 同步失败：" + e.getClass().getSimpleName());
+            if (!previous.isEmpty()) {
+                LocalConfig.switchApiKey(this, previous);
+                try {
+                    if (phonePort > 0) LocalEngine.refreshPhoneSettings(this, phonePort);
+                } catch (Exception ignored) { /* 下次启动服务时会按配置重写 */ }
+            }
+            return false;
+        }
+        runOnUiThread(this::refreshHomeStatus);
+        return true;
+    }
+
     private void showPhoneConfigDialog(boolean thenInstall, boolean fromPage) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -1676,6 +1704,8 @@ public class MainActivity extends Activity {
 
         box.addView(linkLine("还没有 API Key？点此获取：",
             "https://platform.deepseek.com/api_keys", 6));
+        box.addView(text("粘贴新的 Key 保存后会添加并切换为当前使用；旧 Key 仍保留，可在余额弹窗的切换按钮里切回。",
+            11, MUTED), marginTop(dp(4)));
 
         EditText base = edit("Base URL", LocalConfig.baseUrl(this), false);
         base.setText(LocalConfig.baseUrl(this));

@@ -131,7 +131,35 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 @keyframes balancePopIn { from { opacity: 0; transform: translateY(-4px); } }
 .balance-head { display: flex; align-items: center; gap: 6px; min-height: 32px; }
-.balance-head b { font-size: 12px; font-weight: 600; color: var(--muted); margin-right: auto; }
+.balance-title { display: inline-flex; align-items: center; gap: 5px; margin-right: auto; min-width: 0; }
+.balance-head b { font-size: 12px; font-weight: 600; color: var(--muted); }
+.balance-help {
+  width: 18px; height: 18px; padding: 0; display: grid; place-items: center;
+  border: 1px solid var(--line); border-radius: 50%; background: transparent; color: var(--muted);
+  font-family: inherit; font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.balance-help:active { background: var(--panel-2); }
+.balance-help-tip {
+  display: none; position: absolute; z-index: 6; top: 36px; right: 0;
+  width: max-content; max-width: min(236px, calc(100vw - 16px));
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel); box-shadow: 0 8px 26px rgba(0, 0, 0, .3);
+  color: var(--text); font-size: 12px; font-weight: 400; line-height: 1.55;
+  text-align: left; white-space: normal;
+}
+.balance-title.open .balance-help-tip { display: block; }
+@media (hover: hover) {
+  .balance-help:hover + .balance-help-tip { display: block; }
+}
+.balance-tip-period { display: flex; align-items: center; gap: 5px; margin-bottom: 3px; color: var(--muted); font-weight: 500; }
+.balance-tip-period::before { content: ''; flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+.balance-tip-period.peak::before { background: var(--accent); }
+.balance-tip-period b { font-weight: 600; color: var(--green); }
+.balance-tip-period.peak b { color: var(--accent); }
+.balance-tip-line, .balance-tip-label, .balance-tip-muted { display: block; }
+.balance-tip-label { margin-top: 4px; color: var(--text); font-weight: 600; }
+.balance-tip-muted { margin-top: 2px; color: var(--faint); }
 .balance-refresh {
   width: 32px; height: 32px; margin-right: -6px;
   display: grid; place-items: center;
@@ -142,7 +170,31 @@ button { -webkit-tap-highlight-color: transparent; }
 .balance-refresh svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .balance-refresh.spinning svg { animation: balanceSpin .8s linear infinite; }
 @keyframes balanceSpin { to { transform: rotate(360deg); } }
-.balance-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-height: 30px; margin: 0 0 10px; font-size: 13px; line-height: 1.45; }
+.balance-status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 5px; min-height: 30px; margin: 0 0 10px; font-size: 13px; line-height: 1.45; }
+.balance-key-btn {
+  flex: 0 0 auto; width: 28px; height: 28px; margin: 0 -3px 0 -6px; padding: 0; display: grid; place-items: center;
+  border: 0; background: transparent; color: var(--muted);
+  cursor: pointer; -webkit-tap-highlight-color: transparent; transition: color .12s;
+}
+.balance-key-btn:active { color: var(--text); }
+.balance-key-btn[aria-expanded="true"] { color: var(--accent); }
+.balance-key-btn:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 0; border-radius: 6px; }
+.balance-key-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.balance-key-btn.busy svg { animation: balanceSpin .8s linear infinite; }
+.balance-key-menu { margin: -4px 0 10px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+.balance-key-item, .balance-key-add {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; min-height: 34px; padding: 6px 8px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text); font-family: inherit; font-size: 12.5px; line-height: 1.3;
+  text-align: left; white-space: nowrap; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.balance-key-item:active, .balance-key-add:active { background: var(--panel); }
+.balance-key-item:disabled, .balance-key-add:disabled { opacity: .55; }
+.balance-key-item.active { color: var(--accent); font-weight: 600; }
+.balance-key-mark { flex: 0 0 auto; font-size: 11px; font-weight: 500; color: var(--muted); }
+.balance-key-item.active .balance-key-mark { color: var(--accent); }
+.balance-key-add { justify-content: center; margin-top: 3px; border-top: 1px solid var(--line); color: var(--accent); font-weight: 600; }
+.balance-key-empty { padding: 6px 8px; font-size: 12px; color: var(--muted); white-space: normal; }
 .balance-value { min-width: 0; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .balance-card.busy .balance-value { font-size: 13px; font-weight: 400; color: var(--muted); }
 .balance-card.error .balance-value { font-size: 12.5px; font-weight: 400; line-height: 1.5; color: var(--red); }
@@ -161,6 +213,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .balance-recharge:active { opacity: .85; }
 html[data-theme="light"] .sheet.balance-pop { background: transparent; }
 html[data-theme="light"] .balance-card { box-shadow: 0 8px 24px rgba(70, 60, 45, .18); }
+html[data-theme="light"] .balance-help-tip { box-shadow: 0 8px 24px rgba(70, 60, 45, .18); }
 
 .chat-hd { gap: 6px; }
 .chat-title-wrap { min-width: 0; flex: 1; }

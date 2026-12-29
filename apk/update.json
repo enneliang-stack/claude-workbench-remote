@@ -1,12 +1,12 @@
 {
-  "versionCode": 297,
-  "versionName": "2.4.256",
+  "versionCode": 298,
+  "versionName": "2.4.257",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk",
   "sha256": "882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311",
   "fullVersionCode": 283,
   "fullVersionName": "2.4.242",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.256/ClaudeWorkbench-slim.apk",
-  "slimSha256": "184d7e83f38f5ebb58d17e66468be64003dc7d4c4204df8c4e3d65c10ac978d0",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.257/ClaudeWorkbench-slim.apk",
+  "slimSha256": "246b26a8e1b72d11d54c24e88720a731d0c4ab26f3e722ea8e2eca100e39e526",
   "important": true,
-  "notes": "Android 2.4.256（重要更新）\n\n- API Key 失效或未配置时，红色提示后新增「填写」按钮，弹窗可填写 DeepSeek API Key，带「获取 API Key」按钮和显示/隐藏切换，保存前验证 Key。\n- 余额气泡里没有有效 Key 时「充值」按钮换成「填写」；去掉重复的登录/注册链接。\n- 手机本机模式的「填写」按钮会打开 App 原生「手机端配置」窗口，保存后立即同步并刷新页面。\n- 覆盖安装后本机资源更新至 267。远程模式配套电脑工作台 1.2.207，完整包仍为 2.4.242。"
+  "notes": "Android 2.4.257（重要更新）\n\n- 手机页同步电脑端 1.2.208：余额气泡的余额数字前新增无边框「切换 API Key」按钮，点击列出本机保存过的 Key（只显示尾号），可直接切换并自动刷新余额，菜单底部可添加新 Key；标题后新增「?」计价说明，点按显示目前是高峰时段还是空闲时段、高峰时段调用价为双倍，以及高峰时段为北京时间周一至周五 9:00–12:00、14:00–18:00。\n- 手机本机模式同步支持保存多个 DeepSeek API Key：在「手机端配置」保存新 Key 后旧 Key 仍保留，可在余额弹窗里随时切回；切换后立即同步到本机服务并刷新余额。\n- 覆盖安装后本机资源更新至 268。远程模式配套电脑工作台 1.2.208，完整包仍为 2.4.242。"
 }

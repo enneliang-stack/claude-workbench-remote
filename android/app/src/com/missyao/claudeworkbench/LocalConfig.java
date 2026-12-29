@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 import org.json.JSONException;
@@ -16,7 +17,10 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
@@ -34,6 +38,7 @@ public final class LocalConfig {
     public static final String DEFAULT_MODEL = "deepseek-flash[1m]";
     public static final String DEFAULT_EFFORT = "low";
     private static final int AUTO_COMPACT_WINDOW = 545000;
+    private static final int MAX_KEYS = 20;
 
     private LocalConfig() {
     }
@@ -75,9 +80,122 @@ public final class LocalConfig {
         return !apiKey(c).isEmpty();
     }
 
+    /** 与电脑端一致：Key 标识取 SHA-256 前 12 位，界面只看到尾号，不把完整 Key 发回页面。 */
+    private static String keyId(String key) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(key.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(12);
+            for (int i = 0; i < 6; i++) {
+                int v = hash[i] & 0xff;
+                sb.append(Character.forDigit(v >> 4, 16)).append(Character.forDigit(v & 15, 16));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String keyHint(String key) {
+        return key.length() >= 8 ? "尾号 " + key.substring(key.length() - 4) : "";
+    }
+
+    /** 本机保存过的 Key（最新在前），并把当前 api_key 自动补进列表（升级前保存的旧 Key）。 */
+    private static JSONArray savedKeys(SharedPreferences p) {
+        JSONArray out = new JSONArray();
+        Set<String> seen = new HashSet<>();
+        try {
+            JSONArray stored = new JSONArray(p.getString("api_keys", "[]"));
+            for (int i = 0; i < stored.length() && out.length() < MAX_KEYS; i++) {
+                String key = stored.optString(i, "").trim();
+                if (key.isEmpty()) continue;
+                String id = keyId(key);
+                if (id.isEmpty() || seen.contains(id)) continue;
+                out.put(key);
+                seen.add(id);
+            }
+        } catch (Exception e) { /* 损坏的列表按空处理，仍会补入当前 Key */ }
+        String active = p.getString("api_key", "").trim();
+        String activeId = active.isEmpty() ? "" : keyId(active);
+        if (!activeId.isEmpty() && !seen.contains(activeId)) {
+            JSONArray next = new JSONArray();
+            next.put(active);
+            for (int i = 0; i < out.length() && i < MAX_KEYS - 1; i++) next.put(out.optString(i));
+            out = next;
+        }
+        return out;
+    }
+
+    public static String activeKeyId(Context c) {
+        String key = apiKey(c);
+        return key.isEmpty() ? "" : keyId(key);
+    }
+
+    /** 余额弹窗切换菜单使用的列表（JSON 字符串）：只含 id、尾号提示和是否为当前 Key。 */
+    public static synchronized String apiKeysJson(Context c) {
+        SharedPreferences p = prefs(c);
+        JSONArray keys = savedKeys(p);
+        String active = p.getString("api_key", "").trim();
+        String activeId = active.isEmpty() ? "" : keyId(active);
+        try {
+            JSONObject root = new JSONObject();
+            JSONArray list = new JSONArray();
+            for (int i = 0; i < keys.length(); i++) {
+                String key = keys.optString(i, "");
+                String id = keyId(key);
+                JSONObject item = new JSONObject();
+                item.put("id", id);
+                item.put("hint", keyHint(key));
+                item.put("active", id.equals(activeId));
+                list.put(item);
+            }
+            root.put("activeId", activeId);
+            root.put("keys", list);
+            return root.toString();
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    /** 切换当前 Key；只接受本机已保存的 Key 标识，返回是否成功。 */
+    public static synchronized boolean switchApiKey(Context c, String id) {
+        if (id == null || id.isEmpty()) return false;
+        SharedPreferences p = prefs(c);
+        JSONArray keys = savedKeys(p);
+        String current = p.getString("api_key", "").trim();
+        for (int i = 0; i < keys.length(); i++) {
+            String key = keys.optString(i, "").trim();
+            if (!id.equals(keyId(key))) continue;
+            if (key.equals(current)) return true;
+            p.edit().putString("api_key", key).putString("api_keys", keys.toString()).apply();
+            settingsRevision++;
+            return true;
+        }
+        return false;
+    }
+
     public static synchronized void save(Context c, String apiKey, String baseUrl, String model, String effort) {
-        prefs(c).edit()
-            .putString("api_key", apiKey == null ? "" : apiKey.trim())
+        SharedPreferences p = prefs(c);
+        String cleanKey = apiKey == null ? "" : apiKey.trim();
+        // 粘贴新 Key 时排在列表最前并设为当前使用，旧 Key 继续保留以便随时切回。
+        JSONArray keys = new JSONArray();
+        Set<String> seen = new HashSet<>();
+        if (!cleanKey.isEmpty()) {
+            keys.put(cleanKey);
+            seen.add(keyId(cleanKey));
+        }
+        JSONArray previous = savedKeys(p);
+        for (int i = 0; i < previous.length() && keys.length() < MAX_KEYS; i++) {
+            String key = previous.optString(i, "").trim();
+            if (key.isEmpty()) continue;
+            String id = keyId(key);
+            if (id.isEmpty() || seen.contains(id)) continue;
+            keys.put(key);
+            seen.add(id);
+        }
+        p.edit()
+            .putString("api_key", cleanKey)
+            .putString("api_keys", keys.toString())
             .putString("base_url", baseUrl == null ? DEFAULT_BASE_URL : baseUrl.trim())
             .putString("model", model == null ? DEFAULT_MODEL : model.trim())
             .putString("effort", effort == null ? "" : effort.trim())

@@ -142,16 +142,30 @@
   <div id="balancePopover" class="sheet balance-pop" role="dialog" aria-label="DeepSeek 余额" hidden>
     <div class="balance-card">
       <div class="balance-head">
-        <b>DeepSeek 余额</b>
+        <span class="balance-title">
+          <b>DeepSeek 余额</b>
+          <button id="balanceHelp" class="balance-help" type="button" aria-label="计价说明" aria-describedby="balanceHelpTip">?</button>
+          <span class="balance-help-tip" id="balanceHelpTip" role="tooltip">
+            <span class="balance-tip-period" id="balancePeriodRow">目前时段：<b id="balancePeriod">空闲时段</b></span>
+            <span class="balance-tip-line">高峰时段调用价为双倍</span>
+            <span class="balance-tip-label">高峰时段（北京时间）</span>
+            <span class="balance-tip-line">周一至周五 9:00–12:00、14:00–18:00</span>
+            <span class="balance-tip-muted">其余时间为空闲时段</span>
+          </span>
+        </span>
         <button id="balanceRefresh" class="balance-refresh" type="button" title="刷新余额" aria-label="刷新余额">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.9-3M4 5v3h3M4 13a8 8 0 0 0 14.9 3M20 19v-3h-3"/></svg>
         </button>
       </div>
       <div class="balance-status" aria-live="polite">
+        <button type="button" class="balance-key-btn" id="balanceKeyBtn" aria-haspopup="menu" aria-expanded="false" aria-label="切换 API Key" title="切换 API Key">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14M15 5l3 3-3 3M20 16H6M9 13l-3 3 3 3"/></svg>
+        </button>
         <span class="balance-spinner" aria-hidden="true" hidden></span>
         <span class="balance-value"></span>
       </div>
-      <a class="balance-recharge" id="balanceRecharge" href="https://platform.deepseek.com/top_up" target="_blank" rel="noopener noreferrer" title="打开 DeepSeek 开放平台充值页面">充值</a>
+      <div class="balance-key-menu" id="balanceKeyMenu" role="menu" hidden></div>
+      <a class="balance-recharge" id="balanceRecharge" href="https://platform.deepseek.com/top_up" target="_blank" rel="noopener noreferrer">充值</a>
       <button type="button" class="balance-recharge" id="balanceFillKey" title="填写 DeepSeek API Key" hidden>填写</button>
     </div>
   </div>

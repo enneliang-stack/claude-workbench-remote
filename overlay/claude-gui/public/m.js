@@ -347,8 +347,11 @@
   // 余额气泡状态：点右上角余额按钮后在按钮下方弹出小卡片，带刷新和充值入口
   const BALANCE_RECHARGE_URL = 'https://platform.deepseek.com/top_up';
   const balanceView = { status: 'idle', value: '', error: '', needsKey: false };
+  // 已保存的 DeepSeek Key 列表（接口只返回尾号和 id）；手机本机模式由 App 原生配置管理，不显示切换菜单
+  const balanceKeys = { list: [], activeId: '', loaded: false, loading: null, error: '', switching: '', menuOpen: false };
   let balanceRequest = null;
   let balanceRequestForce = false;
+  let balanceSeq = 0;
 
   function balanceAmount(info) {
     const symbol = info && info.currency === 'CNY' ? '¥' : info && info.currency === 'USD' ? '$' : '';
@@ -384,7 +387,6 @@
       a.href = BALANCE_RECHARGE_URL;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
-      a.title = '打开 DeepSeek 开放平台充值页面';
       a.appendChild(el('span', 'err-recharge-label', '充值'));
       div.appendChild(a);
     } else if (isApiKeyErrorText(message)) {
@@ -426,6 +428,7 @@
     const fillBtn = $('#balanceFillKey');
     if (recharge) recharge.hidden = fill;
     if (fillBtn) fillBtn.hidden = !fill;
+    updateBalancePeriodTip();
     // 宽高随内容变化（如错误文案变长），右对齐位置要跟着重算
     if (!pop.hidden) positionBalancePopover();
   }
@@ -451,6 +454,189 @@
     card.style.left = Math.round(left) + 'px';
   }
 
+  function updateBalancePeriodTip() {
+    const peak = isPeakTimeMobile(Date.now());
+    const row = $('#balancePeriodRow');
+    const label = $('#balancePeriod');
+    if (label) label.textContent = peak ? '高峰时段' : '空闲时段';
+    if (row) {
+      row.classList.toggle('peak', peak);
+      row.classList.toggle('offpeak', !peak);
+    }
+  }
+
+  function setBalanceHelpTip(open) {
+    const title = document.querySelector('#balancePopover .balance-title');
+    if (title) title.classList.toggle('open', !!open);
+  }
+
+  function balanceKeyLabel(item) {
+    return item && item.hint ? item.hint : 'API Key';
+  }
+
+  /** 手机本机模式：App 原生桥接提供的已保存 Key 列表与切换（老版本 App 没有时为 null） */
+  function phoneKeyBridge() {
+    if (!IS_PHONE_LOCAL) return null;
+    const bridge = window.AndroidDownloads;
+    if (!bridge || typeof bridge.listApiKeys !== 'function' || typeof bridge.switchApiKey !== 'function') return null;
+    return bridge;
+  }
+
+  async function loadBalanceKeys(force = false) {
+    if (balanceKeys.loading) return balanceKeys.loading;
+    if (balanceKeys.loaded && !force) return;
+    if (IS_PHONE_LOCAL) {
+      const bridge = phoneKeyBridge();
+      try {
+        if (bridge) {
+          const data = JSON.parse(bridge.listApiKeys() || '{}');
+          if (data && Array.isArray(data.keys)) {
+            balanceKeys.list = data.keys;
+            balanceKeys.activeId = String(data.activeId || '');
+            balanceKeys.error = '';
+          }
+        } else {
+          // 老版本 App 没提供列表桥接：保留“添加新 Key”入口，由原生配置窗口处理
+          balanceKeys.list = [];
+          balanceKeys.activeId = '';
+          balanceKeys.error = '';
+        }
+        balanceKeys.loaded = true;
+      } catch (e) {
+        balanceKeys.error = e.message || '读取 API Key 列表失败';
+      }
+      renderBalanceKeyButton();
+      if (balanceKeys.menuOpen) renderBalanceKeyMenu();
+      return;
+    }
+    const pending = (async () => {
+      try {
+        const data = await api('/api/deepseek-keys');
+        if (data && Array.isArray(data.keys)) {
+          balanceKeys.list = data.keys;
+          balanceKeys.activeId = String(data.activeId || '');
+          balanceKeys.loaded = true;
+          balanceKeys.error = '';
+        }
+      } catch (e) {
+        balanceKeys.error = e.message || '读取 API Key 列表失败';
+      } finally {
+        balanceKeys.loading = null;
+        renderBalanceKeyButton();
+        if (balanceKeys.menuOpen) renderBalanceKeyMenu();
+      }
+    })();
+    balanceKeys.loading = pending;
+    return pending;
+  }
+
+  function renderBalanceKeyButton() {
+    const btn = $('#balanceKeyBtn');
+    if (!btn) return;
+    const active = balanceKeys.list.find(k => k.active) || balanceKeys.list.find(k => k.id === balanceKeys.activeId);
+    const hint = active ? balanceKeyLabel(active) : '';
+    btn.title = hint ? `切换 API Key（当前 ${hint}）` : '切换或添加 API Key';
+    btn.setAttribute('aria-label', hint ? `切换 API Key，当前 ${hint}` : '切换或添加 API Key');
+    btn.classList.toggle('busy', !!balanceKeys.switching);
+  }
+
+  function renderBalanceKeyMenu() {
+    const menu = $('#balanceKeyMenu');
+    if (!menu) return;
+    menu.innerHTML = '';
+    if (balanceKeys.error && !balanceKeys.list.length) {
+      menu.appendChild(el('div', 'balance-key-empty', balanceKeys.error));
+    } else if (!balanceKeys.list.length) {
+      menu.appendChild(el('div', 'balance-key-empty', balanceKeys.loading ? '正在读取…' : '暂无已保存的 Key'));
+    } else {
+      for (const item of balanceKeys.list) {
+        const row = el('button', 'balance-key-item' + (item.active ? ' active' : ''));
+        row.type = 'button';
+        row.setAttribute('role', 'menuitemradio');
+        row.setAttribute('aria-checked', item.active ? 'true' : 'false');
+        row.disabled = !!balanceKeys.switching;
+        row.appendChild(el('span', '', balanceKeyLabel(item)));
+        row.appendChild(el('span', 'balance-key-mark', balanceKeys.switching === item.id ? '切换中…' : item.active ? '✓ 当前' : ''));
+        row.addEventListener('click', () => switchBalanceKey(item.id));
+        menu.appendChild(row);
+      }
+    }
+    const add = el('button', 'balance-key-add', '＋ 添加新 Key');
+    add.type = 'button';
+    add.setAttribute('role', 'menuitem');
+    add.disabled = !!balanceKeys.switching;
+    add.addEventListener('click', () => {
+      setBalanceKeyMenu(false);
+      closeBalancePopover();
+      openApiKeyEntry({ onSaved: () => openBalancePopover() });
+    });
+    menu.appendChild(add);
+  }
+
+  function setBalanceKeyMenu(open) {
+    const menu = $('#balanceKeyMenu');
+    const btn = $('#balanceKeyBtn');
+    balanceKeys.menuOpen = !!open && !!menu;
+    if (btn) btn.setAttribute('aria-expanded', String(balanceKeys.menuOpen));
+    if (menu) menu.hidden = !balanceKeys.menuOpen;
+    if (balanceKeys.menuOpen) {
+      renderBalanceKeyMenu();
+      void loadBalanceKeys(true);
+    }
+    const pop = $('#balancePopover');
+    if (pop && !pop.hidden) positionBalancePopover();
+  }
+
+  function toggleBalanceKeyMenu() {
+    setBalanceKeyMenu(!balanceKeys.menuOpen);
+  }
+
+  async function switchBalanceKey(id) {
+    if (balanceKeys.switching) return;
+    const item = balanceKeys.list.find(k => k.id === id);
+    if (!item) return;
+    if (item.active) { setBalanceKeyMenu(false); return; }
+    balanceKeys.switching = id;
+    renderBalanceKeyButton();
+    renderBalanceKeyMenu();
+    try {
+      let data;
+      if (IS_PHONE_LOCAL) {
+        const bridge = phoneKeyBridge();
+        if (!bridge) throw new Error('当前 App 版本不支持切换 API Key，请更新 App 后重试');
+        if (!bridge.switchApiKey(id)) throw new Error('切换 API Key 失败');
+        data = { ok: true, activeId: id };
+      } else {
+        data = await api('/api/deepseek-key/switch', { method: 'POST', body: JSON.stringify({ id }), timeout: 50000 });
+      }
+      if (data && data.ok === false) throw new Error(data.error || '切换 API Key 失败');
+      balanceKeys.activeId = id;
+      balanceKeys.list = balanceKeys.list.map(k => ({ ...k, active: k.id === id }));
+      balanceKeys.switching = '';
+      setBalanceKeyMenu(false);
+      renderBalanceKeyButton();
+      toast('已切换 API Key（' + balanceKeyLabel(item) + '）', '');
+      resetBalanceQuery();
+      if (IS_PHONE_LOCAL) {
+        void loadBalanceKeys(true);
+      } else {
+        loadBoot().catch(() => {});
+      }
+      void loadBalance(true);
+    } catch (e) {
+      balanceKeys.switching = '';
+      renderBalanceKeyButton();
+      if (balanceKeys.menuOpen) renderBalanceKeyMenu();
+      toast(e.message || '切换 API Key 失败', 'err');
+    }
+  }
+
+  function resetBalanceQuery() {
+    balanceSeq += 1;
+    balanceRequest = null;
+    balanceRequestForce = false;
+  }
+
   function applyBalanceResult(data) {
     const list = Array.isArray(data && data.balances) ? data.balances : [];
     balanceView.error = '';
@@ -474,7 +660,10 @@
     const pop = $('#balancePopover');
     if (!pop || !pop.hidden) return;
     pop.hidden = false;
+    setBalanceKeyMenu(false);
+    setBalanceHelpTip(false);
     renderBalancePopover();
+    void loadBalanceKeys(true);
     void loadBalance(true);
   }
 
@@ -482,6 +671,8 @@
     const pop = $('#balancePopover');
     if (!pop || pop.hidden) return;
     pop.hidden = true;
+    setBalanceKeyMenu(false);
+    setBalanceHelpTip(false);
   }
 
   function toggleBalancePopover() {
@@ -513,12 +704,14 @@
     if (balanceRequest) {
       if (!force || balanceRequestForce) return balanceRequest;
       // 启动时的后台查询还没回来，弹窗里先保持“正在查询…”，等它结束后再强制刷新
+      const seq = balanceSeq;
       balanceView.status = 'loading';
       balanceView.error = '';
       renderBalancePopover();
-      return balanceRequest.then(() => loadBalance(true));
+      return balanceRequest.then(() => (seq === balanceSeq ? loadBalance(true) : balanceRequest || ''));
     }
     balanceRequestForce = !!force;
+    const seq = ++balanceSeq;
     if (force) {
       if (btn) btn.textContent = '查询中…';
       balanceView.status = 'loading';
@@ -529,6 +722,7 @@
       let result = '';
       try {
         const data = await api('/api/balance' + (force ? '?refresh=1' : ''), { timeout: 25000 });
+        if (seq !== balanceSeq) return '';
         if (!data || data.ok === false) {
           throw new Error((data && data.error) || '余额不可用');
         }
@@ -539,6 +733,7 @@
         }
         applyBalanceResult(data);
       } catch (e) {
+        if (seq !== balanceSeq) return '';
         const raw = /未知接口/.test(e.message)
           ? '余额接口需要重启一次工作台客户端后生效'
           : e.message;
@@ -551,10 +746,13 @@
         balanceView.value = '';
         balanceView.error = msg;
         balanceView.needsKey = needsApiKeyError(raw);
+      } finally {
+        if (seq === balanceSeq) {
+          balanceRequest = null;
+          balanceRequestForce = false;
+          renderBalancePopover();
+        }
       }
-      balanceRequest = null;
-      balanceRequestForce = false;
-      renderBalancePopover();
       return result;
     })();
     balanceRequest = request;
@@ -594,8 +792,8 @@
       if (!note || !input) return;
       if (info && info.configured) {
         const hint = info.hint ? '（' + info.hint + '）' : '';
-        note.textContent = '当前已保存 DeepSeek API Key' + hint + '，粘贴新的 Key 可替换；密钥只保存在本机。';
-        input.placeholder = '已保存' + hint + '，粘贴新 Key 替换';
+        note.textContent = '当前已保存 DeepSeek API Key' + hint + '，粘贴新的 Key 会添加并切换为当前使用；密钥只保存在本机。';
+        input.placeholder = '已保存' + hint + '，粘贴新 Key 添加并切换';
       } else {
         note.textContent = '密钥只保存在本机；验证和调用时会发送给 DeepSeek。';
         input.placeholder = 'sk-...';
@@ -624,6 +822,11 @@
 
   /** App 原生「手机端配置」保存并同步到本机服务后回调 */
   window.__wbApiKeySaved = function () {
+    resetBalanceQuery();
+    if (IS_PHONE_LOCAL) {
+      void loadBalanceKeys(true);
+      void loadBalance(true);
+    }
     loadBoot().catch(() => {});
     toast('API Key 已保存，可以开始使用了', '');
   };
@@ -683,6 +886,8 @@
       setApiKeySheetSaving(false);
       closeApiKeySheet();
       toast(noBalance ? 'API Key 已保存，但账户余额不足，请先充值' + balanceText : 'API Key 已保存，可以开始使用了', noBalance ? 'err' : '');
+      // 旧 Key 的余额查询可能还没回来：作废它，重新打开余额卡片时按新 Key 查询
+      resetBalanceQuery();
       try { await loadBoot(); } catch { /* ignore */ }
       if (onSaved) { try { onSaved(data); } catch (e) { console.error(e); } }
     } catch (e) {
@@ -13125,6 +13330,27 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       closeBalancePopover();
       openApiKeyEntry({ onSaved: () => openBalancePopover() });
     };
+    const balanceHelp = $('#balanceHelp');
+    if (balanceHelp) {
+      balanceHelp.onclick = e => {
+        e.stopPropagation();
+        updateBalancePeriodTip();
+        const title = balanceHelp.parentElement;
+        const open = !(title && title.classList.contains('open'));
+        setBalanceHelpTip(open);
+        if (!open) { try { balanceHelp.blur(); } catch { /* ignore */ } }
+      };
+    }
+    const balanceCard = balancePop && balancePop.querySelector('.balance-card');
+    if (balanceCard) {
+      balanceCard.addEventListener('click', e => {
+        const target = e.target;
+        if (target instanceof Element && target.closest('#balanceHelp')) return;
+        setBalanceHelpTip(false);
+      });
+    }
+    const balanceKeyBtn = $('#balanceKeyBtn');
+    if (balanceKeyBtn) balanceKeyBtn.onclick = toggleBalanceKeyMenu;
     const apiKeySheetEl = $('#apiKeySheet');
     if (apiKeySheetEl) {
       let apiKeyBackdropPressed = false;

@@ -37,6 +37,8 @@ final class PageBridge {
     @JavascriptInterface public void setTableFullscreen(String k, boolean open) { if (valid(k)) delegate.setTableFullscreen(open); }
     @JavascriptInterface public void goHome(String k) { if (valid(k)) delegate.goHome(); }
     @JavascriptInterface public boolean openApiKeySettings(String k) { return valid(k) && delegate.openApiKeySettings(); }
+    @JavascriptInterface public String listApiKeys(String k) { return valid(k) ? delegate.listApiKeys() : null; }
+    @JavascriptInterface public boolean switchApiKey(String k, String id) { return valid(k) && delegate.switchApiKey(id); }
     @JavascriptInterface public boolean reconnectPc(String k) { return valid(k) && delegate.reconnectPc(); }
     @JavascriptInterface public void rememberPcUrls(String k, String urls) { if (valid(k)) delegate.rememberPcUrls(urls); }
     @JavascriptInterface public String listQuoteBuckets(String k, String ownerIds) { return valid(k) ? delegate.listQuoteBuckets(ownerIds) : null; }

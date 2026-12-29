@@ -87,6 +87,16 @@ public class DownloadsBridge {
         return true;
     }
 
+    /** 手机本机模式：余额弹窗里列出已保存的 Key（只返回尾号和标识） */
+    public String listApiKeys() {
+        return activity.listPhoneApiKeys();
+    }
+
+    /** 手机本机模式：切换当前 API Key，并同步到正在运行的本机服务 */
+    public boolean switchApiKey(String id) {
+        return activity.switchPhoneApiKey(id);
+    }
+
     /** App 内远程电脑页的「重连」：让原生重新探测地址并重建 WebView。 */
     public boolean reconnectPc() {
         return activity.reconnectPcFromPage();
