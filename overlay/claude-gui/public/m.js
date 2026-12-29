@@ -535,7 +535,6 @@
     if (!btn) return;
     const active = balanceKeys.list.find(k => k.active) || balanceKeys.list.find(k => k.id === balanceKeys.activeId);
     const hint = active ? balanceKeyLabel(active) : '';
-    btn.title = hint ? `切换 API Key（当前 ${hint}）` : '切换或添加 API Key';
     btn.setAttribute('aria-label', hint ? `切换 API Key，当前 ${hint}` : '切换或添加 API Key');
     btn.classList.toggle('busy', !!balanceKeys.switching);
   }
@@ -591,11 +590,39 @@
     setBalanceKeyMenu(!balanceKeys.menuOpen);
   }
 
+  function hasRunningTasks() {
+    if (S.running) return true;
+    for (const state of listActivity.values()) if (state === 'running') return true;
+    return false;
+  }
+
+  let keySwitchConfirmResolve = null;
+
+  function resolveKeySwitchConfirm(ok) {
+    const sheet = $('#confirmKeySwitch');
+    if (sheet && !sheet.hidden) sheet.hidden = true;
+    const resolve = keySwitchConfirmResolve;
+    keySwitchConfirmResolve = null;
+    if (resolve) resolve(!!ok);
+  }
+
+  function confirmKeySwitch() {
+    const sheet = $('#confirmKeySwitch');
+    if (!sheet) return Promise.resolve(true);
+    if (keySwitchConfirmResolve) return Promise.resolve(false);
+    sheet.hidden = false;
+    return new Promise(resolve => { keySwitchConfirmResolve = resolve; });
+  }
+
   async function switchBalanceKey(id) {
     if (balanceKeys.switching) return;
     const item = balanceKeys.list.find(k => k.id === id);
     if (!item) return;
     if (item.active) { setBalanceKeyMenu(false); return; }
+    if (hasRunningTasks()) {
+      const ok = await confirmKeySwitch();
+      if (!ok || balanceKeys.switching) return;
+    }
     balanceKeys.switching = id;
     renderBalanceKeyButton();
     renderBalanceKeyMenu();
@@ -968,6 +995,7 @@
     else if (top.id === 'statusSheet') closeStatusSheet();
     else if (top.id === 'mobileQuoteNote') closeMobileQuoteNote();
     else if (top.id === 'balancePopover') closeBalancePopover();
+    else if (top.id === 'confirmKeySwitch') resolveKeySwitchConfirm(false);
     else top.hidden = true;
     return true;
   }
@@ -13168,6 +13196,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     $('#confirmStop').addEventListener('click', e => {
       if (e.target === $('#confirmStop')) closeStopConfirm();
     });
+    const cancelKeySwitch = $('#cancelKeySwitch');
+    if (cancelKeySwitch) cancelKeySwitch.onclick = () => resolveKeySwitchConfirm(false);
+    const confirmKeySwitchBtn = $('#confirmKeySwitchBtn');
+    if (confirmKeySwitchBtn) confirmKeySwitchBtn.onclick = () => resolveKeySwitchConfirm(true);
+    const confirmKeySwitchSheet = $('#confirmKeySwitch');
+    if (confirmKeySwitchSheet) confirmKeySwitchSheet.addEventListener('click', e => {
+      if (e.target === confirmKeySwitchSheet) resolveKeySwitchConfirm(false);
+    });
     [['setMode', '权限模式'], ['setModel', '模型']].forEach(([id, title]) => {
       const btn = $('#' + id + 'Btn');
       if (btn) btn.onclick = () => pickSelectOption(id, title, () => {
@@ -13855,6 +13891,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       else if (el.id === 'statusSheet') closeStatusSheet();
       else if (el.id === 'mobileQuoteNote') closeMobileQuoteNote();
       else if (el.id === 'balancePopover') closeBalancePopover();
+      else if (el.id === 'confirmKeySwitch') resolveKeySwitchConfirm(false);
       else el.hidden = true;
       return 'handled';
     }

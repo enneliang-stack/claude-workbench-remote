@@ -158,7 +158,7 @@
         </button>
       </div>
       <div class="balance-status" aria-live="polite">
-        <button type="button" class="balance-key-btn" id="balanceKeyBtn" aria-haspopup="menu" aria-expanded="false" aria-label="切换 API Key" title="切换 API Key">
+        <button type="button" class="balance-key-btn" id="balanceKeyBtn" aria-haspopup="menu" aria-expanded="false" aria-label="切换 API Key">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14M15 5l3 3-3 3M20 16H6M9 13l-3 3 3 3"/></svg>
         </button>
         <span class="balance-spinner" aria-hidden="true" hidden></span>
@@ -293,6 +293,17 @@
       <div class="confirm-actions">
         <button id="cancelStop" type="button" class="btn">取消</button>
         <button id="confirmStopBtn" type="button" class="btn danger-solid">停止</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="confirmKeySwitch" class="sheet confirm-sheet" role="alertdialog" aria-label="切换 API Key" hidden>
+    <div class="confirm-card">
+      <b>切换 API Key？</b>
+      <p>当前有任务正在运行，切换后本轮后续请求会改用新 Key，可能导致本轮中断或计费分散；建议等本轮结束后再切换。</p>
+      <div class="confirm-actions">
+        <button id="cancelKeySwitch" type="button" class="btn">取消</button>
+        <button id="confirmKeySwitchBtn" type="button" class="btn primary">仍然切换</button>
       </div>
     </div>
   </div>
