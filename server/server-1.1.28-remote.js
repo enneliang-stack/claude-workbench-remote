@@ -196,7 +196,7 @@ const ASK_GUIDE = [
 
 // 聊天图片（粘贴的截图）限制。Claude API 的 5MB 限制算的是 base64 之后的大小。
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-const MAX_IMAGES = 5;
+const MAX_IMAGES = 8;
 const MAX_IMAGE_B64 = 5 * 1024 * 1024;
 const MAX_TOTAL_IMAGE_B64 = 24 * 1024 * 1024;
 const MAX_CHAT_BODY = 32 * 1024 * 1024;

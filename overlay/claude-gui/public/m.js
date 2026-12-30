@@ -4785,7 +4785,12 @@
           i.src = full[idx];
         };
         i.onclick = () => openImageViewer(full[idx], full, idx);
-        wrap.append(i, el('span', 'img-num', String(idx + 1)));
+        wrap.appendChild(i);
+        if (imgs.length > 1) {
+          const num = el('span', 'img-num');
+          num.appendChild(el('span', null, String(idx + 1)));
+          wrap.appendChild(num);
+        }
         grid.appendChild(wrap);
       });
       d.appendChild(grid);
@@ -11347,7 +11352,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
 
   // ---------------------------------------------------------------- 图片
 
-  const MAX_PENDING_IMAGES = 5;
+  const MAX_PENDING_IMAGES = 8;
 
   function renderPendingImages() {
     const box = $('#pendingImages');
@@ -11363,7 +11368,11 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         openImageViewer(img.preview, S.pendingImages.map(x => x.preview), i);
       };
       d.appendChild(im);
-      d.appendChild(el('span', 'attach-num', String(i + 1)));
+      if (S.pendingImages.length > 1) {
+        const num = el('span', 'attach-num');
+        num.appendChild(el('span', null, String(i + 1)));
+        d.appendChild(num);
+      }
       const b = el('button');
       b.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6m0-6L3 9"/></svg>';
       b.type = 'button';
