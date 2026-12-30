@@ -1,12 +1,12 @@
 {
-  "versionCode": 299,
-  "versionName": "2.4.258",
+  "versionCode": 300,
+  "versionName": "2.4.259",
   "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk",
   "sha256": "882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311",
   "fullVersionCode": 283,
   "fullVersionName": "2.4.242",
-  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.258/ClaudeWorkbench-slim.apk",
-  "slimSha256": "c9a9181efefae483348995d2d94d34156a82f0626efc8a5c5f1c820274c3e7d3",
+  "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.259/ClaudeWorkbench-slim.apk",
+  "slimSha256": "0161a46180cab9f42cfab1fd52ca81bc3f22d684ec7f98839a29a54169052dd0",
   "important": false,
-  "notes": "Android 2.4.258\n\n- 手机页同步电脑端 1.2.209：有任务正在运行时切换 DeepSeek API Key 会先弹出确认提示，说明切换后本轮后续请求会改用新 Key，可能导致本轮中断或计费分散，建议等本轮结束后再切换；可选择「取消」或「仍然切换」。\n- 去掉余额弹窗切换 API Key 按钮的悬停提示。\n- 覆盖安装后本机资源更新至 269。远程模式配套电脑工作台 1.2.209，完整包仍为 2.4.242。"
+  "notes": "Android 2.4.259\n\n- 手机页同步电脑端 1.2.210：API Key 弹窗区分「官方 Key / 非官方 Key」，非官方 Key 可填接口地址和模型 ID、获取模型列表，支持查询中转站余额；余额弹窗切换菜单区分官方/非官方，去掉「当前」文字、对号靠右、删除按钮悬停浮现且不额外占宽。\n- 手机本机模式同步：填写/添加 Key 改用与连接电脑端相同的网页弹窗，支持官方/非官方 Key、获取模型、非官方余额查询与切换菜单删除；App 内「手机端配置」窗口也区分官方 Key / 非官方 Key，旧版保存的 Key 自动迁移保留。\n- 覆盖安装后本机资源更新至 270。远程模式配套电脑工作台 1.2.210，完整包仍为 2.4.242。"
 }

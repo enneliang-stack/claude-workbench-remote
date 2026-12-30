@@ -177,13 +177,35 @@
         <b>填写 DeepSeek API Key</b>
         <button id="apiKeySheetClose" class="icon-btn" aria-label="关闭">×</button>
       </header>
-      <div class="sheet-note">在 DeepSeek 开放平台创建 API Key：登录后点左侧「API keys」→「创建 API key」，复制以 sk- 开头的一整串字符，粘贴到下面。保存后会验证并切换当前用户的 Claude Code 到 DeepSeek。</div>
-      <div class="api-key-sheet-links">
-        <a class="api-key-get" id="apiKeySheetGet" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer" title="打开 DeepSeek 开放平台 API keys 页面">获取 API Key ↗</a>
+      <div class="api-key-kind" role="tablist" aria-label="Key 类型">
+        <button type="button" class="api-key-kind-btn active" id="apiKeySheetKindOfficial" role="tab" aria-selected="true">官方 Key</button>
+        <button type="button" class="api-key-kind-btn" id="apiKeySheetKindRelay" role="tab" aria-selected="false">非官方 Key</button>
+      </div>
+      <div id="apiKeySheetOfficialBlock">
+        <div class="sheet-note">在 DeepSeek 开放平台创建 API Key：登录后点左侧「API keys」→「创建 API key」，复制以 sk- 开头的一整串字符，粘贴到下面。保存后会验证并切换当前用户的 Claude Code 到 DeepSeek。</div>
+        <div class="api-key-sheet-links">
+          <a class="api-key-get" id="apiKeySheetGet" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer" title="打开 DeepSeek 开放平台 API keys 页面">获取 API Key ↗</a>
+        </div>
+      </div>
+      <div id="apiKeySheetRelayBlock" hidden>
+        <div class="sheet-note">填写中转站等非官方接口的 API Key。接口需兼容 Anthropic Messages（Claude Code）协议；保存后会验证并切换当前用户的 Claude Code 到该接口。</div>
       </div>
       <div class="api-key-sheet-field">
         <input id="apiKeySheetInput" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-..." enterkeyhint="done" aria-describedby="apiKeySheetNote">
         <button type="button" id="apiKeySheetShow" class="api-key-sheet-show" aria-pressed="false">显示</button>
+      </div>
+      <div id="apiKeySheetRelayFields" hidden>
+        <label class="api-key-sheet-label" for="apiKeySheetBaseUrl">接口地址（Base URL）</label>
+        <div class="api-key-sheet-field">
+          <input id="apiKeySheetBaseUrl" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://example.com" enterkeyhint="next">
+        </div>
+        <div class="api-key-sheet-hint">填到域名或路径前缀即可，不要带 /v1；实际请求「地址 + /v1/messages」。</div>
+        <label class="api-key-sheet-label" for="apiKeySheetModel">模型 ID</label>
+        <div class="api-key-sheet-field">
+          <input id="apiKeySheetModel" type="text" list="apiKeySheetModelList" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如 deepseek-flash" enterkeyhint="done">
+          <button type="button" id="apiKeySheetFetchModels" class="api-key-sheet-show api-key-sheet-fetch">获取模型</button>
+        </div>
+        <datalist id="apiKeySheetModelList"></datalist>
       </div>
       <div class="sheet-note" id="apiKeySheetNote">密钥只保存在本机；验证和调用时会发送给 DeepSeek。</div>
       <div class="api-key-sheet-status" id="apiKeySheetStatus" role="status" aria-live="polite"></div>
@@ -304,6 +326,17 @@
       <div class="confirm-actions">
         <button id="cancelKeySwitch" type="button" class="btn">取消</button>
         <button id="confirmKeySwitchBtn" type="button" class="btn primary">仍然切换</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="confirmKeyDelete" class="sheet confirm-sheet" role="alertdialog" aria-label="删除 API Key" hidden>
+    <div class="confirm-card">
+      <b>删除这个 API Key？</b>
+      <p id="confirmKeyDeleteNote"></p>
+      <div class="confirm-actions">
+        <button id="cancelKeyDelete" type="button" class="btn">取消</button>
+        <button id="confirmKeyDeleteBtn" type="button" class="btn danger-solid">删除</button>
       </div>
     </div>
   </div>

@@ -39,6 +39,15 @@ final class PageBridge {
     @JavascriptInterface public boolean openApiKeySettings(String k) { return valid(k) && delegate.openApiKeySettings(); }
     @JavascriptInterface public String listApiKeys(String k) { return valid(k) ? delegate.listApiKeys() : null; }
     @JavascriptInterface public boolean switchApiKey(String k, String id) { return valid(k) && delegate.switchApiKey(id); }
+    @JavascriptInterface public String apiKeyInfo(String k) { return valid(k) ? delegate.apiKeyInfo() : null; }
+    @JavascriptInterface public String deleteApiKey(String k, String id) { return valid(k) ? delegate.deleteApiKey(id) : null; }
+    @JavascriptInterface public boolean saveApiKey(String k, String cbId, String key, String provider, String baseUrl, String model) {
+        return valid(k) && delegate.saveApiKey(cbId, key, provider, baseUrl, model);
+    }
+    @JavascriptInterface public boolean fetchRelayModels(String k, String cbId, String baseUrl, String key) {
+        return valid(k) && delegate.fetchRelayModels(cbId, baseUrl, key);
+    }
+    @JavascriptInterface public boolean relayBalance(String k, String cbId) { return valid(k) && delegate.relayBalance(cbId); }
     @JavascriptInterface public boolean reconnectPc(String k) { return valid(k) && delegate.reconnectPc(); }
     @JavascriptInterface public void rememberPcUrls(String k, String urls) { if (valid(k)) delegate.rememberPcUrls(urls); }
     @JavascriptInterface public String listQuoteBuckets(String k, String ownerIds) { return valid(k) ? delegate.listQuoteBuckets(ownerIds) : null; }

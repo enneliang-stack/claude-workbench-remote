@@ -346,9 +346,9 @@
 
   // 余额气泡状态：点右上角余额按钮后在按钮下方弹出小卡片，带刷新和充值入口
   const BALANCE_RECHARGE_URL = 'https://platform.deepseek.com/top_up';
-  const balanceView = { status: 'idle', value: '', error: '', needsKey: false };
+  const balanceView = { status: 'idle', value: '', error: '', needsKey: false, relay: false };
   // 已保存的 DeepSeek Key 列表（接口只返回尾号和 id）；手机本机模式由 App 原生配置管理，不显示切换菜单
-  const balanceKeys = { list: [], activeId: '', loaded: false, loading: null, error: '', switching: '', menuOpen: false };
+  const balanceKeys = { list: [], activeId: '', loaded: false, loading: null, error: '', switching: '', deleting: '', menuOpen: false };
   let balanceRequest = null;
   let balanceRequestForce = false;
   let balanceSeq = 0;
@@ -409,8 +409,11 @@
     const busy = balanceView.status === 'loading';
     const failed = balanceView.status === 'error';
     const warn = balanceView.status === 'warn';
+    const relayMuted = balanceView.status === 'relay';
+    const relay = !!balanceView.relay || relayMuted;
     card.classList.toggle('busy', busy);
     card.classList.toggle('error', failed || warn);
+    card.classList.toggle('relay', relayMuted);
     const refresh = $('#balanceRefresh');
     if (refresh) {
       refresh.disabled = busy;
@@ -422,15 +425,23 @@
     if (value) {
       value.textContent = busy ? '正在查询…' : failed ? balanceView.error : balanceView.value;
     }
-    // 没有 Key / Key 无效时，把「充值」换成「填写」；填好后再显示「充值」
+    // 没有 Key / Key 无效时，把「充值」换成「填写」；填好后再显示「充值」；非官方 Key 两者都不显示
     const fill = !!balanceView.needsKey;
     const recharge = $('#balanceRecharge');
     const fillBtn = $('#balanceFillKey');
-    if (recharge) recharge.hidden = fill;
+    if (recharge) recharge.hidden = fill || relay;
     if (fillBtn) fillBtn.hidden = !fill;
+    const help = $('#balanceHelp');
+    if (help) help.hidden = relay;
+    if (relay) setBalanceHelpTip(false);
+    const title = pop.querySelector('.balance-title > b');
+    if (title) title.textContent = relay ? '非官方余额' : 'DeepSeek 余额';
     updateBalancePeriodTip();
-    // 宽高随内容变化（如错误文案变长），右对齐位置要跟着重算
-    if (!pop.hidden) positionBalancePopover();
+    // 宽高随内容变化（如错误文案变长），先统一收起/展开宽度，再重算右对齐位置
+    if (!pop.hidden) {
+      syncBalanceCardWidth();
+      positionBalancePopover();
+    }
   }
 
   function positionBalancePopover() {
@@ -471,7 +482,60 @@
   }
 
   function balanceKeyLabel(item) {
-    return item && item.hint ? item.hint : 'API Key';
+    if (!item) return 'API Key';
+    const label = item.hint || 'API Key';
+    return item.provider === 'relay' ? '非官方 · ' + label : '官方 · ' + label;
+  }
+
+  /** 手机本机模式：原生桥接的同步/异步调用（异步结果由 App 通过 __wbPhoneBridgeResult 回传） */
+  const phoneBridgePending = new Map();
+  let phoneBridgeSeq = 0;
+  window.__wbPhoneBridgeResult = function (id, json) {
+    const key = String(id || '');
+    const pending = phoneBridgePending.get(key);
+    if (!pending) return;
+    phoneBridgePending.delete(key);
+    if (pending.timer) clearTimeout(pending.timer);
+    let data = null;
+    try { data = typeof json === 'string' ? JSON.parse(json) : json; }
+    catch { pending.reject(new Error('原生返回数据无效')); return; }
+    pending.resolve(data || {});
+  };
+
+  function phoneBridgeHas(method) {
+    if (!IS_PHONE_LOCAL) return false;
+    const bridge = window.AndroidDownloads;
+    return !!(bridge && typeof bridge[method] === 'function');
+  }
+
+  function phoneBridgeSync(method, ...args) {
+    if (!phoneBridgeHas(method)) return null;
+    try {
+      const raw = window.AndroidDownloads[method](...args);
+      if (raw == null || raw === '') return null;
+      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch { return null; }
+  }
+
+  function phoneBridgeCall(method, ...args) {
+    if (!phoneBridgeHas(method)) return Promise.reject(new Error('当前 App 版本不支持该操作，请更新 App 后重试'));
+    return new Promise((resolve, reject) => {
+      const id = 'k' + (++phoneBridgeSeq);
+      const timer = setTimeout(() => {
+        if (!phoneBridgePending.has(id)) return;
+        phoneBridgePending.delete(id);
+        reject(new Error('操作超时，请稍后重试'));
+      }, 70000);
+      phoneBridgePending.set(id, { resolve, reject, timer });
+      let accepted = false;
+      try { accepted = window.AndroidDownloads[method](id, ...args); }
+      catch (e) { clearTimeout(timer); phoneBridgePending.delete(id); reject(e); return; }
+      if (accepted === false) {
+        clearTimeout(timer);
+        phoneBridgePending.delete(id);
+        reject(new Error('原生接口暂时不可用，请重试'));
+      }
+    });
   }
 
   /** 手机本机模式：App 原生桥接提供的已保存 Key 列表与切换（老版本 App 没有时为 null） */
@@ -480,6 +544,16 @@
     const bridge = window.AndroidDownloads;
     if (!bridge || typeof bridge.listApiKeys !== 'function' || typeof bridge.switchApiKey !== 'function') return null;
     return bridge;
+  }
+
+  function phoneKeyInfo() {
+    return IS_PHONE_LOCAL ? phoneBridgeSync('apiKeyInfo') : null;
+  }
+
+  /** 新版 App 支持原生保存/删除/获取模型：手机本机也使用与连接电脑端相同的网页弹窗 */
+  function phoneCanUseWebKeySheet() {
+    return phoneBridgeHas('apiKeyInfo') && phoneBridgeHas('listApiKeys') && phoneBridgeHas('switchApiKey') &&
+      phoneBridgeHas('saveApiKey') && phoneBridgeHas('fetchRelayModels');
   }
 
   async function loadBalanceKeys(force = false) {
@@ -506,7 +580,7 @@
         balanceKeys.error = e.message || '读取 API Key 列表失败';
       }
       renderBalanceKeyButton();
-      if (balanceKeys.menuOpen) renderBalanceKeyMenu();
+      renderBalanceKeyMenu();
       return;
     }
     const pending = (async () => {
@@ -523,7 +597,8 @@
       } finally {
         balanceKeys.loading = null;
         renderBalanceKeyButton();
-        if (balanceKeys.menuOpen) renderBalanceKeyMenu();
+        // 菜单收起时也更新隐藏的菜单内容，宽度测量才能把展开态算进去
+        renderBalanceKeyMenu();
       }
     })();
     balanceKeys.loading = pending;
@@ -536,7 +611,7 @@
     const active = balanceKeys.list.find(k => k.active) || balanceKeys.list.find(k => k.id === balanceKeys.activeId);
     const hint = active ? balanceKeyLabel(active) : '';
     btn.setAttribute('aria-label', hint ? `切换 API Key，当前 ${hint}` : '切换或添加 API Key');
-    btn.classList.toggle('busy', !!balanceKeys.switching);
+    btn.classList.toggle('busy', !!(balanceKeys.switching || balanceKeys.deleting));
   }
 
   function renderBalanceKeyMenu() {
@@ -549,27 +624,63 @@
       menu.appendChild(el('div', 'balance-key-empty', balanceKeys.loading ? '正在读取…' : '暂无已保存的 Key'));
     } else {
       for (const item of balanceKeys.list) {
+        const wrap = el('div', 'balance-key-row');
         const row = el('button', 'balance-key-item' + (item.active ? ' active' : ''));
         row.type = 'button';
         row.setAttribute('role', 'menuitemradio');
         row.setAttribute('aria-checked', item.active ? 'true' : 'false');
-        row.disabled = !!balanceKeys.switching;
+        row.disabled = !!(balanceKeys.switching || balanceKeys.deleting);
         row.appendChild(el('span', '', balanceKeyLabel(item)));
-        row.appendChild(el('span', 'balance-key-mark', balanceKeys.switching === item.id ? '切换中…' : item.active ? '✓ 当前' : ''));
+        row.appendChild(el('span', 'balance-key-mark', (balanceKeys.switching === item.id || balanceKeys.deleting === item.id) ? '…'
+          : item.active ? '✓' : ''));
         row.addEventListener('click', () => switchBalanceKey(item.id));
-        menu.appendChild(row);
+        wrap.appendChild(row);
+        // 手机本机模式需要新版 App 的删除桥接；老版本 App 不显示删除按钮
+        if (!IS_PHONE_LOCAL || phoneBridgeHas('deleteApiKey')) {
+          const del = el('button', 'balance-key-del');
+          del.type = 'button';
+          del.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>';
+          del.setAttribute('aria-label', item.active
+            ? balanceKeyLabel(item) + ' 当前使用中，不能删除'
+            : '删除 ' + balanceKeyLabel(item));
+          del.disabled = item.active || !!(balanceKeys.switching || balanceKeys.deleting);
+          if (!item.active) del.addEventListener('click', e => { e.stopPropagation(); void deleteBalanceKey(item); });
+          wrap.appendChild(del);
+        }
+        menu.appendChild(wrap);
       }
     }
     const add = el('button', 'balance-key-add', '＋ 添加新 Key');
     add.type = 'button';
     add.setAttribute('role', 'menuitem');
-    add.disabled = !!balanceKeys.switching;
+    add.disabled = !!(balanceKeys.switching || balanceKeys.deleting);
     add.addEventListener('click', () => {
       setBalanceKeyMenu(false);
       closeBalancePopover();
       openApiKeyEntry({ onSaved: () => openBalancePopover() });
     });
     menu.appendChild(add);
+    syncBalanceCardWidth();
+  }
+
+  /** 收起 / 展开切换菜单时保持同一宽度：按两种状态的自然宽度取较大值固定，避免卡片跳宽。 */
+  function syncBalanceCardWidth() {
+    const pop = $('#balancePopover');
+    const card = pop && pop.querySelector('.balance-card');
+    const menu = $('#balanceKeyMenu');
+    if (!pop || !card || pop.hidden) return;
+    const menuWasHidden = menu ? menu.hidden : true;
+    card.style.width = '';
+    if (menu) menu.hidden = true;
+    const collapsed = card.getBoundingClientRect().width;
+    let expanded = collapsed;
+    if (menu) {
+      menu.hidden = false;
+      expanded = card.getBoundingClientRect().width;
+      menu.hidden = menuWasHidden;
+    }
+    const target = Math.max(collapsed, expanded);
+    if (target > 0) card.style.width = Math.ceil(target) + 'px';
   }
 
   function setBalanceKeyMenu(open) {
@@ -614,8 +725,56 @@
     return new Promise(resolve => { keySwitchConfirmResolve = resolve; });
   }
 
+  let keyDeleteConfirmResolve = null;
+
+  function resolveKeyDeleteConfirm(ok) {
+    const sheet = $('#confirmKeyDelete');
+    if (sheet && !sheet.hidden) sheet.hidden = true;
+    const resolve = keyDeleteConfirmResolve;
+    keyDeleteConfirmResolve = null;
+    if (resolve) resolve(!!ok);
+  }
+
+  function confirmKeyDelete(item) {
+    const sheet = $('#confirmKeyDelete');
+    if (!sheet) return Promise.resolve(true);
+    if (keyDeleteConfirmResolve) return Promise.resolve(false);
+    const note = $('#confirmKeyDeleteNote');
+    if (note) note.textContent = '将从本机已保存列表移除「' + balanceKeyLabel(item) + '」，之后不再出现在切换菜单里；不会修改或吊销服务商那边的 Key。';
+    sheet.hidden = false;
+    return new Promise(resolve => { keyDeleteConfirmResolve = resolve; });
+  }
+
+  async function deleteBalanceKey(item) {
+    if (!item || item.active || balanceKeys.switching || balanceKeys.deleting) return;
+    const ok = await confirmKeyDelete(item);
+    if (!ok || balanceKeys.switching || balanceKeys.deleting) return;
+    const id = item.id;
+    balanceKeys.deleting = id;
+    renderBalanceKeyButton();
+    renderBalanceKeyMenu();
+    try {
+      let data;
+      if (IS_PHONE_LOCAL) {
+        data = phoneBridgeSync('deleteApiKey', id);
+        if (!data) throw new Error('当前 App 版本不支持删除 API Key，请更新 App 后重试');
+      } else {
+        data = await api('/api/deepseek-key/delete', { method: 'POST', body: JSON.stringify({ id }), timeout: 20000 });
+      }
+      if (data && data.ok === false) throw new Error(data.error || '删除 API Key 失败');
+      balanceKeys.list = balanceKeys.list.filter(k => k.id !== id);
+      toast('已删除 API Key（' + balanceKeyLabel(item) + '）', '');
+    } catch (e) {
+      toast(e.message || '删除 API Key 失败', 'err');
+    } finally {
+      balanceKeys.deleting = '';
+      renderBalanceKeyButton();
+      renderBalanceKeyMenu();
+    }
+  }
+
   async function switchBalanceKey(id) {
-    if (balanceKeys.switching) return;
+    if (balanceKeys.switching || balanceKeys.deleting) return;
     const item = balanceKeys.list.find(k => k.id === id);
     if (!item) return;
     if (item.active) { setBalanceKeyMenu(false); return; }
@@ -642,6 +801,7 @@
       balanceKeys.switching = '';
       setBalanceKeyMenu(false);
       renderBalanceKeyButton();
+      renderBalanceKeyMenu();
       toast('已切换 API Key（' + balanceKeyLabel(item) + '）', '');
       resetBalanceQuery();
       if (IS_PHONE_LOCAL) {
@@ -669,6 +829,7 @@
     balanceView.error = '';
     balanceView.value = '';
     balanceView.needsKey = false;
+    balanceView.relay = false;
     if (!list.length) {
       if (data && data.isAvailable === false) {
         balanceView.status = 'error';
@@ -748,6 +909,48 @@
     const request = (async () => {
       let result = '';
       try {
+        let relayBalance = null;
+        if (IS_PHONE_LOCAL) {
+          // 手机本机：新版 App 通过原生桥接判断并查询非官方余额；官方 Key 继续查本机服务端余额接口
+          const info = phoneKeyInfo();
+          if (info && info.configured && info.provider === 'relay') {
+            balanceView.relay = true;
+            balanceView.needsKey = false;
+            balanceView.error = '';
+            relayBalance = await phoneBridgeCall('relayBalance');
+          } else {
+            balanceView.relay = false;
+          }
+        } else {
+          // 连接电脑端：先看当前 Key 类型，非官方 Key 走中转站自己的余额接口
+          let keyInfo = null;
+          try { keyInfo = await api('/api/deepseek-key'); } catch { /* 读不到状态时按余额接口结果判断 */ }
+          if (seq !== balanceSeq) return '';
+          if (keyInfo && keyInfo.configured && keyInfo.provider === 'relay') {
+            balanceView.relay = true;
+            balanceView.needsKey = false;
+            balanceView.error = '';
+            relayBalance = await api('/api/deepseek-relay/balance', { timeout: 25000 });
+          } else {
+            balanceView.relay = false;
+          }
+        }
+        if (balanceView.relay) {
+          if (seq !== balanceSeq) return '';
+          if (relayBalance && relayBalance.ok === true && relayBalance.display) {
+            result = relayBalance.display;
+            balanceView.status = 'ok';
+            balanceView.value = result;
+            if (btn) { btn.textContent = result; btn.title = '非官方余额 ' + result; }
+          } else if (relayBalance && relayBalance.unsupported) {
+            balanceView.status = 'relay';
+            balanceView.value = '非官方 Key · 不支持余额查询';
+            if (btn) { btn.textContent = '余额 --'; btn.title = '非官方 Key 不支持余额查询'; }
+          } else {
+            throw new Error((relayBalance && relayBalance.error) || '中转站余额查询失败');
+          }
+          return result;
+        }
         const data = await api('/api/balance' + (force ? '?refresh=1' : ''), { timeout: 25000 });
         if (seq !== balanceSeq) return '';
         if (!data || data.ok === false) {
@@ -764,7 +967,7 @@
         const raw = /未知接口/.test(e.message)
           ? '余额接口需要重启一次工作台客户端后生效'
           : e.message;
-        const msg = friendlyBalanceError(raw);
+        const msg = balanceView.relay ? (raw || '中转站余额查询失败，请稍后重试。') : friendlyBalanceError(raw);
         if (btn) {
           btn.textContent = '余额 --';
           btn.title = msg;
@@ -772,7 +975,7 @@
         balanceView.status = 'error';
         balanceView.value = '';
         balanceView.error = msg;
-        balanceView.needsKey = needsApiKeyError(raw);
+        balanceView.needsKey = !balanceView.relay && needsApiKeyError(raw);
       } finally {
         if (seq === balanceSeq) {
           balanceRequest = null;
@@ -788,7 +991,10 @@
 
   // ------------------------------------------------------------ 填写 DeepSeek API Key
 
-  const apiKeySheetState = { saving: false, onSaved: null, seq: 0 };
+  const apiKeySheetState = {
+    saving: false, onSaved: null, seq: 0,
+    kind: 'official', touchedKind: false, info: null, fetchingModels: false
+  };
 
   function setApiKeySheetStatus(message, kind) {
     const status = $('#apiKeySheetStatus');
@@ -803,27 +1009,80 @@
     if (!save) return;
     save.disabled = saving;
     save.textContent = saving ? '正在验证…' : '保存并验证';
-    for (const id of ['#apiKeySheetCancel', '#apiKeySheetClose', '#apiKeySheetInput', '#apiKeySheetShow']) {
+    for (const id of ['#apiKeySheetCancel', '#apiKeySheetClose', '#apiKeySheetInput', '#apiKeySheetShow',
+      '#apiKeySheetKindOfficial', '#apiKeySheetKindRelay', '#apiKeySheetBaseUrl', '#apiKeySheetModel', '#apiKeySheetFetchModels']) {
       const node = $(id);
-      if (node) node.disabled = saving;
+      if (node) node.disabled = saving || (id === '#apiKeySheetFetchModels' && apiKeySheetState.fetchingModels);
     }
+  }
+
+  function updateApiKeySheetHintText() {
+    const note = $('#apiKeySheetNote');
+    const input = $('#apiKeySheetInput');
+    if (!note || !input) return;
+    const info = apiKeySheetState.info;
+    const relay = apiKeySheetState.kind === 'relay';
+    const configured = !!(info && info.configured);
+    const currentRelay = configured && info.provider === 'relay';
+    const hint = configured && info.hint ? '（' + info.hint + '）' : '';
+    if (relay) {
+      if (currentRelay) {
+        note.textContent = '当前正在使用非官方 Key' + hint + '；修改地址/模型或粘贴新 Key 会保存并切换为当前使用，密钥只保存在本机。';
+        input.placeholder = '已保存' + hint + '，粘贴新 Key 添加并切换';
+      } else {
+        note.textContent = configured
+          ? '当前已保存官方 Key' + hint + '，粘贴非官方 Key 会添加并切换为当前使用；密钥只保存在本机。'
+          : '密钥只保存在本机；验证和调用时会发送给所填写的接口地址。';
+        input.placeholder = 'sk-...';
+      }
+    } else if (configured && !currentRelay) {
+      note.textContent = '当前已保存 DeepSeek API Key' + hint + '，粘贴新的 Key 会添加并切换为当前使用；密钥只保存在本机。';
+      input.placeholder = '已保存' + hint + '，粘贴新 Key 添加并切换';
+    } else if (currentRelay) {
+      note.textContent = '当前正在使用非官方 Key' + hint + '；粘贴官方 Key 会添加并切换为当前使用，密钥只保存在本机。';
+      input.placeholder = 'sk-...';
+    } else {
+      note.textContent = '密钥只保存在本机；验证和调用时会发送给 DeepSeek。';
+      input.placeholder = 'sk-...';
+    }
+  }
+
+  function setApiKeySheetKind(kind, opts = {}) {
+    const value = kind === 'relay' ? 'relay' : 'official';
+    apiKeySheetState.kind = value;
+    if (opts.user) {
+      apiKeySheetState.touchedKind = true;
+      setApiKeySheetStatus('', '');
+    }
+    for (const [id, active] of [['#apiKeySheetKindOfficial', value === 'official'], ['#apiKeySheetKindRelay', value === 'relay']]) {
+      const btn = $(id);
+      if (!btn) continue;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+    for (const [id, show] of [['#apiKeySheetOfficialBlock', value === 'official'],
+      ['#apiKeySheetRelayBlock', value === 'relay'], ['#apiKeySheetRelayFields', value === 'relay']]) {
+      const node = $(id);
+      if (node) node.hidden = !show;
+    }
+    updateApiKeySheetHintText();
   }
 
   async function refreshApiKeySheetHint() {
     const seq = apiKeySheetState.seq;
     try {
-      const info = await api('/api/deepseek-key');
+      const info = IS_PHONE_LOCAL ? phoneKeyInfo() : await api('/api/deepseek-key');
       if (seq !== apiKeySheetState.seq) return;
-      const note = $('#apiKeySheetNote');
-      const input = $('#apiKeySheetInput');
-      if (!note || !input) return;
-      if (info && info.configured) {
-        const hint = info.hint ? '（' + info.hint + '）' : '';
-        note.textContent = '当前已保存 DeepSeek API Key' + hint + '，粘贴新的 Key 会添加并切换为当前使用；密钥只保存在本机。';
-        input.placeholder = '已保存' + hint + '，粘贴新 Key 添加并切换';
+      apiKeySheetState.info = info || null;
+      // 当前正在使用非官方 Key：默认切到非官方页，并带出已保存的地址和模型
+      if (info && info.configured && info.provider === 'relay' && !apiKeySheetState.touchedKind && apiKeySheetState.kind !== 'relay') {
+        const baseInput = $('#apiKeySheetBaseUrl');
+        const modelInput = $('#apiKeySheetModel');
+        if (baseInput && !baseInput.value.trim() && info.baseUrl) baseInput.value = info.baseUrl;
+        if (modelInput && !modelInput.value.trim() && info.model) modelInput.value = info.model;
+        setApiKeySheetKind('relay');
       } else {
-        note.textContent = '密钥只保存在本机；验证和调用时会发送给 DeepSeek。';
-        input.placeholder = 'sk-...';
+        updateApiKeySheetHintText();
       }
     } catch { /* 读不到已保存状态时保留默认提示 */ }
   }
@@ -840,6 +1099,8 @@
 
   function openApiKeyEntry(opts = {}) {
     if (IS_PHONE_LOCAL) {
+      // 新版 App 与连接电脑端共用同一个网页添加弹窗；老版本 App 仍回退到原生配置窗口
+      if (phoneCanUseWebKeySheet()) { openApiKeySheet(opts); return; }
       if (openNativeApiKeySettings()) return;
       toast('请在 App 主页「设置 → API Key 与模型」中填写 DeepSeek API Key', 'err');
       return;
@@ -855,7 +1116,8 @@
       void loadBalance(true);
     }
     loadBoot().catch(() => {});
-    toast('API Key 已保存，可以开始使用了', '');
+    const info = phoneKeyInfo();
+    toast(info && info.provider === 'relay' ? '非官方 API Key 已保存，可以开始使用了' : 'API Key 已保存，可以开始使用了', '');
   };
 
   function openApiKeySheet(opts = {}) {
@@ -863,15 +1125,25 @@
     if (!sheet) return;
     apiKeySheetState.onSaved = typeof opts.onSaved === 'function' ? opts.onSaved : null;
     apiKeySheetState.seq++;
+    apiKeySheetState.touchedKind = false;
+    apiKeySheetState.info = null;
+    apiKeySheetState.fetchingModels = false;
     const input = $('#apiKeySheetInput');
     if (!input) return;
     input.value = '';
     input.type = 'password';
     input.placeholder = 'sk-...';
+    const baseInput = $('#apiKeySheetBaseUrl');
+    if (baseInput) baseInput.value = '';
+    const modelInput = $('#apiKeySheetModel');
+    if (modelInput) modelInput.value = '';
+    const modelList = $('#apiKeySheetModelList');
+    if (modelList) modelList.innerHTML = '';
+    const fetchBtn = $('#apiKeySheetFetchModels');
+    if (fetchBtn) fetchBtn.textContent = '获取模型';
     const show = $('#apiKeySheetShow');
     if (show) { show.setAttribute('aria-pressed', 'false'); show.textContent = '显示'; }
-    const note = $('#apiKeySheetNote');
-    if (note) note.textContent = '密钥只保存在本机；验证和调用时会发送给 DeepSeek。';
+    setApiKeySheetKind('official');
     setApiKeySheetSaving(false);
     setApiKeySheetStatus('', '');
     sheet.hidden = false;
@@ -883,13 +1155,80 @@
     if (!sheet || sheet.hidden) return;
     sheet.hidden = true;
     apiKeySheetState.onSaved = null;
+    apiKeySheetState.info = null;
     apiKeySheetState.seq++;
     const input = $('#apiKeySheetInput');
     if (input) input.value = '';
   }
 
+  async function fetchApiKeySheetModels() {
+    if (apiKeySheetState.saving || apiKeySheetState.fetchingModels) return;
+    const baseInput = $('#apiKeySheetBaseUrl');
+    const modelInput = $('#apiKeySheetModel');
+    const keyInput = $('#apiKeySheetInput');
+    const baseUrl = baseInput.value.trim();
+    const key = keyInput.value.trim();
+    if (!baseUrl) {
+      setApiKeySheetStatus('请先填写接口地址（Base URL）。', 'error');
+      try { baseInput.focus(); } catch { /* ignore */ }
+      return;
+    }
+    if (!key) {
+      setApiKeySheetStatus('请先填写 API Key，再获取模型。', 'error');
+      try { keyInput.focus(); } catch { /* ignore */ }
+      return;
+    }
+    apiKeySheetState.fetchingModels = true;
+    const btn = $('#apiKeySheetFetchModels');
+    if (btn) { btn.disabled = true; btn.textContent = '获取中…'; }
+    setApiKeySheetStatus('正在获取模型列表…', '');
+    try {
+      let data;
+      if (IS_PHONE_LOCAL) {
+        data = await phoneBridgeCall('fetchRelayModels', baseUrl, key);
+        if (!data || data.ok === false) throw new Error((data && (data.error || data.message)) || '获取模型列表失败，请手动填写模型 ID。');
+      } else {
+        data = await api('/api/deepseek-relay/models', { method: 'POST', body: JSON.stringify({ baseUrl, key }), timeout: 25000 });
+      }
+      const sheet = $('#apiKeySheet');
+      if (!sheet || sheet.hidden || apiKeySheetState.kind !== 'relay') return;
+      const models = Array.isArray(data && data.models) ? data.models.filter(m => typeof m === 'string' && m) : [];
+      const list = $('#apiKeySheetModelList');
+      if (list) {
+        list.innerHTML = '';
+        for (const id of models) {
+          const opt = document.createElement('option');
+          opt.value = id;
+          list.appendChild(opt);
+        }
+      }
+      if (!models.length) {
+        setApiKeySheetStatus('接口没有返回可用模型，请手动填写模型 ID。', 'error');
+        return;
+      }
+      let picked = '';
+      if (!modelInput.value.trim()) {
+        // 列表里有 deepseek-flash 时默认选它；只有一个模型时选那个
+        picked = models.find(m => m.toLowerCase() === 'deepseek-flash') || (models.length === 1 ? models[0] : '');
+        if (picked) modelInput.value = picked;
+      }
+      setApiKeySheetStatus(picked
+        ? '已获取 ' + models.length + ' 个模型，已默认选用 ' + picked + '。'
+        : '已获取 ' + models.length + ' 个模型，点击模型 ID 输入框选择。', 'ok');
+    } catch (e) {
+      const sheet = $('#apiKeySheet');
+      if (sheet && !sheet.hidden && apiKeySheetState.kind === 'relay') {
+        setApiKeySheetStatus(e.message || '获取模型列表失败，请手动填写模型 ID。', 'error');
+      }
+    } finally {
+      apiKeySheetState.fetchingModels = false;
+      if (btn) { btn.disabled = apiKeySheetState.saving; btn.textContent = '获取模型'; }
+    }
+  }
+
   async function submitApiKeySheet() {
     if (apiKeySheetState.saving) return;
+    const relay = apiKeySheetState.kind === 'relay';
     const input = $('#apiKeySheetInput');
     if (!input) return;
     const key = input.value.trim();
@@ -898,7 +1237,29 @@
       try { input.focus(); } catch { /* ignore */ }
       return;
     }
-    if (key.length > 512 || !/^sk-[A-Za-z0-9_-]{10,}$/.test(key)) {
+    let payload = { key };
+    if (relay) {
+      if (key.length > 512 || /[\s\u0000-\u001f\u007f]/.test(key)) {
+        setApiKeySheetStatus('Key 格式看起来不对：不能包含空格或换行。', 'error');
+        try { input.focus(); input.select(); } catch { /* ignore */ }
+        return;
+      }
+      const baseInput = $('#apiKeySheetBaseUrl');
+      const modelInput = $('#apiKeySheetModel');
+      const baseUrl = baseInput.value.trim();
+      const model = modelInput.value.trim();
+      if (!baseUrl) {
+        setApiKeySheetStatus('请填写接口地址（Base URL）。', 'error');
+        try { baseInput.focus(); } catch { /* ignore */ }
+        return;
+      }
+      if (!model) {
+        setApiKeySheetStatus('请填写模型 ID。', 'error');
+        try { modelInput.focus(); } catch { /* ignore */ }
+        return;
+      }
+      payload = { key, provider: 'relay', baseUrl, model };
+    } else if (key.length > 512 || !/^sk-[A-Za-z0-9_-]{10,}$/.test(key)) {
       setApiKeySheetStatus('Key 格式看起来不对，DeepSeek 的 Key 通常以 sk- 开头。', 'error');
       try { input.focus(); input.select(); } catch { /* ignore */ }
       return;
@@ -906,15 +1267,32 @@
     setApiKeySheetSaving(true);
     setApiKeySheetStatus('正在验证并保存…', '');
     try {
-      const data = await api('/api/deepseek-key', { method: 'POST', body: JSON.stringify({ key }), timeout: 50000 });
+      let data;
+      if (IS_PHONE_LOCAL) {
+        data = await phoneBridgeCall('saveApiKey', key,
+          relay ? 'relay' : 'official',
+          relay ? payload.baseUrl : '',
+          relay ? payload.model : '');
+        if (!data || data.ok === false) {
+          throw new Error((data && (data.message || data.error)) || '保存 API Key 失败，请稍后重试。');
+        }
+      } else {
+        data = await api('/api/deepseek-key', { method: 'POST', body: JSON.stringify(payload), timeout: 50000 });
+      }
       const onSaved = apiKeySheetState.onSaved;
-      const noBalance = !!(data && data.state === 'NoBalance');
+      const noBalance = !relay && !!(data && data.state === 'NoBalance');
       const balanceText = data && data.balance ? '（当前余额：' + data.balance + '）' : '';
       setApiKeySheetSaving(false);
       closeApiKeySheet();
-      toast(noBalance ? 'API Key 已保存，但账户余额不足，请先充值' + balanceText : 'API Key 已保存，可以开始使用了', noBalance ? 'err' : '');
+      toast(relay
+        ? '非官方 API Key 已保存，可以开始使用了'
+        : (noBalance ? 'API Key 已保存，但账户余额不足，请先充值' + balanceText : 'API Key 已保存，可以开始使用了'), noBalance ? 'err' : '');
       // 旧 Key 的余额查询可能还没回来：作废它，重新打开余额卡片时按新 Key 查询
       resetBalanceQuery();
+      if (IS_PHONE_LOCAL) {
+        void loadBalanceKeys(true);
+        void loadBalance(true);
+      }
       try { await loadBoot(); } catch { /* ignore */ }
       if (onSaved) { try { onSaved(data); } catch (e) { console.error(e); } }
     } catch (e) {
@@ -996,6 +1374,7 @@
     else if (top.id === 'mobileQuoteNote') closeMobileQuoteNote();
     else if (top.id === 'balancePopover') closeBalancePopover();
     else if (top.id === 'confirmKeySwitch') resolveKeySwitchConfirm(false);
+    else if (top.id === 'confirmKeyDelete') resolveKeyDeleteConfirm(false);
     else top.hidden = true;
     return true;
   }
@@ -13204,6 +13583,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (confirmKeySwitchSheet) confirmKeySwitchSheet.addEventListener('click', e => {
       if (e.target === confirmKeySwitchSheet) resolveKeySwitchConfirm(false);
     });
+    const cancelKeyDelete = $('#cancelKeyDelete');
+    if (cancelKeyDelete) cancelKeyDelete.onclick = () => resolveKeyDeleteConfirm(false);
+    const confirmKeyDeleteBtn = $('#confirmKeyDeleteBtn');
+    if (confirmKeyDeleteBtn) confirmKeyDeleteBtn.onclick = () => resolveKeyDeleteConfirm(true);
+    const confirmKeyDeleteSheet = $('#confirmKeyDelete');
+    if (confirmKeyDeleteSheet) confirmKeyDeleteSheet.addEventListener('click', e => {
+      if (e.target === confirmKeyDeleteSheet) resolveKeyDeleteConfirm(false);
+    });
     [['setMode', '权限模式'], ['setModel', '模型']].forEach(([id, title]) => {
       const btn = $('#' + id + 'Btn');
       if (btn) btn.onclick = () => pickSelectOption(id, title, () => {
@@ -13401,6 +13788,28 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       if (apiKeySheetCancel) apiKeySheetCancel.onclick = closeApiKeySheet;
       const apiKeySheetSave = $('#apiKeySheetSave');
       if (apiKeySheetSave) apiKeySheetSave.onclick = () => { void submitApiKeySheet(); };
+      const apiKeySheetKindOfficial = $('#apiKeySheetKindOfficial');
+      if (apiKeySheetKindOfficial) apiKeySheetKindOfficial.onclick = () => {
+        if (apiKeySheetState.kind !== 'official') setApiKeySheetKind('official', { user: true });
+      };
+      const apiKeySheetKindRelay = $('#apiKeySheetKindRelay');
+      if (apiKeySheetKindRelay) apiKeySheetKindRelay.onclick = () => {
+        if (apiKeySheetState.kind !== 'relay') setApiKeySheetKind('relay', { user: true });
+      };
+      const apiKeySheetFetchModels = $('#apiKeySheetFetchModels');
+      if (apiKeySheetFetchModels) apiKeySheetFetchModels.onclick = () => { void fetchApiKeySheetModels(); };
+      const apiKeySheetBaseUrl = $('#apiKeySheetBaseUrl');
+      if (apiKeySheetBaseUrl) apiKeySheetBaseUrl.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          const modelInput = $('#apiKeySheetModel');
+          if (modelInput) { try { modelInput.focus(); } catch { /* ignore */ } }
+        }
+      });
+      const apiKeySheetModelInput = $('#apiKeySheetModel');
+      if (apiKeySheetModelInput) apiKeySheetModelInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); void submitApiKeySheet(); }
+      });
       const apiKeySheetShow = $('#apiKeySheetShow');
       if (apiKeySheetShow) apiKeySheetShow.onclick = () => {
         const apiKeyInput = $('#apiKeySheetInput');

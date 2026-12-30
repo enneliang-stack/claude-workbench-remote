@@ -65,6 +65,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -1665,16 +1666,32 @@ public class MainActivity extends Activity {
         showPhoneConfigDialog(false, true);
     }
 
-    /** 手机本机页余额弹窗切换菜单：列出本机保存的 Key（只返回尾号和标识） */
+    /** 手机本机页余额弹窗切换菜单：列出本机保存的 Key（只返回尾号、类型和标识） */
     String listPhoneApiKeys() {
         if (!"phone".equals(mode)) return null;
         return LocalConfig.apiKeysJson(this);
+    }
+
+    /** 手机本机页当前 Key 的脱敏信息（类型、尾号、非官方地址/模型） */
+    String phoneApiKeyInfo() {
+        if (!"phone".equals(mode)) return null;
+        return LocalConfig.apiKeyInfoJson(this);
+    }
+
+    /** 手机本机页余额弹窗切换菜单：删除本机已保存的非当前 Key */
+    String deletePhoneApiKey(String id) {
+        if (!"phone".equals(mode)) return null;
+        String result = LocalConfig.deleteApiKey(this, id);
+        runOnUiThread(this::refreshHomeStatus);
+        return result;
     }
 
     /** 手机本机页余额弹窗切换菜单：切换当前 Key 并立即同步到正在运行的本机服务 */
     boolean switchPhoneApiKey(String id) {
         if (!"phone".equals(mode) || id == null || id.isEmpty()) return false;
         String previous = LocalConfig.activeKeyId(this);
+        String previousBase = LocalConfig.baseUrl(this);
+        String previousModel = LocalConfig.model(this);
         if (!LocalConfig.switchApiKey(this, id)) return false;
         if (id.equals(previous)) return true;
         try {
@@ -1682,7 +1699,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             LocalEngine.log(this, "切换 API Key 同步失败：" + e.getClass().getSimpleName());
             if (!previous.isEmpty()) {
-                LocalConfig.switchApiKey(this, previous);
+                LocalConfig.restoreActive(this, previous, previousBase, previousModel);
                 try {
                     if (phonePort > 0) LocalEngine.refreshPhoneSettings(this, phonePort);
                 } catch (Exception ignored) { /* 下次启动服务时会按配置重写 */ }
@@ -1693,51 +1710,426 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    private static boolean validBridgeCallback(String id) {
+        return id != null && id.matches("[A-Za-z0-9_-]{1,64}");
+    }
+
+    private void postPhoneBridgeResult(final String callbackId, final String json) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || webView == null || !"phone".equals(mode)) return;
+            String js = "window.__wbPhoneBridgeResult&&window.__wbPhoneBridgeResult("
+                + JSONObject.quote(callbackId) + "," + JSONObject.quote(json) + ");";
+            webView.evaluateJavascript(js, null);
+        });
+    }
+
+    /** 手机本机页的网页添加弹窗：异步验证并保存官方/非官方 Key，结果回传页面 */
+    boolean savePhoneApiKeyAsync(final String cbId, final String key, final String provider,
+                                 final String baseUrl, final String model) {
+        if (!"phone".equals(mode) || !validBridgeCallback(cbId)) return false;
+        final int port = phonePort;
+        new Thread(() -> {
+            JSONObject result;
+            try {
+                boolean relay = "relay".equals(provider);
+                String savedBase = "";
+                String savedModel = "";
+                if (relay) {
+                    String keyErr = PhoneKeyTools.relayKeyError(key);
+                    PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(baseUrl);
+                    PhoneKeyTools.TextCheck clean = PhoneKeyTools.cleanRelayModel(model);
+                    String err = !keyErr.isEmpty() ? keyErr : (!norm.error.isEmpty() ? norm.error : clean.error);
+                    if (!err.isEmpty()) {
+                        result = new JSONObject();
+                        result.put("ok", false);
+                        result.put("state", "Format");
+                        result.put("message", err);
+                    } else {
+                        savedBase = norm.value;
+                        savedModel = clean.value;
+                        result = PhoneKeyTools.probeRelayKey(savedBase, key.trim(), savedModel);
+                    }
+                } else {
+                    String keyErr = PhoneKeyTools.officialKeyError(key);
+                    if (!keyErr.isEmpty()) {
+                        result = new JSONObject();
+                        result.put("ok", false);
+                        result.put("state", "Format");
+                        result.put("message", keyErr);
+                    } else {
+                        result = PhoneKeyTools.testOfficialKey(key.trim());
+                    }
+                }
+                if (result.optBoolean("ok")) {
+                    LocalConfig.saveKey(this, key, relay ? "relay" : "official", savedBase, savedModel);
+                    if (port > 0) {
+                        try {
+                            LocalEngine.refreshPhoneSettings(this, port);
+                        } catch (Exception e) {
+                            LocalEngine.log(this, "手机端配置同步失败：" + e.getClass().getSimpleName());
+                        }
+                    }
+                    JSONObject info = new JSONObject(LocalConfig.apiKeyInfoJson(this));
+                    java.util.Iterator<String> names = info.keys();
+                    while (names.hasNext()) {
+                        String name = names.next();
+                        if (!result.has(name)) result.put(name, info.opt(name));
+                    }
+                    runOnUiThread(this::refreshHomeStatus);
+                }
+            } catch (Exception e) {
+                result = new JSONObject();
+                try {
+                    result.put("ok", false);
+                    result.put("state", "Failed");
+                    result.put("message", "保存 API Key 失败，请稍后重试。");
+                } catch (Exception ignored) {
+                }
+            }
+            postPhoneBridgeResult(cbId, result.toString());
+        }, "phone-key-save").start();
+        return true;
+    }
+
+    /** 手机本机页的「获取模型」：异步读取非官方接口 /v1/models */
+    boolean fetchPhoneRelayModelsAsync(final String cbId, final String baseUrl, final String key) {
+        if (!"phone".equals(mode) || !validBridgeCallback(cbId)) return false;
+        new Thread(() -> {
+            JSONObject result;
+            try {
+                String keyErr = PhoneKeyTools.relayKeyError(key);
+                PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(baseUrl);
+                if (!keyErr.isEmpty() || !norm.error.isEmpty()) {
+                    result = new JSONObject();
+                    result.put("ok", false);
+                    result.put("error", !keyErr.isEmpty() ? keyErr : norm.error);
+                } else {
+                    result = PhoneKeyTools.modelCatalog(norm.value, key.trim());
+                }
+            } catch (Exception e) {
+                result = new JSONObject();
+                try {
+                    result.put("ok", false);
+                    result.put("error", "获取模型列表失败，请手动填写模型 ID。");
+                } catch (Exception ignored) {
+                }
+            }
+            postPhoneBridgeResult(cbId, result.toString());
+        }, "phone-relay-models").start();
+        return true;
+    }
+
+    /** 手机本机页的非官方余额：异步读取当前非官方 Key 对应的中转站余额 */
+    boolean phoneRelayBalanceAsync(final String cbId) {
+        if (!"phone".equals(mode) || !validBridgeCallback(cbId)) return false;
+        final String base = LocalConfig.baseUrl(this);
+        final String key = LocalConfig.apiKey(this);
+        new Thread(() -> {
+            JSONObject result;
+            try {
+                if (key.isEmpty() || LocalConfig.isOfficialBase(base)) {
+                    result = new JSONObject();
+                    result.put("ok", false);
+                    result.put("error", "当前没有使用非官方 Key。");
+                } else {
+                    result = PhoneKeyTools.relayBalance(base, key);
+                }
+            } catch (Exception e) {
+                result = new JSONObject();
+                try {
+                    result.put("ok", false);
+                    result.put("error", "中转站余额查询失败，请稍后重试。");
+                } catch (Exception ignored) {
+                }
+            }
+            postPhoneBridgeResult(cbId, result.toString());
+        }, "phone-relay-balance").start();
+        return true;
+    }
+
+    private void setPhoneDialogStatus(TextView status, String message, int color) {
+        status.setTextColor(color);
+        status.setText(message == null ? "" : message);
+    }
+
     private void showPhoneConfigDialog(boolean thenInstall, boolean fromPage) {
+        final String currentKey = LocalConfig.apiKey(this);
+        final String currentBase = LocalConfig.baseUrl(this);
+        final String currentModel = LocalConfig.model(this);
+        final boolean startRelay = !LocalConfig.isOfficialBase(currentBase);
+
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(2), 0, dp(2), 0);
 
-        EditText key = edit("DeepSeek API Key（sk-…）", LocalConfig.apiKey(this), true);
-        box.addView(label("API Key"));
+        // 官方 Key / 非官方 Key 切换：与手机页（连接电脑端）保持一致
+        final boolean[] relayKind = { startRelay };
+        final boolean[] saving = { false };
+        final boolean[] fetching = { false };
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView[] tabs = new TextView[2];
+        for (int i = 0; i < 2; i++) {
+            TextView tab = text(i == 0 ? "官方 Key" : "非官方 Key", 12, MUTED);
+            tab.setTypeface(Typeface.DEFAULT_BOLD);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(0, dp(8), 0, dp(8));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            if (i > 0) lp.leftMargin = dp(6);
+            tabRow.addView(tab, lp);
+            tabs[i] = tab;
+        }
+        box.addView(tabRow);
+
+        LinearLayout officialBlock = new LinearLayout(this);
+        officialBlock.setOrientation(LinearLayout.VERTICAL);
+        TextView officialNote = text("在 DeepSeek 开放平台创建 API Key：登录后点左侧「API keys」→「创建 API key」，复制以 sk- 开头的一整串字符，粘贴到下面。", 11, MUTED);
+        officialNote.setLineSpacing(dp(2), 1f);
+        officialBlock.addView(officialNote);
+        officialBlock.addView(linkLine("还没有 API Key？点此获取：", "https://platform.deepseek.com/api_keys", 6));
+        box.addView(officialBlock, marginTop(dp(8)));
+
+        TextView relayNote = text("填写中转站等非官方接口的 API Key。接口需兼容 Anthropic Messages（Claude Code）协议；保存后会验证并切换当前用户的 Claude Code 到该接口。", 11, MUTED);
+        relayNote.setLineSpacing(dp(2), 1f);
+        box.addView(relayNote, marginTop(dp(8)));
+
+        box.addView(label("API Key"), marginTop(dp(10)));
+        final EditText key = edit("sk-...", currentKey, true);
         box.addView(key, marginTop(dp(5)));
+        String currentHint = currentKey.length() >= 8 ? "尾号 " + currentKey.substring(currentKey.length() - 4) : "";
+        TextView keyHint = text(currentHint.isEmpty()
+                ? "密钥只保存在本机。"
+                : "当前已保存 Key（" + currentHint + "）；粘贴新 Key 会添加并切换为当前使用，旧 Key 可在余额弹窗的切换按钮里切回。",
+            11, MUTED);
+        box.addView(keyHint, marginTop(dp(4)));
 
-        box.addView(linkLine("还没有 API Key？点此获取：",
-            "https://platform.deepseek.com/api_keys", 6));
-        box.addView(text("粘贴新的 Key 保存后会添加并切换为当前使用；旧 Key 仍保留，可在余额弹窗的切换按钮里切回。",
-            11, MUTED), marginTop(dp(4)));
+        LinearLayout relayFields = new LinearLayout(this);
+        relayFields.setOrientation(LinearLayout.VERTICAL);
+        relayFields.addView(label("接口地址（Base URL）"), marginTop(dp(8)));
+        final EditText base = edit("https://example.com", startRelay ? currentBase : "", false);
+        relayFields.addView(base, marginTop(dp(5)));
+        relayFields.addView(text("填到域名或路径前缀即可，不要带 /v1；实际请求「地址 + /v1/messages」。", 11, FAINT), marginTop(dp(4)));
+        relayFields.addView(label("模型 ID"), marginTop(dp(10)));
+        LinearLayout modelRow = new LinearLayout(this);
+        modelRow.setOrientation(LinearLayout.HORIZONTAL);
+        final EditText model = edit("例如 deepseek-flash", startRelay ? currentModel : "", false);
+        modelRow.addView(model, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        final TextView fetchBtn = text("获取模型", 12, ORANGE);
+        fetchBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        fetchBtn.setGravity(Gravity.CENTER);
+        fetchBtn.setPadding(dp(10), dp(8), dp(10), dp(8));
+        fetchBtn.setBackground(rounded(SUBTLE_BG, STROKE, 8));
+        LinearLayout.LayoutParams fetchLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        fetchLp.leftMargin = dp(6);
+        modelRow.addView(fetchBtn, fetchLp);
+        relayFields.addView(modelRow, marginTop(dp(5)));
+        box.addView(relayFields, marginTop(dp(2)));
 
-        EditText base = edit("Base URL", LocalConfig.baseUrl(this), false);
-        base.setText(LocalConfig.baseUrl(this));
-        box.addView(label("Base URL"));
-        box.addView(base, marginTop(dp(5)));
+        final TextView status = text("", 11, MUTED);
+        status.setLineSpacing(dp(2), 1f);
+        box.addView(status, marginTop(dp(8)));
 
-        EditText model = edit("模型", LocalConfig.model(this), false);
-        model.setText(LocalConfig.model(this));
-        box.addView(label("模型"));
-        box.addView(model, marginTop(dp(5)));
+        final Runnable renderKind = () -> {
+            boolean relay = relayKind[0];
+            tabs[0].setTextColor(relay ? MUTED : ORANGE);
+            tabs[0].setBackground(rounded(relay ? CARD : SUBTLE_BG, relay ? STROKE : ORANGE, 9));
+            tabs[1].setTextColor(relay ? ORANGE : MUTED);
+            tabs[1].setBackground(rounded(relay ? SUBTLE_BG : CARD, relay ? ORANGE : STROKE, 9));
+            officialBlock.setVisibility(relay ? View.GONE : View.VISIBLE);
+            relayNote.setVisibility(relay ? View.VISIBLE : View.GONE);
+            relayFields.setVisibility(relay ? View.VISIBLE : View.GONE);
+        };
+        tabs[0].setOnClickListener(v -> {
+            if (saving[0] || fetching[0]) return;
+            relayKind[0] = false;
+            renderKind.run();
+            setPhoneDialogStatus(status, "", MUTED);
+        });
+        tabs[1].setOnClickListener(v -> {
+            if (saving[0] || fetching[0]) return;
+            relayKind[0] = true;
+            renderKind.run();
+            setPhoneDialogStatus(status, "", MUTED);
+        });
+        renderKind.run();
 
-        box.addView(text("默认接 DeepSeek 的 Anthropic 兼容接口；模型名可填 deepseek-flash[1m]。",
-            11, MUTED), marginTop(dp(8)));
+        fetchBtn.setOnClickListener(v -> {
+            if (saving[0] || fetching[0]) return;
+            final String k = key.getText().toString().trim();
+            final String b = base.getText().toString().trim();
+            if (b.isEmpty()) {
+                setPhoneDialogStatus(status, "请先填写接口地址（Base URL）。", RED);
+                base.requestFocus();
+                return;
+            }
+            if (k.isEmpty()) {
+                setPhoneDialogStatus(status, "请先填写 API Key，再获取模型。", RED);
+                key.requestFocus();
+                return;
+            }
+            String keyErr = PhoneKeyTools.relayKeyError(k);
+            if (!keyErr.isEmpty()) {
+                setPhoneDialogStatus(status, keyErr, RED);
+                key.requestFocus();
+                return;
+            }
+            PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(b);
+            if (!norm.error.isEmpty()) {
+                setPhoneDialogStatus(status, norm.error, RED);
+                base.requestFocus();
+                return;
+            }
+            fetching[0] = true;
+            fetchBtn.setEnabled(false);
+            fetchBtn.setAlpha(0.55f);
+            setPhoneDialogStatus(status, "正在获取模型列表…", MUTED);
+            final String baseUrl = norm.value;
+            new Thread(() -> {
+                final JSONObject result = PhoneKeyTools.modelCatalog(baseUrl, k);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    fetching[0] = false;
+                    fetchBtn.setEnabled(true);
+                    fetchBtn.setAlpha(1f);
+                    if (!result.optBoolean("ok")) {
+                        setPhoneDialogStatus(status, result.optString("error", "获取模型列表失败，请手动填写模型 ID。"), RED);
+                        return;
+                    }
+                    JSONArray models = result.optJSONArray("models");
+                    int count = models == null ? 0 : models.length();
+                    if (count == 0) {
+                        setPhoneDialogStatus(status, "接口没有返回可用模型，请手动填写模型 ID。", RED);
+                        return;
+                    }
+                    String picked = "";
+                    if (model.getText().toString().trim().isEmpty()) {
+                        for (int i = 0; i < count; i++) {
+                            String id = models.optString(i, "");
+                            if ("deepseek-flash".equalsIgnoreCase(id)) {
+                                picked = id;
+                                break;
+                            }
+                        }
+                        if (picked.isEmpty() && count == 1) picked = models.optString(0, "");
+                        if (!picked.isEmpty()) model.setText(picked);
+                    }
+                    if (!picked.isEmpty()) {
+                        setPhoneDialogStatus(status, "已获取 " + count + " 个模型，已默认选用 " + picked + "。", GREEN);
+                    } else {
+                        StringBuilder names = new StringBuilder();
+                        for (int i = 0; i < count && i < 6; i++) {
+                            if (i > 0) names.append('、');
+                            names.append(models.optString(i, ""));
+                        }
+                        if (count > 6) names.append(" 等");
+                        setPhoneDialogStatus(status, "已获取 " + count + " 个模型：" + names + "，请填写模型 ID。", GREEN);
+                    }
+                });
+            }, "phone-relay-models").start();
+        });
 
-        showDarkDialog("手机端配置", "DeepSeek 地址、Key 和默认模型", box,
+        showDarkDialog("手机端配置", "官方 Key / 非官方 Key（与手机页一致）", box,
             "保存", d -> {
-                String k = key.getText().toString().trim();
+                if (saving[0]) return false;
+                final String k = key.getText().toString().trim();
                 if (k.isEmpty()) {
-                    key.setError("请填写 API Key");
+                    setPhoneDialogStatus(status, "请先粘贴 API Key。", RED);
+                    key.requestFocus();
                     return false;
                 }
-                LocalConfig.save(this, k, base.getText().toString(), model.getText().toString(),
-                    LocalConfig.effort(this));
-                refreshHomeStatus();
-                if (thenInstall) {
-                    handler.post(this::showInstallDialog);
-                } else if (fromPage) {
-                    applyPhoneConfigFromPage();
+                final boolean relay = relayKind[0];
+                final String sendBase;
+                final String sendModel;
+                if (relay) {
+                    String keyErr = PhoneKeyTools.relayKeyError(k);
+                    if (!keyErr.isEmpty()) {
+                        setPhoneDialogStatus(status, keyErr, RED);
+                        key.requestFocus();
+                        return false;
+                    }
+                    PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(base.getText().toString());
+                    if (!norm.error.isEmpty()) {
+                        setPhoneDialogStatus(status, norm.error, RED);
+                        base.requestFocus();
+                        return false;
+                    }
+                    PhoneKeyTools.TextCheck clean = PhoneKeyTools.cleanRelayModel(model.getText().toString());
+                    if (!clean.error.isEmpty()) {
+                        setPhoneDialogStatus(status, clean.error, RED);
+                        model.requestFocus();
+                        return false;
+                    }
+                    sendBase = norm.value;
+                    sendModel = clean.value;
                 } else {
-                    Toast.makeText(this, "已保存，重新进入手机端后生效", Toast.LENGTH_LONG).show();
+                    String keyErr = PhoneKeyTools.officialKeyError(k);
+                    if (!keyErr.isEmpty()) {
+                        setPhoneDialogStatus(status, keyErr, RED);
+                        key.requestFocus();
+                        return false;
+                    }
+                    sendBase = "";
+                    sendModel = "";
                 }
-                return true;
+                saving[0] = true;
+                setPhoneDialogStatus(status, "正在验证并保存…", MUTED);
+                new Thread(() -> {
+                    JSONObject result;
+                    try {
+                        result = relay ? PhoneKeyTools.probeRelayKey(sendBase, k, sendModel) : PhoneKeyTools.testOfficialKey(k);
+                    } catch (Exception e) {
+                        result = new JSONObject();
+                        try {
+                            result.put("ok", false);
+                            result.put("message", "保存 API Key 失败，请稍后重试。");
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    final boolean ok = result.optBoolean("ok");
+                    if (ok) {
+                        LocalConfig.saveKey(MainActivity.this, k, relay ? "relay" : "official", sendBase, sendModel);
+                    }
+                    final String message = result.optString("message",
+                        result.optString("error", "保存 API Key 失败，请稍后重试。"));
+                    final String resultState = result.optString("state", "");
+                    final String resultBalance = result.optString("balance", "");
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        saving[0] = false;
+                        if (!ok) {
+                            setPhoneDialogStatus(status, message, RED);
+                            return;
+                        }
+                        d.dismiss();
+                        refreshHomeStatus();
+                        if (thenInstall) {
+                            handler.post(MainActivity.this::showInstallDialog);
+                        } else if (fromPage) {
+                            applyPhoneConfigFromPage();
+                        } else {
+                            int port = phonePort;
+                            if (port > 0) {
+                                new Thread(() -> {
+                                    try {
+                                        LocalEngine.refreshPhoneSettings(MainActivity.this, port);
+                                    } catch (Exception e) {
+                                        LocalEngine.log(MainActivity.this, "手机端配置同步失败：" + e.getClass().getSimpleName());
+                                    }
+                                }, "phone-config-apply").start();
+                            }
+                            boolean noBalance = !relay && "NoBalance".equals(resultState);
+                            String done;
+                            if (relay) done = "非官方 API Key 已保存，可以开始使用了";
+                            else if (noBalance) done = "API Key 已保存，但账户余额不足，请先充值"
+                                + (resultBalance.isEmpty() ? "" : "（当前余额：" + resultBalance + "）");
+                            else done = "API Key 已保存，可以开始使用了";
+                            Toast.makeText(MainActivity.this, done,
+                                noBalance ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }, "phone-key-save-dialog").start();
+                return false;
             },
             "取消", d -> true,
             null, null, MUTED, false, 0);
@@ -1762,7 +2154,9 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (ok) {
-                    Toast.makeText(this, "API Key 已保存，可以开始使用了", Toast.LENGTH_SHORT).show();
+                    String done = LocalConfig.isOfficialBase(LocalConfig.baseUrl(this))
+                        ? "API Key 已保存，可以开始使用了" : "非官方 API Key 已保存，可以开始使用了";
+                    Toast.makeText(this, done, Toast.LENGTH_SHORT).show();
                     if (webView != null && "phone".equals(mode)) {
                         webView.evaluateJavascript("window.__wbApiKeySaved&&window.__wbApiKeySaved()", null);
                     }

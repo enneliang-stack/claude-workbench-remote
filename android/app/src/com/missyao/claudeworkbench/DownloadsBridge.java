@@ -97,6 +97,31 @@ public class DownloadsBridge {
         return activity.switchPhoneApiKey(id);
     }
 
+    /** 手机本机模式：当前 Key 的脱敏信息（类型、尾号、非官方地址/模型） */
+    public String apiKeyInfo() {
+        return activity.phoneApiKeyInfo();
+    }
+
+    /** 手机本机模式：删除本机已保存的非当前 Key */
+    public String deleteApiKey(String id) {
+        return activity.deletePhoneApiKey(id);
+    }
+
+    /** 手机本机模式：异步验证并保存 Key，结果通过 __wbPhoneBridgeResult 回传 */
+    public boolean saveApiKey(String callbackId, String key, String provider, String baseUrl, String model) {
+        return activity.savePhoneApiKeyAsync(callbackId, key, provider, baseUrl, model);
+    }
+
+    /** 手机本机模式：异步获取非官方接口模型列表 */
+    public boolean fetchRelayModels(String callbackId, String baseUrl, String key) {
+        return activity.fetchPhoneRelayModelsAsync(callbackId, baseUrl, key);
+    }
+
+    /** 手机本机模式：异步查询非官方接口余额 */
+    public boolean relayBalance(String callbackId) {
+        return activity.phoneRelayBalanceAsync(callbackId);
+    }
+
     /** App 内远程电脑页的「重连」：让原生重新探测地址并重建 WebView。 */
     public boolean reconnectPc() {
         return activity.reconnectPcFromPage();

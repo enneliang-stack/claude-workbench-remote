@@ -17,10 +17,14 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardCopyOption;
+import java.net.URL;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 
@@ -80,11 +84,31 @@ public final class LocalConfig {
         return !apiKey(c).isEmpty();
     }
 
+    private static void put(JSONObject o, String name, Object value) {
+        try {
+            o.put(name, value);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 与电脑端一致：deepseek.com 及其子域名视为官方接口。 */
+    public static boolean isOfficialBase(String base) {
+        try {
+            URL u = new URL(String.valueOf(base == null ? "" : base).trim());
+            String host = u.getHost();
+            if (host == null) return false;
+            host = host.toLowerCase(Locale.ROOT);
+            return host.equals("deepseek.com") || host.endsWith(".deepseek.com");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** 与电脑端一致：Key 标识取 SHA-256 前 12 位，界面只看到尾号，不把完整 Key 发回页面。 */
-    private static String keyId(String key) {
+    private static String sha12(String text) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] hash = md.digest(key.getBytes(StandardCharsets.UTF_8));
+            byte[] hash = md.digest(text.getBytes(StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder(12);
             for (int i = 0; i < 6; i++) {
                 int v = hash[i] & 0xff;
@@ -96,111 +120,351 @@ public final class LocalConfig {
         }
     }
 
+    private static String keyId(String key) {
+        return sha12(key);
+    }
+
+    private static String keyId(String key, String baseUrl) {
+        return baseUrl == null || baseUrl.isEmpty() ? sha12(key) : sha12(baseUrl + "\0" + key);
+    }
+
     private static String keyHint(String key) {
         return key.length() >= 8 ? "尾号 " + key.substring(key.length() - 4) : "";
     }
 
-    /** 本机保存过的 Key（最新在前），并把当前 api_key 自动补进列表（升级前保存的旧 Key）。 */
-    private static JSONArray savedKeys(SharedPreferences p) {
-        JSONArray out = new JSONArray();
-        Set<String> seen = new HashSet<>();
+    /** 一条已保存的 Key：官方 Key 沿用默认地址和当前官方模型；非官方 Key 记录自己的接口地址与模型。 */
+    private static final class KeyEntry {
+        final String key;
+        final String provider;
+        final String baseUrl;
+        final String model;
+
+        KeyEntry(String key, String provider, String baseUrl, String model) {
+            this.key = key;
+            this.provider = provider;
+            this.baseUrl = baseUrl;
+            this.model = model;
+        }
+
+        boolean relay() {
+            return "relay".equals(provider);
+        }
+
+        String id() {
+            return relay() ? keyId(key, baseUrl) : keyId(key);
+        }
+    }
+
+    private static KeyEntry currentEntry(String key, String base, String model) {
+        String cleanKey = key == null ? "" : key.trim();
+        if (cleanKey.isEmpty() || cleanKey.length() > 512 || PhoneKeyTools.containsSpaceOrControl(cleanKey)) return null;
+        String b = base == null ? "" : base.trim();
+        String m = model == null ? "" : model.trim();
+        if (b.isEmpty()) b = DEFAULT_BASE_URL;
+        if (m.isEmpty()) m = DEFAULT_MODEL;
+        if (isOfficialBase(b)) return new KeyEntry(cleanKey, "official", DEFAULT_BASE_URL, "");
+        PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(b);
+        if (norm.error.isEmpty() && m.length() <= 200 && !PhoneKeyTools.containsSpaceOrControl(m)) {
+            return new KeyEntry(cleanKey, "relay", norm.value, m);
+        }
+        return new KeyEntry(cleanKey, "official", DEFAULT_BASE_URL, "");
+    }
+
+    private static List<KeyEntry> savedEntries(SharedPreferences p) {
+        String currentKey = p.getString("api_key", "").trim();
+        String currentBase = p.getString("base_url", DEFAULT_BASE_URL).trim();
+        String currentModel = p.getString("model", DEFAULT_MODEL).trim();
+        if (currentBase.isEmpty()) currentBase = DEFAULT_BASE_URL;
+        if (currentModel.isEmpty()) currentModel = DEFAULT_MODEL;
+        KeyEntry active = currentEntry(currentKey, currentBase, currentModel);
+        LinkedHashMap<String, KeyEntry> map = new LinkedHashMap<>();
         try {
             JSONArray stored = new JSONArray(p.getString("api_keys", "[]"));
-            for (int i = 0; i < stored.length() && out.length() < MAX_KEYS; i++) {
-                String key = stored.optString(i, "").trim();
-                if (key.isEmpty()) continue;
-                String id = keyId(key);
-                if (id.isEmpty() || seen.contains(id)) continue;
-                out.put(key);
-                seen.add(id);
+            for (int i = 0; i < stored.length() && map.size() < MAX_KEYS; i++) {
+                Object item = stored.opt(i);
+                String key = "";
+                String provider = "official";
+                String base = "";
+                String model = "";
+                if (item instanceof JSONObject) {
+                    JSONObject o = (JSONObject) item;
+                    key = o.optString("key", "").trim();
+                    if ("relay".equals(o.optString("provider", ""))) {
+                        provider = "relay";
+                        base = o.optString("baseUrl", "").trim();
+                        model = o.optString("model", "").trim();
+                    }
+                } else if (item instanceof String) {
+                    String legacy = ((String) item).trim();
+                    if (legacy.isEmpty()) continue;
+                    if (active != null && legacy.equals(active.key)) {
+                        key = active.key;
+                        provider = active.provider;
+                        base = active.baseUrl;
+                        model = active.model;
+                    } else {
+                        key = legacy;
+                    }
+                } else {
+                    continue;
+                }
+                if (key.isEmpty() || key.length() > 512 || PhoneKeyTools.containsSpaceOrControl(key)) continue;
+                KeyEntry entry;
+                if ("relay".equals(provider)) {
+                    PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(base);
+                    PhoneKeyTools.TextCheck clean = PhoneKeyTools.cleanRelayModel(model);
+                    if (!norm.error.isEmpty() || !clean.error.isEmpty()) continue;
+                    entry = new KeyEntry(key, "relay", norm.value, clean.value);
+                } else {
+                    entry = new KeyEntry(key, "official", DEFAULT_BASE_URL, "");
+                }
+                String id = entry.id();
+                if (!id.isEmpty() && !map.containsKey(id)) map.put(id, entry);
             }
-        } catch (Exception e) { /* 损坏的列表按空处理，仍会补入当前 Key */ }
-        String active = p.getString("api_key", "").trim();
-        String activeId = active.isEmpty() ? "" : keyId(active);
-        if (!activeId.isEmpty() && !seen.contains(activeId)) {
-            JSONArray next = new JSONArray();
-            next.put(active);
-            for (int i = 0; i < out.length() && i < MAX_KEYS - 1; i++) next.put(out.optString(i));
-            out = next;
+        } catch (Exception ignored) { /* 损坏的列表按空处理，仍会补入当前 Key */ }
+        if (active != null) {
+            String activeId = active.id();
+            if (!activeId.isEmpty() && !map.containsKey(activeId)) {
+                LinkedHashMap<String, KeyEntry> next = new LinkedHashMap<>();
+                next.put(activeId, active);
+                for (Map.Entry<String, KeyEntry> e : map.entrySet()) {
+                    if (next.size() >= MAX_KEYS) break;
+                    if (!next.containsKey(e.getKey())) next.put(e.getKey(), e.getValue());
+                }
+                return new ArrayList<>(next.values());
+            }
         }
-        return out;
+        return new ArrayList<>(map.values());
+    }
+
+    private static JSONArray entriesJson(List<KeyEntry> entries) {
+        JSONArray arr = new JSONArray();
+        for (KeyEntry entry : entries) {
+            JSONObject o = new JSONObject();
+            put(o, "key", entry.key);
+            put(o, "provider", entry.relay() ? "relay" : "official");
+            if (entry.relay()) {
+                put(o, "baseUrl", entry.baseUrl);
+                put(o, "model", entry.model);
+            }
+            arr.put(o);
+        }
+        return arr;
+    }
+
+    /** 当前 Key 的脱敏信息：只返回尾号、类型；非官方 Key 附带接口地址与模型。 */
+    public static synchronized String apiKeyInfoJson(Context c) {
+        JSONObject root = new JSONObject();
+        put(root, "ok", true);
+        String key = apiKey(c);
+        if (key.isEmpty()) {
+            put(root, "configured", false);
+            put(root, "hint", "");
+            put(root, "provider", "");
+            return root.toString();
+        }
+        String base = baseUrl(c);
+        String model = model(c);
+        boolean official = isOfficialBase(base);
+        put(root, "configured", true);
+        put(root, "hint", keyHint(key));
+        put(root, "provider", official ? "official" : "relay");
+        if (!official) {
+            PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(base);
+            put(root, "baseUrl", norm.error.isEmpty() ? norm.value : base);
+            put(root, "model", model);
+        }
+        return root.toString();
     }
 
     public static String activeKeyId(Context c) {
         String key = apiKey(c);
-        return key.isEmpty() ? "" : keyId(key);
+        if (key.isEmpty()) return "";
+        KeyEntry current = currentEntry(key, baseUrl(c), model(c));
+        return current == null ? "" : current.id();
     }
 
-    /** 余额弹窗切换菜单使用的列表（JSON 字符串）：只含 id、尾号提示和是否为当前 Key。 */
+    /** 余额弹窗切换菜单使用的列表（JSON 字符串）：只含 id、尾号、类型和是否为当前 Key，不含完整密钥。 */
     public static synchronized String apiKeysJson(Context c) {
         SharedPreferences p = prefs(c);
-        JSONArray keys = savedKeys(p);
-        String active = p.getString("api_key", "").trim();
-        String activeId = active.isEmpty() ? "" : keyId(active);
-        try {
-            JSONObject root = new JSONObject();
-            JSONArray list = new JSONArray();
-            for (int i = 0; i < keys.length(); i++) {
-                String key = keys.optString(i, "");
-                String id = keyId(key);
-                JSONObject item = new JSONObject();
-                item.put("id", id);
-                item.put("hint", keyHint(key));
-                item.put("active", id.equals(activeId));
-                list.put(item);
+        List<KeyEntry> entries = savedEntries(p);
+        String activeId = activeKeyId(c);
+        JSONObject root = new JSONObject();
+        JSONArray list = new JSONArray();
+        for (KeyEntry entry : entries) {
+            String id = entry.id();
+            JSONObject item = new JSONObject();
+            put(item, "id", id);
+            put(item, "hint", keyHint(entry.key));
+            put(item, "active", !activeId.isEmpty() && id.equals(activeId));
+            put(item, "provider", entry.relay() ? "relay" : "official");
+            if (entry.relay()) {
+                put(item, "baseUrl", entry.baseUrl);
+                put(item, "model", entry.model);
             }
-            root.put("activeId", activeId);
-            root.put("keys", list);
-            return root.toString();
-        } catch (JSONException e) {
-            return null;
+            list.put(item);
         }
+        put(root, "activeId", activeId);
+        put(root, "keys", list);
+        return root.toString();
     }
 
-    /** 切换当前 Key；只接受本机已保存的 Key 标识，返回是否成功。 */
+    /** 切换当前 Key：恢复该 Key 对应的接口地址与模型（官方 Key 保留当前官方模型）；只接受本机已保存的标识。 */
     public static synchronized boolean switchApiKey(Context c, String id) {
         if (id == null || id.isEmpty()) return false;
         SharedPreferences p = prefs(c);
-        JSONArray keys = savedKeys(p);
-        String current = p.getString("api_key", "").trim();
-        for (int i = 0; i < keys.length(); i++) {
-            String key = keys.optString(i, "").trim();
-            if (!id.equals(keyId(key))) continue;
-            if (key.equals(current)) return true;
-            p.edit().putString("api_key", key).putString("api_keys", keys.toString()).apply();
-            settingsRevision++;
+        List<KeyEntry> entries = savedEntries(p);
+        KeyEntry target = null;
+        for (KeyEntry entry : entries) {
+            if (id.equals(entry.id())) {
+                target = entry;
+                break;
+            }
+        }
+        if (target == null) return false;
+        String currentKey = p.getString("api_key", "").trim();
+        String currentBase = baseUrl(c);
+        String currentModel = model(c);
+        String newBase;
+        String newModel;
+        if (target.relay()) {
+            newBase = target.baseUrl;
+            newModel = target.model;
+        } else {
+            newBase = DEFAULT_BASE_URL;
+            newModel = isOfficialBase(currentBase) && !currentModel.isEmpty() ? currentModel : DEFAULT_MODEL;
+        }
+        if (currentKey.equals(target.key) && currentBase.equals(newBase) && currentModel.equals(newModel)) {
             return true;
         }
-        return false;
+        p.edit()
+            .putString("api_key", target.key)
+            .putString("base_url", newBase)
+            .putString("model", newModel)
+            .putString("api_keys", entriesJson(entries).toString())
+            .apply();
+        settingsRevision++;
+        return true;
     }
 
-    public static synchronized void save(Context c, String apiKey, String baseUrl, String model, String effort) {
+    /** 切换同步失败时把配置恢复到切换前的 Key/地址/模型。 */
+    public static synchronized boolean restoreActive(Context c, String id, String baseUrl, String model) {
+        if (id == null || id.isEmpty()) return false;
+        SharedPreferences p = prefs(c);
+        List<KeyEntry> entries = savedEntries(p);
+        KeyEntry target = null;
+        for (KeyEntry entry : entries) {
+            if (id.equals(entry.id())) {
+                target = entry;
+                break;
+            }
+        }
+        if (target == null) return false;
+        String b = baseUrl == null || baseUrl.trim().isEmpty() ? DEFAULT_BASE_URL : baseUrl.trim();
+        String m = model == null || model.trim().isEmpty() ? DEFAULT_MODEL : model.trim();
+        p.edit()
+            .putString("api_key", target.key)
+            .putString("base_url", b)
+            .putString("model", m)
+            .putString("api_keys", entriesJson(entries).toString())
+            .apply();
+        settingsRevision++;
+        return true;
+    }
+
+    /** 保存并切换到新 Key；官方 Key 使用官方地址和默认模型（当前已是官方接口时保留自定义官方模型）。 */
+    public static synchronized void saveKey(Context c, String apiKey, String provider, String baseUrl,
+                                            String model, String effort) {
         SharedPreferences p = prefs(c);
         String cleanKey = apiKey == null ? "" : apiKey.trim();
-        // 粘贴新 Key 时排在列表最前并设为当前使用，旧 Key 继续保留以便随时切回。
-        JSONArray keys = new JSONArray();
-        Set<String> seen = new HashSet<>();
-        if (!cleanKey.isEmpty()) {
-            keys.put(cleanKey);
-            seen.add(keyId(cleanKey));
+        String curBase = baseUrl(c);
+        String curModel = model(c);
+        String eff = effort == null || effort.trim().isEmpty() ? effort(c) : effort.trim();
+        String prov;
+        String newBase;
+        String newModel;
+        if ("relay".equals(provider)) {
+            PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(baseUrl);
+            PhoneKeyTools.TextCheck clean = PhoneKeyTools.cleanRelayModel(model);
+            if (norm.error.isEmpty() && clean.error.isEmpty()) {
+                prov = "relay";
+                newBase = norm.value;
+                newModel = clean.value;
+            } else {
+                prov = "official";
+                newBase = DEFAULT_BASE_URL;
+                newModel = DEFAULT_MODEL;
+            }
+        } else {
+            prov = "official";
+            newBase = DEFAULT_BASE_URL;
+            newModel = isOfficialBase(curBase) && !curModel.isEmpty() ? curModel : DEFAULT_MODEL;
         }
-        JSONArray previous = savedKeys(p);
-        for (int i = 0; i < previous.length() && keys.length() < MAX_KEYS; i++) {
-            String key = previous.optString(i, "").trim();
-            if (key.isEmpty()) continue;
-            String id = keyId(key);
-            if (id.isEmpty() || seen.contains(id)) continue;
-            keys.put(key);
-            seen.add(id);
+        KeyEntry entry = new KeyEntry(cleanKey, prov, newBase, newModel);
+        List<KeyEntry> previous = savedEntries(p);
+        List<KeyEntry> next = new ArrayList<>();
+        if (!cleanKey.isEmpty()) next.add(entry);
+        String newId = entry.id();
+        for (KeyEntry old : previous) {
+            if (next.size() >= MAX_KEYS) break;
+            if (!newId.isEmpty() && newId.equals(old.id())) continue;
+            boolean duplicate = false;
+            for (KeyEntry kept : next) {
+                if (kept.id().equals(old.id())) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) next.add(old);
         }
         p.edit()
             .putString("api_key", cleanKey)
-            .putString("api_keys", keys.toString())
-            .putString("base_url", baseUrl == null ? DEFAULT_BASE_URL : baseUrl.trim())
-            .putString("model", model == null ? DEFAULT_MODEL : model.trim())
-            .putString("effort", effort == null ? "" : effort.trim())
+            .putString("api_keys", entriesJson(next).toString())
+            .putString("base_url", newBase)
+            .putString("model", newModel)
+            .putString("effort", eff)
             .apply();
         settingsRevision++;
+    }
+
+    public static synchronized void saveKey(Context c, String apiKey, String provider, String baseUrl, String model) {
+        saveKey(c, apiKey, provider, baseUrl, model, null);
+    }
+
+    /** 删除本机已保存的非当前 Key；返回与电脑端接口同形的 JSON 字符串。 */
+    public static synchronized String deleteApiKey(Context c, String id) {
+        JSONObject out = new JSONObject();
+        String cleanId = id == null ? "" : id.trim();
+        if (!cleanId.matches("[a-f0-9]{12}")) {
+            put(out, "ok", false);
+            put(out, "error", "API Key 标识无效");
+            return out.toString();
+        }
+        SharedPreferences p = prefs(c);
+        List<KeyEntry> entries = savedEntries(p);
+        String activeId = activeKeyId(c);
+        int index = -1;
+        for (int i = 0; i < entries.size(); i++) {
+            if (cleanId.equals(entries.get(i).id())) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) {
+            put(out, "ok", false);
+            put(out, "error", "找不到这个 API Key，请刷新列表后重试。");
+            return out.toString();
+        }
+        if (activeId.equals(cleanId)) {
+            put(out, "ok", false);
+            put(out, "error", "当前正在使用的 Key 不能删除，请先切换到其他 Key。");
+            return out.toString();
+        }
+        entries.remove(index);
+        p.edit().putString("api_keys", entriesJson(entries).toString()).apply();
+        put(out, "ok", true);
+        put(out, "activeId", activeId);
+        return out.toString();
     }
 
     static boolean settingsChanged() {

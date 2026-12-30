@@ -190,14 +190,26 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .balance-key-item:active, .balance-key-add:active { background: var(--panel); }
 .balance-key-item:disabled, .balance-key-add:disabled { opacity: .55; }
-.balance-key-item.active { color: var(--accent); font-weight: 600; }
-.balance-key-mark { flex: 0 0 auto; font-size: 11px; font-weight: 500; color: var(--muted); }
+.balance-key-item.active { color: var(--accent); }
+.balance-key-mark { flex: 0 0 auto; min-width: 16px; text-align: right; font-size: 11px; font-weight: 500; color: var(--muted); }
 .balance-key-item.active .balance-key-mark { color: var(--accent); }
 .balance-key-add { justify-content: center; margin-top: 3px; border-top: 1px solid var(--line); color: var(--accent); font-weight: 600; }
 .balance-key-empty { padding: 6px 8px; font-size: 12px; color: var(--muted); white-space: normal; }
+.balance-key-row { position: relative; }
+.balance-key-row .balance-key-item { flex: 1; min-width: 0; }
+.balance-key-del {
+  position: absolute; right: 0; top: 50%; transform: translateY(-50%);
+  width: 32px; height: 32px; padding: 0; display: grid; place-items: center;
+  border: 0; border-radius: 8px; background: transparent; color: var(--muted);
+  cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.balance-key-del svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.balance-key-del:active:not(:disabled) { color: var(--red); background: var(--panel); }
+.balance-key-del:disabled { display: none; }
 .balance-value { min-width: 0; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .balance-card.busy .balance-value { font-size: 13px; font-weight: 400; color: var(--muted); }
 .balance-card.error .balance-value { font-size: 12.5px; font-weight: 400; line-height: 1.5; color: var(--red); }
+.balance-card.relay .balance-value { font-size: 12.5px; font-weight: 400; line-height: 1.5; color: var(--faint); }
 .balance-spinner {
   flex: 0 0 auto; width: 12px; height: 12px;
   border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent);
@@ -1688,6 +1700,14 @@ button.status-ov-row:active { background: var(--panel-2); }
 .api-key-sheet-status.ok { color: var(--green); }
 .api-key-sheet-status.warn { color: var(--accent); }
 .api-key-sheet-actions .btn.wide:disabled { opacity: .5; cursor: default; }
+.api-key-kind { align-self: flex-start; display: inline-flex; margin: 0 16px 10px; padding: 3px; gap: 2px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2); }
+.api-key-kind-btn { border: 0; background: transparent; color: var(--muted); font-family: inherit; font-size: 13px; font-weight: 650; padding: 6px 14px; border-radius: 8px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.api-key-kind-btn.active { background: var(--accent-soft); color: var(--accent); }
+.api-key-kind-btn:disabled { opacity: .55; }
+.api-key-sheet-label { display: block; padding: 0 16px 6px; font-size: 12.5px; color: var(--muted); }
+.api-key-sheet-hint { padding: 0 16px 10px; margin-top: -4px; font-size: 12px; line-height: 1.5; color: var(--faint); }
+.api-key-sheet-fetch { font-family: inherit; font-weight: 600; flex: 0 0 auto; }
+.api-key-sheet-fetch:disabled, .api-key-sheet-show:disabled { opacity: .55; }
 .confirm-card .new-folder-parent {
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
   font-size: 11.5px; word-break: break-all;
