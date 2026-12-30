@@ -1,6 +1,8 @@
 Claude 工作台 · 双模式 APK 更新发布
 ====================================
 
+手机端 2.4.264 精简版（重要更新）手机页同步电脑端 1.2.217：非官方 Key 余额升级为结构化展示——有总额的套餐 Key 自动显示剩余百分比，不限量 Key 显示「不限量」，带有效期的 Key 显示有效期，站点未配置币种时按原始点数显示；自动识别 new-api / one-api 系中转站以及 OpenRouter、Moonshot / Kimi 开放平台、硅基流动的官方余额接口；美元站点固定按 $ 展示，不换算。手机本机模式的非官方余额查询同步以上识别与展示逻辑（App 原生桥接）；连接电脑端时随电脑工作台返回。覆盖安装后本机资源更新至 275。远程模式配套电脑工作台 1.2.217，完整包仍为 2.4.263。
+
 App 的「设置与日志 → 检查APP更新」读取本仓库 apk/update.json，直连失败时会尝试镜像：
 https://raw.githubusercontent.com/enneliang-stack/claude-workbench-remote/main/apk/update.json
 

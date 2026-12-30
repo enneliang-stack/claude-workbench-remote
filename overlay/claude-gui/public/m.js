@@ -351,7 +351,7 @@
 
   // 余额气泡状态：点右上角余额按钮后在按钮下方弹出小卡片，带刷新和充值入口
   const BALANCE_RECHARGE_URL = 'https://platform.deepseek.com/top_up';
-  const balanceView = { status: 'idle', value: '', error: '', needsKey: false, relay: false };
+  const balanceView = { status: 'idle', value: '', error: '', needsKey: false, relay: false, items: null };
   // 已保存的 DeepSeek Key 列表（接口只返回尾号和 id）；手机本机模式由 App 原生配置管理，不显示切换菜单
   const balanceKeys = { list: [], activeId: '', loaded: false, loading: null, error: '', switching: '', deleting: '', menuOpen: false, balances: {}, balancesSeq: 0 };
   let balanceRequest = null;
@@ -369,6 +369,72 @@
       return data && data.isAvailable === false ? '余额不可用' : '余额 --';
     }
     return list.map(balanceAmount).join(' / ');
+  }
+
+  // 非官方余额的结构化额度项（与电脑端一致）：有币种符号按金额显示，无符号按原始点数显示
+  function formatRelayMoney(amount, symbol) {
+    const n = Number(amount) || 0;
+    if (!symbol) return Math.round(n).toLocaleString('en-US') + ' 点';
+    const digits = n !== 0 && Math.abs(n) < 0.01 ? 4 : 2;
+    return symbol + n.toFixed(digits);
+  }
+
+  function relayMoneyPercent(item) {
+    if (!item || item.kind !== 'money' || !(item.total > 0) || !(item.remaining >= 0)) return null;
+    return Math.max(0, Math.min(100, Math.round((item.remaining / item.total) * 100)));
+  }
+
+  function formatRelayTime(iso, withTime) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const p = n => String(n).padStart(2, '0');
+    const date = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    return withTime ? `${date} ${p(d.getHours())}:${p(d.getMinutes())}` : date;
+  }
+
+  // 按额度项类型通用渲染：新增站点适配器只要返回 items，无需改界面
+  function renderRelayBalanceItems(container, items) {
+    container.innerHTML = '';
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      const row = el('div', 'bal-item');
+      const main = el('div', 'bal-item-main');
+      const sub = el('div', 'bal-item-sub');
+      const addMain = (cls, text) => main.appendChild(el('span', cls, text));
+      if (item.kind === 'money') {
+        addMain('bal-item-value', formatRelayMoney(item.remaining, item.symbol));
+        if (item.total > 0) {
+          addMain('bal-item-total', '/ ' + formatRelayMoney(item.total, item.symbol));
+          const pct = relayMoneyPercent(item);
+          if (pct != null) sub.textContent = '剩余 ' + pct + '%';
+        }
+      } else if (item.kind === 'percent') {
+        const pct = Math.max(0, Math.min(100, Number(item.remainingPercent) || 0));
+        addMain('bal-item-value', '剩余 ' + pct + '%');
+        if (item.label) addMain('bal-item-label', String(item.label));
+        const bits = [];
+        if (item.window) bits.push(String(item.window));
+        const reset = item.resetAt ? formatRelayTime(item.resetAt, true) : '';
+        if (reset) bits.push(reset + ' 重置');
+        sub.textContent = bits.join(' · ');
+      } else if (item.kind === 'count' && Number.isFinite(Number(item.limit))) {
+        const used = Number.isFinite(Number(item.used)) ? Number(item.used) : '';
+        addMain('bal-item-value', `${used} / ${Number(item.limit)} 次`);
+        if (item.label) addMain('bal-item-label', String(item.label));
+        const reset = item.resetAt ? formatRelayTime(item.resetAt, true) : '';
+        if (reset) sub.textContent = reset + ' 重置';
+      } else if (item.kind === 'unlimited') {
+        addMain('bal-item-value', '不限量');
+      } else if (item.kind === 'expiry') {
+        const date = formatRelayTime(item.expiresAt, false);
+        if (date) sub.textContent = '有效期至 ' + date;
+      } else {
+        continue;
+      }
+      if (main.childNodes.length) row.appendChild(main);
+      if (sub.textContent) row.appendChild(sub);
+      if (row.childNodes.length) container.appendChild(row);
+    }
   }
 
   function isBalanceErrorText(message) {
@@ -426,9 +492,18 @@
     }
     const spinner = pop.querySelector('.balance-spinner');
     if (spinner) spinner.hidden = !busy;
+    const items = balanceView.status === 'ok' && Array.isArray(balanceView.items) && balanceView.items.length
+      ? balanceView.items : null;
+    const itemsEl = pop.querySelector('.balance-items');
+    if (itemsEl) {
+      itemsEl.hidden = !items;
+      if (items) renderRelayBalanceItems(itemsEl, items);
+      else itemsEl.innerHTML = '';
+    }
     const value = pop.querySelector('.balance-value');
     if (value) {
-      value.textContent = busy ? '正在查询…' : failed ? balanceView.error : balanceView.value;
+      value.hidden = !!items;
+      value.textContent = busy ? '正在查询…' : failed ? balanceView.error : items ? '' : balanceView.value;
     }
     // 没有 Key / Key 无效时，把「充值」换成「填写」；填好后再显示「充值」；非官方 Key 两者都不显示
     const fill = !!balanceView.needsKey;
@@ -937,6 +1012,7 @@
     balanceView.value = '';
     balanceView.needsKey = false;
     balanceView.relay = false;
+    balanceView.items = null;
     if (!list.length) {
       if (data && data.isAvailable === false) {
         balanceView.status = 'error';
@@ -1013,6 +1089,7 @@
       if (btn) btn.textContent = '查询中…';
       balanceView.status = 'loading';
       balanceView.error = '';
+      balanceView.items = null;
       renderBalancePopover();
     }
     const request = (async () => {
@@ -1046,14 +1123,18 @@
         }
         if (balanceView.relay) {
           if (seq !== balanceSeq) return '';
-          if (relayBalance && relayBalance.ok === true && relayBalance.display) {
-            result = relayBalance.display;
+          const items = relayBalance && Array.isArray(relayBalance.items)
+            ? relayBalance.items.filter(it => it && typeof it === 'object') : [];
+          if (relayBalance && relayBalance.ok === true && (relayBalance.display || items.length)) {
+            result = relayBalance.display || '';
             balanceView.status = 'ok';
             balanceView.value = result;
+            balanceView.items = items.length ? items : null;
             if (btn) { btn.textContent = result; btn.title = '非官方余额 ' + result; }
           } else if (relayBalance && relayBalance.unsupported) {
             balanceView.status = 'relay';
             balanceView.value = '非官方 Key · 不支持余额查询';
+            balanceView.items = null;
             if (btn) { btn.textContent = '余额 --'; btn.title = '非官方 Key 不支持余额查询'; }
           } else {
             throw new Error((relayBalance && relayBalance.error) || '中转站余额查询失败');
@@ -1083,6 +1164,7 @@
         }
         balanceView.status = 'error';
         balanceView.value = '';
+        balanceView.items = null;
         balanceView.error = msg;
         balanceView.needsKey = !balanceView.relay && needsApiKeyError(raw);
       } finally {

@@ -12,13 +12,13 @@ Windows 客户端「Claude 工作台」的配套 Android App，一台手机两�
 | 安装包 | 适用场景 | 大小 |
 | --- | --- | --- |
 | **[ClaudeWorkbench-full.apk](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.263/ClaudeWorkbench-full.apk)**（完整包，新用户推荐） | 首次使用「手机端」：内置 Claude Code 2.1.358、Alpine 和 47 个离线依赖，无需联网准备环境 | 218,633,550 字节（约 208.5 MiB） |
-| **[ClaudeWorkbench-slim.apk](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.263/ClaudeWorkbench-slim.apk)**（精简包） | 已装好手机端环境，或只用电脑远程：只更新 App | 10,466,536 字节 |
+| **[ClaudeWorkbench-slim.apk](https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.264/ClaudeWorkbench-slim.apk)**（精简包） | 已装好手机端环境，或只用电脑远程：只更新 App | 10,474,728 字节 |
 
-当前版本 **2.4.263**（versionCode 304），与旧版同一签名，可直接覆盖安装，电脑端地址和手机本地对话都会保留。
+当前版本 **2.4.264**（versionCode 305），与旧版同一签名，可直接覆盖安装，电脑端地址和手机本地对话都会保留。
 
 ```text
 18253d9ff2ef904e9257b68a31eca9c0acd1f1b1167fe39e36a846bf7440e049  ClaudeWorkbench-full.apk
-c2441ebe5c4fd9d3dd9084b046ebd626a0e7556e7b537dd5b896ed1c0cb39f7a  ClaudeWorkbench-slim.apk
+6540fc7caf04782ea3ff0033fd742520d9a0715f941e9b3f9ce76670a55d4b9a  ClaudeWorkbench-slim.apk
 ```
 
 ## 能做什么
@@ -39,11 +39,11 @@ c2441ebe5c4fd9d3dd9084b046ebd626a0e7556e7b537dd5b896ed1c0cb39f7a  ClaudeWorkbenc
 
 详细说明（含 IPv6 直连、常见问题）见 [双模式APK-安装说明.txt](apk/双模式APK-安装说明.txt)，历史版本记录见该文件和各个 [Release](https://github.com/enneliang-stack/claude-workbench-remote/releases)。
 
-## 本次更新（2.4.263，重要更新）
+## 本次更新（2.4.264，重要更新）
 
-- 手机页同步电脑端 1.2.215：单张图片不再显示左下角序号，多张才显示；多图序号徽标统一为圆形居中半透明样式；修正余额切换菜单中删除图标的对齐。
-- 输入框单次最多图片数量从 5 张放宽到 8 张，手机页与手机本机服务端同步。
-- 覆盖安装后本机资源更新至 274；远程模式配套电脑工作台 1.2.215；完整包同步更新至 2.4.263，内置 Claude Code 2.1.358。
+- 手机页同步电脑端 1.2.217：非官方 Key 余额升级为结构化展示——有总额的套餐 Key 自动显示剩余百分比，不限量 Key 显示「不限量」，带有效期的 Key 显示有效期，站点未配置币种时按原始点数显示；自动识别 new-api / one-api 系中转站以及 OpenRouter、Moonshot / Kimi 开放平台、硅基流动的官方余额接口；美元站点固定按 $ 展示，不换算。
+- 手机本机模式的非官方余额查询同步以上识别与展示逻辑（App 原生桥接）；连接电脑端时随电脑工作台返回。
+- 覆盖安装后本机资源更新至 275。远程模式配套电脑工作台 1.2.217，完整包仍为 2.4.263（内置 Claude Code 2.1.358）。
 
 ## 目录
 

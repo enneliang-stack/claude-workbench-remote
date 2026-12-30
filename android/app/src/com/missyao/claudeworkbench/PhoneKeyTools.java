@@ -491,27 +491,169 @@ final class PhoneKeyTools {
     }
 
     // ------------------------------------------------------------ 非官方余额
+    // 与电脑端 server.js 一致：统一成结构化额度项（items），自动识别 new-api 系中转站与常见厂商官方余额接口，
+    // 仅请求 baseUrl 同源的只读 GET 接口。输出 { ok, source, items, display } 或 { ok:false, unsupported?, error }。
 
-    private static String formatRelayQuota(double quota, JSONObject status) {
+    private static final class BalanceCurrency {
+        final String currency;
+        final String symbol;
+        final double rate;
+        final double perUnit;
+
+        BalanceCurrency(String currency, String symbol, double rate, double perUnit) {
+            this.currency = currency;
+            this.symbol = symbol;
+            this.rate = rate;
+            this.perUnit = perUnit;
+        }
+    }
+
+    private static Double relayBalanceNumber(Object value) {
+        if (value instanceof Number) {
+            double d = ((Number) value).doubleValue();
+            return Double.isNaN(d) || Double.isInfinite(d) ? null : d;
+        }
+        if (value instanceof String) {
+            String s = ((String) value).trim();
+            if (s.isEmpty()) return null;
+            try {
+                double d = Double.parseDouble(s);
+                return Double.isNaN(d) || Double.isInfinite(d) ? null : d;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static double roundBalanceAmount(double value) {
+        return Math.round(value * 1000000d) / 1000000d;
+    }
+
+    private static BalanceCurrency relayBalanceCurrency(JSONObject status) {
         double perUnit = optFinite(status, "quota_per_unit", 0);
         if (perUnit <= 0) perUnit = 500000;
         String type = status == null ? "USD" : status.optString("quota_display_type", "USD").trim().toUpperCase(Locale.ROOT);
         if (type.isEmpty()) type = "USD";
-        String symbol = "$";
-        double rate = 1;
         if ("CNY".equals(type)) {
-            symbol = "¥";
             double r = optFinite(status, "usd_exchange_rate", 0);
-            if (r > 0) rate = r;
-        } else if ("CUSTOM".equals(type)) {
-            String custom = status == null ? "" : status.optString("custom_currency_symbol", "").trim();
-            symbol = custom.isEmpty() ? "¤" : custom;
-            double r = optFinite(status, "custom_currency_exchange_rate", 0);
-            if (r > 0) rate = r;
+            return new BalanceCurrency("CNY", "¥", r > 0 ? r : 1, perUnit);
         }
-        double amount = (quota / perUnit) * rate;
+        if ("CUSTOM".equals(type)) {
+            String custom = status == null ? "" : status.optString("custom_currency_symbol", "").trim();
+            double r = optFinite(status, "custom_currency_exchange_rate", 0);
+            return new BalanceCurrency("CUSTOM", custom.isEmpty() ? "¤" : custom, r > 0 ? r : 1, perUnit);
+        }
+        if ("USD".equals(type)) return new BalanceCurrency("USD", "$", 1, perUnit);
+        return new BalanceCurrency("POINT", "", 1, 1);
+    }
+
+    private static String relayMoneyText(double amount, String symbol) {
+        if (symbol == null || symbol.isEmpty()) {
+            return String.format(Locale.US, "%,d", Math.round(amount)) + " 点";
+        }
         int digits = (amount != 0 && Math.abs(amount) < 0.01) ? 4 : 2;
         return symbol + String.format(Locale.US, "%." + digits + "f", amount);
+    }
+
+    /** 有总额的金额项换算剩余百分比；总额缺失或小于剩余时返回 -1（不显示百分比）。 */
+    private static int relayMoneyPercent(JSONObject item) {
+        if (item == null) return -1;
+        Double remaining = relayBalanceNumber(item.opt("remaining"));
+        Double total = relayBalanceNumber(item.opt("total"));
+        if (remaining == null || total == null || total <= 0 || remaining < 0) return -1;
+        long pct = Math.round((remaining / total) * 100);
+        return (int) Math.max(0, Math.min(100, pct));
+    }
+
+    private static JSONObject moneyJson(double remaining, String currency, String symbol, Double total) {
+        JSONObject item = new JSONObject();
+        put(item, "kind", "money");
+        put(item, "remaining", remaining);
+        put(item, "currency", currency);
+        put(item, "symbol", symbol);
+        if (total != null && total > 0) put(item, "total", total);
+        return item;
+    }
+
+    private static JSONObject relayMoneyItem(double quota, BalanceCurrency cur, Double totalQuota) {
+        double remaining = roundBalanceAmount((quota / cur.perUnit) * cur.rate);
+        Double total = null;
+        if (totalQuota != null && totalQuota > 0) {
+            double totalAmount = roundBalanceAmount((totalQuota / cur.perUnit) * cur.rate);
+            if (totalAmount > 0 && remaining <= totalAmount) total = totalAmount;
+        }
+        return moneyJson(remaining, cur.currency, cur.symbol, total);
+    }
+
+    private static JSONObject relayExpiryItem(Object value) {
+        Double n = relayBalanceNumber(value);
+        if (n == null || n <= 0) return null;
+        double ms = n < 1e11 ? n * 1000 : n; // 秒级时间戳
+        if (ms > 8.64e15) return null;
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+        fmt.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        JSONObject item = new JSONObject();
+        put(item, "kind", "expiry");
+        put(item, "expiresAt", fmt.format(new java.util.Date((long) ms)));
+        return item;
+    }
+
+    private static String relayBalanceDate(String iso) {
+        if (iso == null || iso.isEmpty()) return "";
+        try {
+            java.text.SimpleDateFormat in = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+            in.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            java.text.SimpleDateFormat out = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            return out.format(in.parse(iso));
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String relayItemText(JSONObject item) {
+        String kind = item == null ? "" : item.optString("kind", "");
+        if ("money".equals(kind)) {
+            Double remaining = relayBalanceNumber(item.opt("remaining"));
+            String text = relayMoneyText(remaining == null ? 0 : remaining, item.optString("symbol", ""));
+            int pct = relayMoneyPercent(item);
+            return pct < 0 ? text : text + " · 余 " + pct + "%";
+        }
+        if ("percent".equals(kind)) {
+            String label = item.optString("label", "");
+            return (label.isEmpty() ? "" : label + " ") + "余 " + Math.round(optFinite(item, "remainingPercent", 0)) + "%";
+        }
+        if ("count".equals(kind)) {
+            String label = item.optString("label", "");
+            return (label.isEmpty() ? "" : label + " ") + Math.round(optFinite(item, "used", 0)) + " / "
+                + Math.round(optFinite(item, "limit", 0)) + " 次";
+        }
+        if ("unlimited".equals(kind)) return "不限量";
+        if ("expiry".equals(kind)) return "有效期至 " + relayBalanceDate(item.optString("expiresAt", ""));
+        return "";
+    }
+
+    private static JSONObject relayBalanceResult(String source, JSONArray items) {
+        JSONArray list = new JSONArray();
+        if (items != null) {
+            for (int i = 0; i < items.length(); i++) {
+                Object it = items.opt(i);
+                if (it instanceof JSONObject) list.put(it);
+            }
+        }
+        if (list.length() == 0) return unsupported("中转站没有返回可用的余额。");
+        StringBuilder display = new StringBuilder();
+        for (int i = 0; i < list.length(); i++) {
+            String text = relayItemText(list.optJSONObject(i));
+            if (text.isEmpty()) continue;
+            if (display.length() > 0) display.append(" · ");
+            display.append(text);
+        }
+        JSONObject out = new JSONObject();
+        put(out, "ok", true);
+        put(out, "source", source);
+        put(out, "items", list);
+        put(out, "display", display.toString());
+        return out;
     }
 
     private static String originOf(String baseUrl) {
@@ -529,29 +671,84 @@ final class PhoneKeyTools {
         }
     }
 
-    /** 与电脑端一致：读取 new-api 系 /api/usage/token/ 与 /api/status，换算成站点币种。 */
-    static JSONObject relayBalance(String baseUrl, String key) {
-        String root = originOf(baseUrl);
-        if (root.isEmpty()) return unsupported("接口地址无效。");
-        Response res;
+    private static boolean hostMatches(String host, String domain) {
+        return host.equals(domain) || host.endsWith("." + domain);
+    }
+
+    /** OpenRouter：GET /api/v1/key（limit 为 null 表示不限量）。解析失败返回 null，由调用方回退 new-api 探测。 */
+    private static JSONObject probeOpenRouterBalance(String root, Map<String, String> headers) throws IOException {
+        Response res = request(root + "/api/v1/key", "GET", headers, null, 10000, 10000);
+        if (res.status == 401) return errorJson("OpenRouter API Key 无效（HTTP 401），请检查后重试。");
+        if (!res.ok()) return errorJson("OpenRouter 余额查询失败（HTTP " + res.status + "）。");
+        JSONObject payload = parseObject(res.body);
+        JSONObject data = payload == null ? null : payload.optJSONObject("data");
+        if (data == null) return null;
+        if (!data.has("limit") && !data.has("limit_remaining") && !data.has("usage")) return null;
+        Object limitRaw = data.opt("limit");
+        if (limitRaw == null || limitRaw == JSONObject.NULL) {
+            JSONArray items = new JSONArray();
+            JSONObject item = new JSONObject();
+            put(item, "kind", "unlimited");
+            items.put(item);
+            return relayBalanceResult("openrouter", items);
+        }
+        Double limit = relayBalanceNumber(limitRaw);
+        if (limit == null || limit < 0) return null;
+        Double remaining = relayBalanceNumber(data.opt("limit_remaining"));
+        Double usage = relayBalanceNumber(data.opt("usage"));
+        Double available = remaining != null ? remaining : (usage != null ? limit - usage : null);
+        if (available == null) return null;
+        JSONArray items = new JSONArray();
+        items.put(moneyJson(roundBalanceAmount(available), "USD", "$", limit > 0 ? roundBalanceAmount(limit) : null));
+        return relayBalanceResult("openrouter", items);
+    }
+
+    /** Moonshot / Kimi 开放平台：GET /v1/users/me/balance。 */
+    private static JSONObject probeMoonshotBalance(String root, Map<String, String> headers) throws IOException {
+        Response res = request(root + "/v1/users/me/balance", "GET", headers, null, 10000, 10000);
+        if (res.status == 401) return errorJson("Moonshot API Key 无效（HTTP 401），请检查后重试。");
+        if (!res.ok()) return errorJson("Moonshot 余额查询失败（HTTP " + res.status + "）。");
+        JSONObject payload = parseObject(res.body);
+        JSONObject data = payload == null ? null : payload.optJSONObject("data");
+        if (data == null) return null;
+        Double available = relayBalanceNumber(data.opt("available_balance"));
+        if (available == null) return null;
+        JSONArray items = new JSONArray();
+        items.put(moneyJson(roundBalanceAmount(available), "CNY", "¥", null));
+        return relayBalanceResult("moonshot", items);
+    }
+
+    /** 硅基流动：GET /v1/user/info，优先 totalBalance，缺失时退回 balance / chargeBalance。 */
+    private static JSONObject probeSiliconFlowBalance(String root, Map<String, String> headers) throws IOException {
+        Response res = request(root + "/v1/user/info", "GET", headers, null, 10000, 10000);
+        if (res.status == 401) return errorJson("硅基流动 API Key 无效（HTTP 401），请检查后重试。");
+        if (!res.ok()) return errorJson("硅基流动余额查询失败（HTTP " + res.status + "）。");
+        JSONObject payload = parseObject(res.body);
+        JSONObject data = payload == null ? null : payload.optJSONObject("data");
+        if (data == null) return null;
+        Double amount = relayBalanceNumber(data.opt("totalBalance"));
+        if (amount == null) amount = relayBalanceNumber(data.opt("balance"));
+        if (amount == null) amount = relayBalanceNumber(data.opt("chargeBalance"));
+        if (amount == null) return null;
+        JSONArray items = new JSONArray();
+        items.put(moneyJson(roundBalanceAmount(amount), "CNY", "¥", null));
+        return relayBalanceResult("siliconflow", items);
+    }
+
+    /** new-api 系中转站：GET /api/usage/token/ 与公开的 /api/status。 */
+    private static JSONObject probeNewApiBalance(String root, Map<String, String> headers) throws IOException {
+        Response res = request(root + "/api/usage/token/", "GET", headers, null, 10000, 10000);
         JSONObject statusData = null;
         try {
-            Map<String, String> headers = apiHeaders(key);
-            res = request(root + "/api/usage/token/", "GET", headers, null, 10000, 10000);
-            try {
-                Map<String, String> statusHeaders = new LinkedHashMap<>();
-                statusHeaders.put("Accept", "application/json");
-                statusHeaders.put("Accept-Encoding", "gzip");
-                Response sr = request(root + "/api/status", "GET", statusHeaders, null, 8000, 8000);
-                if (sr.ok()) {
-                    JSONObject so = parseObject(sr.body);
-                    if (so != null) statusData = so.optJSONObject("data");
-                }
-            } catch (Exception ignored) {
+            Map<String, String> statusHeaders = new LinkedHashMap<>();
+            statusHeaders.put("Accept", "application/json");
+            statusHeaders.put("Accept-Encoding", "gzip");
+            Response sr = request(root + "/api/status", "GET", statusHeaders, null, 8000, 8000);
+            if (sr.ok()) {
+                JSONObject so = parseObject(sr.body);
+                if (so != null) statusData = so.optJSONObject("data");
             }
-        } catch (Exception e) {
-            return errorJson(isTimeout(e) ? "中转站余额查询超时，请稍后重试。"
-                : "无法连接中转站查询余额，请检查网络后重试。");
+        } catch (Exception ignored) {
         }
         if (res.status == 404 || res.status == 405 || res.status == 501) {
             return unsupported("这个中转站不支持余额查询接口。");
@@ -574,22 +771,58 @@ final class PhoneKeyTools {
             return msg.isEmpty() ? unsupported("这个中转站不支持余额查询接口。")
                 : errorJson("中转站余额查询失败：" + msg);
         }
+        BalanceCurrency cur = relayBalanceCurrency(statusData);
+        JSONObject expiry = relayExpiryItem(data.opt("expires_at"));
+        JSONArray items = new JSONArray();
         JSONObject userQuota = data.optJSONObject("user_quota");
-        double quota;
         if (userQuota != null) {
-            quota = optFinite(userQuota, "total_available", Double.NaN);
+            Double quota = relayBalanceNumber(userQuota.opt("total_available"));
+            if (quota == null) return unsupported("中转站没有返回可用的余额。");
+            items.put(relayMoneyItem(quota, cur, null));
         } else if (data.optBoolean("unlimited_quota", false)) {
-            quota = Double.NaN;
+            JSONObject item = new JSONObject();
+            put(item, "kind", "unlimited");
+            items.put(item);
         } else {
-            quota = optFinite(data, "total_available", Double.NaN);
+            Double quota = relayBalanceNumber(data.opt("total_available"));
+            if (quota == null) return unsupported("中转站没有返回可用的余额。");
+            items.put(relayMoneyItem(quota, cur, relayBalanceNumber(data.opt("total_granted"))));
         }
-        if (Double.isNaN(quota) || Double.isInfinite(quota)) {
-            return unsupported("中转站没有返回可用的余额。");
+        if (expiry != null) items.put(expiry);
+        return relayBalanceResult("new-api", items);
+    }
+
+    /** 非官方 Key 查余额：按接口地址自动识别站点类型，命中厂商就用官方查询接口，否则按 new-api 系中转站查询。 */
+    static JSONObject relayBalance(String baseUrl, String key) {
+        String root = originOf(baseUrl);
+        if (root.isEmpty()) return unsupported("接口地址无效。");
+        String host = "";
+        try {
+            String h = new URL(baseUrl.trim()).getHost();
+            if (h != null) host = h.toLowerCase(Locale.ROOT);
+        } catch (Exception ignored) {
         }
-        JSONObject out = new JSONObject();
-        put(out, "ok", true);
-        put(out, "display", formatRelayQuota(quota, statusData));
-        return out;
+        Map<String, String> headers = apiHeaders(key);
+        JSONObject vendor = null;
+        try {
+            if (hostMatches(host, "openrouter.ai")) {
+                vendor = probeOpenRouterBalance(root, headers);
+            } else if (hostMatches(host, "api.moonshot.cn") || hostMatches(host, "api.moonshot.ai")) {
+                vendor = probeMoonshotBalance(root, headers);
+            } else if (hostMatches(host, "api.siliconflow.cn") || hostMatches(host, "api.siliconflow.com")) {
+                vendor = probeSiliconFlowBalance(root, headers);
+            }
+        } catch (Exception e) {
+            return errorJson(isTimeout(e) ? "中转站余额查询超时，请稍后重试。"
+                : "无法连接中转站查询余额，请检查网络后重试。");
+        }
+        if (vendor != null) return vendor;
+        try {
+            return probeNewApiBalance(root, headers);
+        } catch (Exception e) {
+            return errorJson(isTimeout(e) ? "中转站余额查询超时，请稍后重试。"
+                : "无法连接中转站查询余额，请检查网络后重试。");
+        }
     }
     // ------------------------------------------------------------ 非官方 Key 多模型与计费设置
 

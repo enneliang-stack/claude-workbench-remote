@@ -210,6 +210,14 @@ button { -webkit-tap-highlight-color: transparent; }
 .balance-key-del:active:not(:disabled) { color: var(--red); background: var(--panel); }
 .balance-key-del:disabled { display: none; }
 .balance-value { min-width: 0; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.balance-items { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.bal-item { min-width: 0; }
+.bal-item-main { display: flex; align-items: baseline; gap: 5px; flex-wrap: wrap; min-width: 0; }
+.bal-item-value { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bal-item + .bal-item .bal-item-value { font-size: 14px; }
+.bal-item-total { color: var(--muted); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.bal-item-label { color: var(--text); font-size: 12px; font-weight: 500; }
+.bal-item-sub { margin-top: 1px; color: var(--faint); font-size: 11.5px; font-weight: 400; line-height: 1.4; }
 .balance-card.busy .balance-value { font-size: 13px; font-weight: 400; color: var(--muted); }
 .balance-card.error .balance-value { font-size: 12.5px; font-weight: 400; line-height: 1.5; color: var(--red); }
 .balance-card.relay .balance-value { font-size: 12.5px; font-weight: 400; line-height: 1.5; color: var(--faint); }
