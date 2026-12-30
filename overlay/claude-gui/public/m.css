@@ -193,6 +193,9 @@ button { -webkit-tap-highlight-color: transparent; }
 .balance-key-item.active { color: var(--accent); }
 .balance-key-mark { flex: 0 0 auto; min-width: 16px; text-align: right; font-size: 11px; font-weight: 500; color: var(--muted); }
 .balance-key-item.active .balance-key-mark { color: var(--accent); }
+.balance-key-bal { flex: 0 0 auto; min-width: 46px; text-align: right; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+/* 触屏没有悬停：余额与右侧删除按钮并排显示，互不遮挡 */
+.balance-key-row.has-balance .balance-key-item { padding-right: 36px; }
 .balance-key-add { justify-content: center; margin-top: 3px; border-top: 1px solid var(--line); color: var(--accent); font-weight: 600; }
 .balance-key-empty { padding: 6px 8px; font-size: 12px; color: var(--muted); white-space: normal; }
 .balance-key-row { position: relative; }
@@ -594,6 +597,9 @@ html[data-theme="light"] .sheet.conv-actions { background: transparent; }
 }
 .msg.user .user-chip-ic { flex: 0 0 auto; color: var(--accent); font-size: 11px; line-height: 1; }
 .msg.user .user-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 云解析附件：只读快照卡片，不提供打开本地文件或目录的操作 */
+.msg.user .user-chip.cloud-file { border-color: rgba(224, 138, 95, .45); background: rgba(224, 138, 95, .1); color: var(--text); }
+.msg.user .user-chip-tag { flex: 0 0 auto; padding: 0 5px; border: 1px solid rgba(224, 138, 95, .45); border-radius: 999px; background: var(--panel); color: var(--accent); font-size: 9.5px; line-height: 1.5; white-space: nowrap; }
 .msg.user .utext.collapsed {
   max-height: 21em; overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 42px), transparent);
@@ -1178,10 +1184,12 @@ html[data-theme="light"] .img-viewer-menu {
 .pending-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .pending-img button {
   position: absolute; top: 2px; right: 2px; width: 20px; height: 20px;
-  border: 0; border-radius: 50%; background: rgba(0, 0, 0, .72);
-  color: #fff; font-size: 13px; line-height: 1; cursor: pointer;
+  border: 0; border-radius: 50%; background: rgba(115, 115, 115, .8);
+  color: #fff; font-size: 13px; line-height: 0; cursor: pointer;
   display: grid; place-items: center; padding: 0;
 }
+.pending-img button:active { background: rgba(85, 85, 85, .9); }
+.pending-img button svg { display: block; width: 10px; height: 10px; stroke-width: 1.8; pointer-events: none; }
 .composer textarea {
   flex: 1; min-width: 0; width: auto; resize: none; border: 1px solid var(--line);
   background: var(--panel); border-radius: 13px; padding: 10px 13px;
@@ -1210,9 +1218,13 @@ html[data-theme="light"] .img-viewer-menu {
   flex: none; padding: 4px 6px; border-radius: 999px; font-size: 11px;
   border: 1px solid var(--line); background: transparent; color: var(--muted);
 }
-.ref-chip.file-chip .cloud-file-toggle[aria-pressed="true"] {
+.ref-chip.file-chip .cloud-file-toggle[aria-pressed="true"]:not([aria-disabled="true"]) {
   color: var(--accent); border-color: currentColor;
   background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.ref-chip.file-chip .cloud-file-toggle[aria-disabled="true"] {
+  color: var(--faint); border-color: var(--line); background: transparent;
+  opacity: .5; cursor: not-allowed;
 }
 .ref-chip {
   flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
@@ -1674,6 +1686,30 @@ button.status-ov-row:active { background: var(--panel-2); }
 }
 .confirm-actions .btn:disabled { opacity: .45; cursor: default; }
 
+/* ---------- 云解析上传确认 ---------- */
+.cloud-confirm-card { width: min(92vw, 390px); max-height: min(84vh, 640px); display: flex; flex-direction: column; }
+.cloud-confirm-card > b { flex: 0 0 auto; }
+.cloud-confirm-card .cloud-confirm-desc { margin: 8px 0 10px; color: var(--text); font-size: 13px; line-height: 1.55; }
+.cloud-confirm-card .cloud-confirm-list {
+  list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px;
+  flex: 0 1 auto; min-height: 0; max-height: 36vh; overflow-y: auto; -webkit-overflow-scrolling: touch;
+}
+.cloud-confirm-card .cloud-confirm-item {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+  padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2);
+  font-size: 13px; line-height: 1.45;
+}
+.cloud-confirm-card .cloud-confirm-ic { flex: 0 0 auto; font-size: 13px; line-height: 1; }
+.cloud-confirm-card .cloud-confirm-meta { flex: 0 0 auto; max-width: 45%; color: var(--faint); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-confirm-card .cloud-confirm-name { min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.cloud-confirm-card .cloud-confirm-badge {
+  flex: 0 0 auto; margin-left: auto; padding: 1px 7px; border: 1px solid rgba(224, 138, 95, .45); border-radius: 999px;
+  background: rgba(224, 138, 95, .12); color: var(--accent); font-size: 10.5px; line-height: 1.55; white-space: nowrap;
+}
+.cloud-confirm-card .cloud-confirm-notes { flex: 0 0 auto; margin: 10px 0 14px; display: flex; flex-direction: column; gap: 6px; }
+.cloud-confirm-card .cloud-confirm-notes p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.cloud-confirm-card .confirm-actions { flex: 0 0 auto; }
+
 /* ---------- 填写 DeepSeek API Key ---------- */
 .api-key-sheet { overflow-y: auto; }
 .api-key-sheet-links { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 0 16px 10px; }
@@ -1685,12 +1721,32 @@ button.status-ov-row:active { background: var(--panel-2); }
 }
 .api-key-get:active { opacity: .85; }
 .api-key-sheet-field { display: flex; align-items: center; gap: 8px; padding: 0 16px 8px; }
-.api-key-sheet-field input {
+.api-key-sheet-field input,
+.api-key-sheet-field select {
   flex: 1; min-width: 0; height: 42px; padding: 0 12px; border-radius: 10px;
   border: 1px solid var(--line); background: var(--bg); color: var(--text);
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 15px; outline: none;
 }
-.api-key-sheet-field input:focus { border-color: var(--accent); }
+.api-key-sheet-field select { font-family: inherit; font-size: 13.5px; padding: 0 8px; }
+.api-key-sheet-field input:focus, .api-key-sheet-field select:focus { border-color: var(--accent); }
+#apiKeySheetModelChecksWrap { display: flex; flex-direction: column; gap: 5px; padding: 0 16px 8px; }
+.api-key-sheet-models-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+.api-key-sheet-models-tools { display: inline-flex; align-items: center; gap: 8px; color: var(--faint); font-size: 12px; }
+.api-key-sheet-mini { padding: 2px 0; border: 0; background: transparent; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.api-key-sheet-mini:disabled { opacity: .5; }
+.api-key-sheet-model-checks { display: grid; grid-template-columns: 1fr; gap: 2px; max-height: 150px; overflow: auto; padding: 4px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.api-key-sheet-model-check { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 0; font-size: 13px; color: var(--text); cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.api-key-sheet-model-check input { flex: 0 0 auto; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.api-key-sheet-model-check span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#apiKeySheetBillingSection { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--line); }
+#apiKeySheetBillingAuto, #apiKeySheetBillingManual, #apiKeySheetBillingMultiplier { display: flex; flex-direction: column; }
+.api-key-sheet-rate-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 16px 8px; }
+.api-key-sheet-rate-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.api-key-sheet-rate-grid input { width: 100%; box-sizing: border-box; height: 38px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 14px; outline: none; }
+.api-key-sheet-rate-grid input:focus { border-color: var(--accent); }
+.api-key-sheet-hint-inline { font-size: 12px; color: var(--muted); flex: 0 0 auto; }
+.api-key-sheet-hint.error { color: var(--red); }
+.api-key-sheet-hint.ok { color: var(--green); }
 .api-key-sheet-show {
   flex: 0 0 auto; height: 42px; padding: 0 12px; border-radius: 10px;
   border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px; cursor: pointer;
@@ -1706,6 +1762,35 @@ button.status-ov-row:active { background: var(--panel-2); }
 .api-key-kind-btn:disabled { opacity: .55; }
 .api-key-sheet-label { display: block; padding: 0 16px 6px; font-size: 12.5px; color: var(--muted); }
 .api-key-sheet-hint { padding: 0 16px 10px; margin-top: -4px; font-size: 12px; line-height: 1.5; color: var(--faint); }
+.api-key-sheet-model-select { position: relative; flex: 1; min-width: 0; }
+.api-key-sheet-model-select select { display: none; }
+.api-key-sheet-model-trigger {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 42px; padding: 0 10px 0 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 14px; text-align: left;
+  cursor: pointer; outline: none; -webkit-tap-highlight-color: transparent;
+}
+.api-key-sheet-model-trigger:focus-visible { border-color: var(--accent); }
+.api-key-sheet-model-trigger:disabled { color: var(--faint); cursor: default; opacity: .82; }
+.api-key-sheet-model-trigger.placeholder:not(:disabled) { color: var(--faint); }
+.api-key-sheet-model-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.api-key-sheet-model-chevron { flex: 0 0 auto; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; color: var(--faint); transition: transform .12s ease; }
+.api-key-sheet-model-trigger[aria-expanded="true"] .api-key-sheet-model-chevron { transform: rotate(180deg); }
+.api-key-sheet-model-menu {
+  position: absolute; z-index: 25; left: 0; right: 0; top: calc(100% + 4px); box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; padding: 5px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--bg); box-shadow: 0 10px 26px rgba(0, 0, 0, .42);
+}
+.api-key-sheet-model-option {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text); font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 13px; line-height: 1.4; text-align: left; cursor: pointer; outline: none; -webkit-tap-highlight-color: transparent;
+}
+.api-key-sheet-model-option:active, .api-key-sheet-model-option:focus-visible { background: var(--panel-2); }
+.api-key-sheet-model-option[aria-selected="true"] { background: rgba(224, 138, 95, .14); }
+.api-key-sheet-model-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.api-key-sheet-model-option-check { flex: 0 0 auto; width: 14px; text-align: center; color: var(--accent); font-size: 13px; opacity: 0; }
+.api-key-sheet-model-option[aria-selected="true"] .api-key-sheet-model-option-check { opacity: 1; }
 .api-key-sheet-fetch { font-family: inherit; font-weight: 600; flex: 0 0 auto; }
 .api-key-sheet-fetch:disabled, .api-key-sheet-show:disabled { opacity: .55; }
 .confirm-card .new-folder-parent {

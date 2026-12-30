@@ -317,8 +317,13 @@
         if (!present.has(id) && !request.runEvents.has(id)) { listActivity.delete(id); changed = true; }
       }
       if (changed) saveListActivity();
+      const prevCloudAvailable = S.boot?.settings?.cloudDocumentsAvailable;
       S.boot = data;
       documentSuggestions?.boot();
+      // 切换官方/非官方 Key 后，云解析按钮的置灰状态需要立刻反映到已有附件上。
+      if (prevCloudAvailable !== data.settings?.cloudDocumentsAvailable && S.pendingFiles.length) renderPendingFiles();
+      // 非官方 Key 按当前计费配置获取站点价 / 手动单价 / 官方价折扣；官方 Key 清空。
+      syncRelayPricingMobile();
       if (typeof data.subagentDetails === 'boolean') {
         S.subagentSummaryApi = data.subagentDetails;
         S.subagentTimelineApi = data.subagentDetails;
@@ -348,7 +353,7 @@
   const BALANCE_RECHARGE_URL = 'https://platform.deepseek.com/top_up';
   const balanceView = { status: 'idle', value: '', error: '', needsKey: false, relay: false };
   // 已保存的 DeepSeek Key 列表（接口只返回尾号和 id）；手机本机模式由 App 原生配置管理，不显示切换菜单
-  const balanceKeys = { list: [], activeId: '', loaded: false, loading: null, error: '', switching: '', deleting: '', menuOpen: false };
+  const balanceKeys = { list: [], activeId: '', loaded: false, loading: null, error: '', switching: '', deleting: '', menuOpen: false, balances: {}, balancesSeq: 0 };
   let balanceRequest = null;
   let balanceRequestForce = false;
   let balanceSeq = 0;
@@ -605,6 +610,32 @@
     return pending;
   }
 
+  async function loadKeyBalances() {
+    if (IS_PHONE_LOCAL) { balanceKeys.balances = {}; return; }
+    const seq = ++balanceKeys.balancesSeq;
+    try {
+      const data = await api('/api/deepseek-keys/balances');
+      if (seq !== balanceKeys.balancesSeq) return;
+      const map = data && data.balances && typeof data.balances === 'object' ? data.balances : {};
+      const next = {};
+      for (const item of balanceKeys.list) {
+        if (item.active) continue;
+        const entry = map[item.id];
+        next[item.id] = entry && typeof entry === 'object' ? entry : { ok: false, error: '余额查询不可用' };
+      }
+      balanceKeys.balances = next;
+    } catch (e) {
+      if (seq !== balanceKeys.balancesSeq) return;
+      const next = {};
+      for (const item of balanceKeys.list) {
+        if (!item.active) next[item.id] = { ok: false, error: e.message || '余额查询失败' };
+      }
+      balanceKeys.balances = next;
+    } finally {
+      if (seq === balanceKeys.balancesSeq) renderBalanceKeyMenu();
+    }
+  }
+
   function renderBalanceKeyButton() {
     const btn = $('#balanceKeyBtn');
     if (!btn) return;
@@ -630,9 +661,21 @@
         row.setAttribute('role', 'menuitemradio');
         row.setAttribute('aria-checked', item.active ? 'true' : 'false');
         row.disabled = !!(balanceKeys.switching || balanceKeys.deleting);
+        const pending = balanceKeys.switching === item.id || balanceKeys.deleting === item.id;
         row.appendChild(el('span', '', balanceKeyLabel(item)));
-        row.appendChild(el('span', 'balance-key-mark', (balanceKeys.switching === item.id || balanceKeys.deleting === item.id) ? '…'
-          : item.active ? '✓' : ''));
+        if (item.active || pending || IS_PHONE_LOCAL) {
+          row.appendChild(el('span', 'balance-key-mark', pending ? '…' : item.active ? '✓' : ''));
+        } else {
+          wrap.classList.add('has-balance');
+          const bal = el('span', 'balance-key-bal');
+          const info = balanceKeys.balances[item.id];
+          if (info && info.ok === true && info.display) bal.textContent = String(info.display);
+          else if (info && info.unsupported) bal.textContent = '不支持';
+          else if (info) bal.textContent = '—';
+          else bal.textContent = '…';
+          if (info && info.ok !== true && info.error) bal.title = String(info.error);
+          row.appendChild(bal);
+        }
         row.addEventListener('click', () => switchBalanceKey(item.id));
         wrap.appendChild(row);
         // 手机本机模式需要新版 App 的删除桥接；老版本 App 不显示删除按钮
@@ -670,6 +713,8 @@
     const menu = $('#balanceKeyMenu');
     if (!pop || !card || pop.hidden) return;
     const menuWasHidden = menu ? menu.hidden : true;
+    // 同一次打开期间只增不减（余额加载、切换 Key 后内容变窄也不跳回）
+    const previous = parseFloat(card.style.width) || 0;
     card.style.width = '';
     if (menu) menu.hidden = true;
     const collapsed = card.getBoundingClientRect().width;
@@ -679,7 +724,7 @@
       expanded = card.getBoundingClientRect().width;
       menu.hidden = menuWasHidden;
     }
-    const target = Math.max(collapsed, expanded);
+    const target = Math.max(collapsed, expanded, previous);
     if (target > 0) card.style.width = Math.ceil(target) + 'px';
   }
 
@@ -691,7 +736,12 @@
     if (menu) menu.hidden = !balanceKeys.menuOpen;
     if (balanceKeys.menuOpen) {
       renderBalanceKeyMenu();
-      void loadBalanceKeys(true);
+      const loaded = loadBalanceKeys(true);
+      if (!IS_PHONE_LOCAL) {
+        void Promise.resolve(loaded).then(() => {
+          if (balanceKeys.menuOpen) return loadKeyBalances();
+        });
+      }
     }
     const pop = $('#balancePopover');
     if (pop && !pop.hidden) positionBalancePopover();
@@ -745,6 +795,48 @@
     return new Promise(resolve => { keyDeleteConfirmResolve = resolve; });
   }
 
+  let cloudUploadConfirmResolve = null;
+
+  function resolveCloudUploadConfirm(ok) {
+    const sheet = $('#confirmCloudUpload');
+    if (sheet && !sheet.hidden) sheet.hidden = true;
+    const resolve = cloudUploadConfirmResolve;
+    cloudUploadConfirmResolve = null;
+    if (resolve) resolve(!!ok);
+  }
+
+  function confirmCloudUpload(cloud) {
+    const sheet = $('#confirmCloudUpload');
+    if (!sheet) return Promise.resolve(true);
+    if (cloudUploadConfirmResolve) return Promise.resolve(false);
+    const title = $('#confirmCloudUploadTitle');
+    if (title) title.textContent = cloud.title || '确认上传云解析文档？';
+    const desc = $('#confirmCloudUploadDesc');
+    if (desc) desc.textContent = cloud.intro || '';
+    const list = $('#confirmCloudUploadList');
+    if (list) {
+      list.textContent = '';
+      for (const item of cloud.items || []) {
+        const li = el('li', 'cloud-confirm-item');
+        const ic = el('span', 'cloud-confirm-ic', '📄');
+        ic.setAttribute('aria-hidden', 'true');
+        li.appendChild(ic);
+        const metaText = ((item.prefix || '') + (item.folder || '')).trim();
+        if (metaText) li.appendChild(el('span', 'cloud-confirm-meta', metaText));
+        li.appendChild(el('span', 'cloud-confirm-name', item.name || ''));
+        if (item.suggested) li.appendChild(el('span', 'cloud-confirm-badge', '智能推荐'));
+        list.appendChild(li);
+      }
+    }
+    const notes = cloud.notes || [];
+    const note = $('#confirmCloudUploadNote');
+    if (note) note.textContent = notes[0] || '';
+    const footnote = $('#confirmCloudUploadFootnote');
+    if (footnote) footnote.textContent = notes[1] || '';
+    sheet.hidden = false;
+    return new Promise(resolve => { cloudUploadConfirmResolve = resolve; });
+  }
+
   async function deleteBalanceKey(item) {
     if (!item || item.active || balanceKeys.switching || balanceKeys.deleting) return;
     const ok = await confirmKeyDelete(item);
@@ -763,6 +855,7 @@
       }
       if (data && data.ok === false) throw new Error(data.error || '删除 API Key 失败');
       balanceKeys.list = balanceKeys.list.filter(k => k.id !== id);
+      delete balanceKeys.balances[id];
       toast('已删除 API Key（' + balanceKeyLabel(item) + '）', '');
     } catch (e) {
       toast(e.message || '删除 API Key 失败', 'err');
@@ -798,6 +891,7 @@
       if (data && data.ok === false) throw new Error(data.error || '切换 API Key 失败');
       balanceKeys.activeId = id;
       balanceKeys.list = balanceKeys.list.map(k => ({ ...k, active: k.id === id }));
+      balanceKeys.balances = {};
       balanceKeys.switching = '';
       setBalanceKeyMenu(false);
       renderBalanceKeyButton();
@@ -848,6 +942,8 @@
     const pop = $('#balancePopover');
     if (!pop || !pop.hidden) return;
     pop.hidden = false;
+    const card = pop.querySelector('.balance-card');
+    if (card) card.style.width = '';
     setBalanceKeyMenu(false);
     setBalanceHelpTip(false);
     renderBalancePopover();
@@ -993,14 +1089,389 @@
 
   const apiKeySheetState = {
     saving: false, onSaved: null, seq: 0,
-    kind: 'official', touchedKind: false, info: null, fetchingModels: false
+    kind: 'official', touchedKind: false, info: null, fetchingModels: false,
+    detectingPricing: false, billingSeq: 0, billingDetected: null, modelChecksBase: ''
   };
+  const API_KEY_SHEET_BILLING_HINT = '自动读取站点的 /api/pricing；取不到时不会套用官方价。';
 
   function setApiKeySheetStatus(message, kind) {
     const status = $('#apiKeySheetStatus');
     if (!status) return;
     status.textContent = message || '';
     status.className = 'api-key-sheet-status' + (kind ? ' ' + kind : '');
+  }
+
+  function setApiKeySheetPricingStatus(message, kind) {
+    const el = $('#apiKeySheetPricingStatus');
+    if (!el) return;
+    el.textContent = message || '';
+    el.className = 'api-key-sheet-hint' + (kind ? ' ' + kind : '');
+  }
+
+  function syncApiKeySheetBillingBlocks() {
+    const section = $('#apiKeySheetBillingSection');
+    if (section) section.hidden = IS_PHONE_LOCAL;
+    const mode = $('#apiKeySheetBillingMode')?.value || 'auto';
+    const auto = $('#apiKeySheetBillingAuto'); if (auto) auto.hidden = mode !== 'auto';
+    const manual = $('#apiKeySheetBillingManual'); if (manual) manual.hidden = mode !== 'manual';
+    const mult = $('#apiKeySheetBillingMultiplier'); if (mult) mult.hidden = mode !== 'official_multiplier';
+    const detect = $('#apiKeySheetDetectPricing'); if (detect) detect.hidden = mode !== 'auto';
+  }
+
+  function setApiKeySheetPricingGroups(groups, selected) {
+    const sel = $('#apiKeySheetPricingGroup');
+    if (!sel) return;
+    const prev = selected || sel.value || '';
+    sel.innerHTML = '';
+    const def = document.createElement('option');
+    def.value = '';
+    def.textContent = '默认分组（自动选择）';
+    sel.appendChild(def);
+    const seen = new Set();
+    for (const g of groups || []) {
+      if (!g || !g.id || seen.has(g.id)) continue;
+      seen.add(g.id);
+      const opt = document.createElement('option');
+      opt.value = g.id;
+      const ratio = Number(g.ratio);
+      const fmtRatio = Number.isFinite(ratio) ? String(Math.round(ratio * 10000) / 10000) : '';
+      opt.textContent = (g.label || g.id) + (fmtRatio ? '（×' + fmtRatio + '）' : '') + (g.supported === false ? ' · 不支持该模型' : '');
+      if (g.desc) opt.title = g.desc;
+      if (g.supported === false) opt.disabled = true;
+      sel.appendChild(opt);
+    }
+    if (prev && !seen.has(prev)) {
+      const opt = document.createElement('option');
+      opt.value = prev;
+      opt.textContent = '已有分组：' + prev;
+      sel.appendChild(opt);
+    }
+    if (prev && [...sel.options].some(o => o.value === prev && !o.disabled)) sel.value = prev;
+    else sel.value = '';
+  }
+
+  function resetApiKeySheetBillingForm() {
+    apiKeySheetState.billingDetected = null;
+    apiKeySheetState.billingSeq++;
+    const mode = $('#apiKeySheetBillingMode'); if (mode) mode.value = 'auto';
+    const group = $('#apiKeySheetPricingGroup');
+    if (group) group.innerHTML = '<option value="">默认分组（自动选择）</option>';
+    for (const id of ['#apiKeySheetRateInput', '#apiKeySheetRateCacheRead', '#apiKeySheetRateCacheWrite',
+      '#apiKeySheetRateOutput', '#apiKeySheetMultiplierInput']) {
+      const el = $(id); if (el) el.value = '';
+    }
+    const cur = $('#apiKeySheetRateCurrency'); if (cur) cur.value = 'CNY';
+    const detect = $('#apiKeySheetDetectPricing'); if (detect) { detect.disabled = false; detect.textContent = '检测站点价'; }
+    setApiKeySheetPricingStatus(API_KEY_SHEET_BILLING_HINT, '');
+    syncApiKeySheetBillingBlocks();
+  }
+
+  function fillApiKeySheetBillingForm(billing) {
+    resetApiKeySheetBillingForm();
+    const b = billing && typeof billing === 'object' ? billing : { mode: 'auto' };
+    const modeEl = $('#apiKeySheetBillingMode');
+    if (b.mode === 'manual') {
+      if (modeEl) modeEl.value = 'manual';
+      const r = b.rates || {};
+      for (const [id, key] of [['#apiKeySheetRateInput', 'input'], ['#apiKeySheetRateCacheRead', 'cacheRead'],
+        ['#apiKeySheetRateCacheWrite', 'cacheWrite'], ['#apiKeySheetRateOutput', 'output']]) {
+        const el = $(id); if (el) el.value = r[key] != null ? String(r[key]) : '';
+      }
+      const cur = $('#apiKeySheetRateCurrency'); if (cur) cur.value = b.currency === 'USD' ? 'USD' : 'CNY';
+    } else if (b.mode === 'official_multiplier') {
+      if (modeEl) modeEl.value = 'official_multiplier';
+      const el = $('#apiKeySheetMultiplierInput'); if (el) el.value = b.multiplier != null ? String(b.multiplier) : '';
+    } else {
+      if (modeEl) modeEl.value = 'auto';
+      setApiKeySheetPricingGroups([], typeof b.group === 'string' ? b.group : '');
+    }
+    syncApiKeySheetBillingBlocks();
+  }
+
+  function collectApiKeySheetBilling() {
+    if (IS_PHONE_LOCAL) return { billing: null };
+    const mode = $('#apiKeySheetBillingMode')?.value || 'auto';
+    if (mode === 'auto') {
+      const group = ($('#apiKeySheetPricingGroup')?.value || '').trim();
+      return { billing: group ? { mode: 'auto', group } : { mode: 'auto' } };
+    }
+    if (mode === 'manual') {
+      const rates = {};
+      for (const [key, id] of [['input', '#apiKeySheetRateInput'], ['cacheRead', '#apiKeySheetRateCacheRead'],
+        ['cacheWrite', '#apiKeySheetRateCacheWrite'], ['output', '#apiKeySheetRateOutput']]) {
+        const raw = ($(id)?.value || '').trim();
+        if (raw === '') return { error: '请填写完整的手动单价（输入、缓存命中、缓存写入、输出）。' };
+        const n = Number(raw);
+        if (!Number.isFinite(n) || n < 0) return { error: '手动单价需要填写有效的非负数字（每百万 token）。' };
+        rates[key] = n;
+      }
+      if (!Object.values(rates).some(n => n > 0)) return { error: '手动单价不能全部为 0。' };
+      const currency = $('#apiKeySheetRateCurrency')?.value === 'USD' ? 'USD' : 'CNY';
+      return { billing: { mode: 'manual', currency, rates } };
+    }
+    const raw = ($('#apiKeySheetMultiplierInput')?.value || '').trim();
+    const m = Number(raw);
+    if (raw === '' || !Number.isFinite(m) || m <= 0 || m > 1000) {
+      return { error: '官方价倍率需要是大于 0 且不超过 1000 的数字，例如 0.5。' };
+    }
+    return { billing: { mode: 'official_multiplier', multiplier: m } };
+  }
+
+  function fmtPricingRateMobile(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v)) return '-';
+    if (v === 0) return '0';
+    if (Math.abs(v) < 0.001) return String(Math.round(v * 1e6) / 1e6);
+    return String(Math.round(v * 1e4) / 1e4);
+  }
+
+  function formatPricingPreviewMobile(p) {
+    if (!p || !p.ok) return '';
+    if (p.mode === 'official_multiplier') return '官方价 × ' + String(Math.round(Number(p.multiplier) * 10000) / 10000);
+    const r = p.rates || {};
+    const sym = p.symbol || '¥';
+    const label = p.groupLabel ? `${p.label || '站点价'}（${p.groupLabel}）` : (p.label || '站点价');
+    return `${label}：输入 ${sym}${fmtPricingRateMobile(r.input)} / 缓存命中 ${sym}${fmtPricingRateMobile(r.cacheRead)} / 缓存写入 ${sym}${fmtPricingRateMobile(r.cacheWrite)} / 输出 ${sym}${fmtPricingRateMobile(r.output)} 每百万 token`;
+  }
+
+  async function detectApiKeySheetPricing() {
+    if (IS_PHONE_LOCAL || apiKeySheetState.detectingPricing || apiKeySheetState.saving || apiKeySheetState.kind !== 'relay') return;
+    const baseInput = $('#apiKeySheetBaseUrl');
+    const modelInput = $('#apiKeySheetModel');
+    const keyInput = $('#apiKeySheetInput');
+    const baseUrl = baseInput ? baseInput.value.trim() : '';
+    const model = modelInput ? modelInput.value.trim() : '';
+    if (!baseUrl) {
+      setApiKeySheetPricingStatus('请先填写接口地址（Base URL）。', 'error');
+      try { baseInput?.focus(); } catch { /* ignore */ }
+      return;
+    }
+    if (!model) {
+      setApiKeySheetPricingStatus('请先选择默认模型再检测站点价。', 'error');
+      try { modelInput?.focus(); } catch { /* ignore */ }
+      return;
+    }
+    const key = keyInput ? keyInput.value.trim() : '';
+    const group = ($('#apiKeySheetPricingGroup') && $('#apiKeySheetPricingGroup').value) || '';
+    apiKeySheetState.detectingPricing = true;
+    const btn = $('#apiKeySheetDetectPricing');
+    if (btn) { btn.disabled = true; btn.textContent = '检测中…'; }
+    setApiKeySheetPricingStatus('正在读取站点计价…', '');
+    const seq = ++apiKeySheetState.billingSeq;
+    try {
+      const body = { baseUrl, model };
+      if (group) body.group = group;
+      if (key) body.key = key; else body.useCurrentKey = true;
+      const data = await api('/api/deepseek-relay/pricing', { method: 'POST', body: JSON.stringify(body), timeout: 25000 });
+      if (seq !== apiKeySheetState.billingSeq || apiKeySheetState.kind !== 'relay') return;
+      if (data && data.ok && data.detected) {
+        apiKeySheetState.billingDetected = data;
+        setApiKeySheetPricingGroups(data.groups || [], data.pricing && data.pricing.group ? data.pricing.group : group);
+        if (data.pricing) setApiKeySheetPricingStatus(formatPricingPreviewMobile(data.pricing), 'ok');
+        else setApiKeySheetPricingStatus(data.error || '站点价目表里没有这个模型，可以改用手动填写单价。', 'error');
+      } else {
+        apiKeySheetState.billingDetected = null;
+        setApiKeySheetPricingStatus((data && data.error) || '这个站点没有公开的计费接口，可以改用手动填写单价。', 'error');
+      }
+    } catch (e) {
+      if (seq !== apiKeySheetState.billingSeq || apiKeySheetState.kind !== 'relay') return;
+      apiKeySheetState.billingDetected = null;
+      setApiKeySheetPricingStatus((e && e.message) || '获取站点计价失败，可以改用手动填写单价。', 'error');
+    } finally {
+      apiKeySheetState.detectingPricing = false;
+      if (btn) { btn.disabled = apiKeySheetState.saving; btn.textContent = '检测站点价'; }
+    }
+  }
+
+  function resetApiKeySheetModelChecks() {
+    apiKeySheetState.modelChecksBase = '';
+    const box = $('#apiKeySheetModelChecks');
+    if (box) box.innerHTML = '';
+    const wrap = $('#apiKeySheetModelChecksWrap');
+    if (wrap) wrap.hidden = true;
+    const count = $('#apiKeySheetModelChecksCount');
+    if (count) count.textContent = '';
+  }
+
+  function updateApiKeySheetModelChecksCount() {
+    const box = $('#apiKeySheetModelChecks');
+    const count = $('#apiKeySheetModelChecksCount');
+    if (!box || !count) return;
+    const all = box.querySelectorAll('input[type="checkbox"]');
+    const checked = box.querySelectorAll('input[type="checkbox"]:checked');
+    count.textContent = all.length ? `已选 ${checked.length}/${all.length}` : '';
+  }
+
+  function setApiKeySheetModelOptions(models, preferred = '', opts = {}) {
+    const select = $('#apiKeySheetModel');
+    if (!select) return '';
+    const unique = [];
+    for (const raw of models || []) {
+      const id = String(raw == null ? '' : raw).trim();
+      if (id && !unique.includes(id)) unique.push(id);
+    }
+    const prev = String(preferred == null ? '' : preferred).trim();
+    let chosen = prev && unique.includes(prev) ? prev : '';
+    if (!chosen && unique.length) {
+      chosen = (opts.preferFlash && unique.find(id => id.toLowerCase() === 'deepseek-flash')) || unique[0];
+    }
+    select.innerHTML = '';
+    if (!unique.length) {
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = opts.placeholder || '请先获取模型';
+      select.appendChild(placeholder);
+      select.value = '';
+      renderApiKeySheetModelMenu();
+      return '';
+    }
+    for (const id of unique) {
+      const opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = id;
+      select.appendChild(opt);
+    }
+    select.value = chosen;
+    renderApiKeySheetModelMenu();
+    return chosen;
+  }
+
+  function closeApiKeySheetModelMenu() {
+    const menu = $('#apiKeySheetModelMenu');
+    const trigger = $('#apiKeySheetModelTrigger');
+    if (menu) menu.hidden = true;
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  }
+
+  function renderApiKeySheetModelMenu() {
+    const select = $('#apiKeySheetModel');
+    const menu = $('#apiKeySheetModelMenu');
+    const trigger = $('#apiKeySheetModelTrigger');
+    const valueEl = $('#apiKeySheetModelValue');
+    if (!select || !menu || !trigger || !valueEl) return;
+    const options = [...select.options].map(o => ({ value: o.value, text: o.textContent || '' }));
+    const real = options.filter(o => o.value);
+    const selected = select.value || '';
+    const current = options.find(o => o.value === selected);
+    const placeholder = options.find(o => !o.value);
+    valueEl.textContent = current ? current.text : ((placeholder && placeholder.text) || '请先点击「获取模型」');
+    trigger.disabled = !!apiKeySheetState.saving || real.length === 0;
+    trigger.classList.toggle('placeholder', !current);
+    if (!real.length) closeApiKeySheetModelMenu();
+    menu.innerHTML = '';
+    for (const opt of real) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'api-key-sheet-model-option';
+      btn.setAttribute('role', 'option');
+      btn.dataset.value = opt.value;
+      btn.setAttribute('aria-selected', String(opt.value === selected));
+      btn.title = opt.value;
+      const label = document.createElement('span');
+      label.className = 'api-key-sheet-model-option-label';
+      label.textContent = opt.value;
+      const check = document.createElement('span');
+      check.className = 'api-key-sheet-model-option-check';
+      check.textContent = '✓';
+      btn.append(label, check);
+      btn.addEventListener('click', () => {
+        select.value = opt.value;
+        closeApiKeySheetModelMenu();
+        renderApiKeySheetModelMenu();
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        try { trigger.focus({ preventScroll: true }); } catch { /* ignore */ }
+      });
+      menu.appendChild(btn);
+    }
+  }
+
+  function openApiKeySheetModelMenu() {
+    const menu = $('#apiKeySheetModelMenu');
+    const trigger = $('#apiKeySheetModelTrigger');
+    if (!menu || !trigger || trigger.disabled) return;
+    renderApiKeySheetModelMenu();
+    if (trigger.disabled) return;
+    menu.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+    const selected = menu.querySelector('[aria-selected="true"]') || menu.querySelector('.api-key-sheet-model-option');
+    if (selected) { try { selected.focus({ preventScroll: true }); } catch { /* ignore */ } }
+  }
+
+  function toggleApiKeySheetModelMenu() {
+    const menu = $('#apiKeySheetModelMenu');
+    if (!menu) return;
+    if (menu.hidden) openApiKeySheetModelMenu();
+    else closeApiKeySheetModelMenu();
+  }
+
+  function syncApiKeySheetModelSelectToChecks() {
+    const checked = apiKeySheetCheckedModels();
+    if (checked === null) return;
+    setApiKeySheetModelOptions(checked, '', { placeholder: checked.length ? '' : '请先勾选模型' });
+  }
+
+  function renderApiKeySheetModelChecks(models, baseUrl = '') {
+    const wrap = $('#apiKeySheetModelChecksWrap');
+    const box = $('#apiKeySheetModelChecks');
+    if (!wrap || !box) return;
+    if (IS_PHONE_LOCAL) { resetApiKeySheetModelChecks(); return; }
+    const unique = [];
+    for (const raw of models || []) {
+      const id = String(raw == null ? '' : raw).trim();
+      if (id && !unique.includes(id)) unique.push(id);
+    }
+    box.innerHTML = '';
+    if (!unique.length) { resetApiKeySheetModelChecks(); return; }
+    for (const id of unique) {
+      const label = document.createElement('label');
+      label.className = 'api-key-sheet-model-check';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = id;
+      input.checked = true;
+      input.addEventListener('change', () => {
+        updateApiKeySheetModelChecksCount();
+        syncApiKeySheetModelSelectToChecks();
+      });
+      const span = document.createElement('span');
+      span.textContent = id;
+      span.title = id;
+      label.append(input, span);
+      box.appendChild(label);
+    }
+    apiKeySheetState.modelChecksBase = String(baseUrl || '').trim();
+    wrap.hidden = false;
+    updateApiKeySheetModelChecksCount();
+  }
+
+  function setApiKeySheetModelChecksAll(checked) {
+    if (IS_PHONE_LOCAL) return;
+    const box = $('#apiKeySheetModelChecks');
+    if (!box) return;
+    for (const input of box.querySelectorAll('input[type="checkbox"]')) input.checked = !!checked;
+    updateApiKeySheetModelChecksCount();
+    syncApiKeySheetModelSelectToChecks();
+  }
+
+  function apiKeySheetCheckedModels() {
+    if (IS_PHONE_LOCAL) return null;
+    const box = $('#apiKeySheetModelChecks');
+    if (!box) return null;
+    const inputs = [...box.querySelectorAll('input[type="checkbox"]')];
+    if (!inputs.length) return null;
+    return inputs.filter(input => input.checked).map(input => input.value);
+  }
+
+  function syncApiKeySheetModelChecksFromBase() {
+    const baseInput = $('#apiKeySheetBaseUrl');
+    if (apiKeySheetState.modelChecksBase) {
+      const base = baseInput ? baseInput.value.trim().replace(/\/+$/, '') : '';
+      const saved = apiKeySheetState.modelChecksBase.trim().replace(/\/+$/, '');
+      if (base !== saved) {
+        resetApiKeySheetModelChecks();
+        setApiKeySheetModelOptions([], '', { placeholder: '请先点击「获取模型」' });
+      }
+    }
   }
 
   function setApiKeySheetSaving(saving) {
@@ -1010,10 +1481,17 @@
     save.disabled = saving;
     save.textContent = saving ? '正在验证…' : '保存并验证';
     for (const id of ['#apiKeySheetCancel', '#apiKeySheetClose', '#apiKeySheetInput', '#apiKeySheetShow',
-      '#apiKeySheetKindOfficial', '#apiKeySheetKindRelay', '#apiKeySheetBaseUrl', '#apiKeySheetModel', '#apiKeySheetFetchModels']) {
+      '#apiKeySheetKindOfficial', '#apiKeySheetKindRelay', '#apiKeySheetBaseUrl', '#apiKeySheetModel', '#apiKeySheetFetchModels',
+      '#apiKeySheetBillingMode', '#apiKeySheetDetectPricing', '#apiKeySheetPricingGroup', '#apiKeySheetRateInput',
+      '#apiKeySheetRateCacheRead', '#apiKeySheetRateCacheWrite', '#apiKeySheetRateOutput', '#apiKeySheetRateCurrency',
+      '#apiKeySheetMultiplierInput', '#apiKeySheetModelsAll', '#apiKeySheetModelsNone']) {
       const node = $(id);
-      if (node) node.disabled = saving || (id === '#apiKeySheetFetchModels' && apiKeySheetState.fetchingModels);
+      if (node) {
+        node.disabled = saving || (id === '#apiKeySheetFetchModels' && apiKeySheetState.fetchingModels) ||
+          (id === '#apiKeySheetDetectPricing' && apiKeySheetState.detectingPricing);
+      }
     }
+    renderApiKeySheetModelMenu();
   }
 
   function updateApiKeySheetHintText() {
@@ -1027,7 +1505,7 @@
     const hint = configured && info.hint ? '（' + info.hint + '）' : '';
     if (relay) {
       if (currentRelay) {
-        note.textContent = '当前正在使用非官方 Key' + hint + '；修改地址/模型或粘贴新 Key 会保存并切换为当前使用，密钥只保存在本机。';
+        note.textContent = '当前正在使用非官方 Key' + hint + '；修改地址/模型或粘贴新 Key 会保存并切换为当前使用，留空 Key 可直接更新计费设置；密钥只保存在本机。';
         input.placeholder = '已保存' + hint + '，粘贴新 Key 添加并切换';
       } else {
         note.textContent = configured
@@ -1077,9 +1555,12 @@
       // 当前正在使用非官方 Key：默认切到非官方页，并带出已保存的地址和模型
       if (info && info.configured && info.provider === 'relay' && !apiKeySheetState.touchedKind && apiKeySheetState.kind !== 'relay') {
         const baseInput = $('#apiKeySheetBaseUrl');
-        const modelInput = $('#apiKeySheetModel');
         if (baseInput && !baseInput.value.trim() && info.baseUrl) baseInput.value = info.baseUrl;
-        if (modelInput && !modelInput.value.trim() && info.model) modelInput.value = info.model;
+        const infoModels = Array.isArray(info.models) && info.models.length ? info.models : (info.model ? [info.model] : []);
+        renderApiKeySheetModelChecks(infoModels, info.baseUrl || '');
+        apiKeySheetState.modelChecksBase = String(info.baseUrl || '').trim();
+        setApiKeySheetModelOptions(infoModels, info.model || '', { preferFlash: true, placeholder: '请先点击「获取模型」' });
+        fillApiKeySheetBillingForm(info.billing);
         setApiKeySheetKind('relay');
       } else {
         updateApiKeySheetHintText();
@@ -1135,15 +1616,14 @@
     input.placeholder = 'sk-...';
     const baseInput = $('#apiKeySheetBaseUrl');
     if (baseInput) baseInput.value = '';
-    const modelInput = $('#apiKeySheetModel');
-    if (modelInput) modelInput.value = '';
-    const modelList = $('#apiKeySheetModelList');
-    if (modelList) modelList.innerHTML = '';
+    setApiKeySheetModelOptions([], '', { placeholder: '请先点击「获取模型」' });
     const fetchBtn = $('#apiKeySheetFetchModels');
     if (fetchBtn) fetchBtn.textContent = '获取模型';
     const show = $('#apiKeySheetShow');
     if (show) { show.setAttribute('aria-pressed', 'false'); show.textContent = '显示'; }
     setApiKeySheetKind('official');
+    resetApiKeySheetModelChecks();
+    resetApiKeySheetBillingForm();
     setApiKeySheetSaving(false);
     setApiKeySheetStatus('', '');
     sheet.hidden = false;
@@ -1154,6 +1634,7 @@
     const sheet = $('#apiKeySheet');
     if (!sheet || sheet.hidden) return;
     sheet.hidden = true;
+    closeApiKeySheetModelMenu();
     apiKeySheetState.onSaved = null;
     apiKeySheetState.info = null;
     apiKeySheetState.seq++;
@@ -1179,6 +1660,7 @@
       return;
     }
     apiKeySheetState.fetchingModels = true;
+    let autoDetect = false;
     const btn = $('#apiKeySheetFetchModels');
     if (btn) { btn.disabled = true; btn.textContent = '获取中…'; }
     setApiKeySheetStatus('正在获取模型列表…', '');
@@ -1186,43 +1668,41 @@
       let data;
       if (IS_PHONE_LOCAL) {
         data = await phoneBridgeCall('fetchRelayModels', baseUrl, key);
-        if (!data || data.ok === false) throw new Error((data && (data.error || data.message)) || '获取模型列表失败，请手动填写模型 ID。');
+        if (!data || data.ok === false) throw new Error((data && (data.error || data.message)) || '获取模型列表失败，请稍后重试。');
       } else {
         data = await api('/api/deepseek-relay/models', { method: 'POST', body: JSON.stringify({ baseUrl, key }), timeout: 25000 });
       }
       const sheet = $('#apiKeySheet');
       if (!sheet || sheet.hidden || apiKeySheetState.kind !== 'relay') return;
       const models = Array.isArray(data && data.models) ? data.models.filter(m => typeof m === 'string' && m) : [];
-      const list = $('#apiKeySheetModelList');
-      if (list) {
-        list.innerHTML = '';
-        for (const id of models) {
-          const opt = document.createElement('option');
-          opt.value = id;
-          list.appendChild(opt);
-        }
-      }
       if (!models.length) {
-        setApiKeySheetStatus('接口没有返回可用模型，请手动填写模型 ID。', 'error');
+        setApiKeySheetStatus('接口没有返回可用模型，请检查接口地址或 Key。', 'error');
         return;
       }
-      let picked = '';
-      if (!modelInput.value.trim()) {
-        // 列表里有 deepseek-flash 时默认选它；只有一个模型时选那个
-        picked = models.find(m => m.toLowerCase() === 'deepseek-flash') || (models.length === 1 ? models[0] : '');
-        if (picked) modelInput.value = picked;
-      }
+      const previous = modelInput ? modelInput.value.trim() : '';
+      renderApiKeySheetModelChecks(models, baseUrl);
+      apiKeySheetState.modelChecksBase = String(baseUrl || '').trim();
+      // 列表里有 deepseek-flash 且原来没选模型时默认选它；否则保留原选择或选第一个
+      const chosen = setApiKeySheetModelOptions(models, previous, { preferFlash: true });
+      const picked = !previous || !models.includes(previous) ? chosen : '';
+      const mode = ($('#apiKeySheetBillingMode') && $('#apiKeySheetBillingMode').value) || 'auto';
+      autoDetect = !IS_PHONE_LOCAL && mode === 'auto' && !!modelInput.value.trim();
       setApiKeySheetStatus(picked
-        ? '已获取 ' + models.length + ' 个模型，已默认选用 ' + picked + '。'
-        : '已获取 ' + models.length + ' 个模型，点击模型 ID 输入框选择。', 'ok');
+        ? '已获取 ' + models.length + ' 个模型，已默认选用 ' + picked + (IS_PHONE_LOCAL ? '。' : '，全部模型已勾选。')
+        : (IS_PHONE_LOCAL ? '已获取 ' + models.length + ' 个模型。'
+          : '已获取 ' + models.length + ' 个模型，已全部勾选。'), 'ok');
     } catch (e) {
       const sheet = $('#apiKeySheet');
       if (sheet && !sheet.hidden && apiKeySheetState.kind === 'relay') {
-        setApiKeySheetStatus(e.message || '获取模型列表失败，请手动填写模型 ID。', 'error');
+        setApiKeySheetStatus(e.message || '获取模型列表失败，请稍后重试。', 'error');
       }
     } finally {
       apiKeySheetState.fetchingModels = false;
       if (btn) { btn.disabled = apiKeySheetState.saving; btn.textContent = '获取模型'; }
+      const sheet = $('#apiKeySheet');
+      if (autoDetect && sheet && !sheet.hidden && apiKeySheetState.kind === 'relay') {
+        void detectApiKeySheetPricing();
+      }
     }
   }
 
@@ -1232,40 +1712,92 @@
     const input = $('#apiKeySheetInput');
     if (!input) return;
     const key = input.value.trim();
-    if (!key) {
-      setApiKeySheetStatus('请先粘贴 API Key。', 'error');
-      try { input.focus(); } catch { /* ignore */ }
-      return;
-    }
     let payload = { key };
+    let billingOnly = false;
     if (relay) {
-      if (key.length > 512 || /[\s\u0000-\u001f\u007f]/.test(key)) {
-        setApiKeySheetStatus('Key 格式看起来不对：不能包含空格或换行。', 'error');
-        try { input.focus(); input.select(); } catch { /* ignore */ }
-        return;
-      }
       const baseInput = $('#apiKeySheetBaseUrl');
       const modelInput = $('#apiKeySheetModel');
       const baseUrl = baseInput.value.trim();
-      const model = modelInput.value.trim();
-      if (!baseUrl) {
-        setApiKeySheetStatus('请填写接口地址（Base URL）。', 'error');
-        try { baseInput.focus(); } catch { /* ignore */ }
-        return;
+      let model = modelInput.value.trim();
+      const rawChecked = apiKeySheetCheckedModels();
+      const normBase = v => String(v || '').trim().replace(/\/+$/, '');
+      const checksBase = apiKeySheetState.modelChecksBase;
+      const checked = rawChecked && (!checksBase || normBase(checksBase) === normBase(baseUrl)) ? rawChecked : null;
+      if (checked) {
+        if (!checked.length) {
+          setApiKeySheetStatus('请至少勾选一个支持的模型。', 'error');
+          return;
+        }
+        if (!checked.includes(model)) {
+          if (checked.length === 1) {
+            model = checked[0];
+            modelInput.value = model;
+            renderApiKeySheetModelMenu();
+          } else if (model) {
+            setApiKeySheetStatus('默认模型 ID 需要包含在已勾选的模型里，请从列表里选择默认模型，或取消勾选其他模型。', 'error');
+            try { modelInput.focus(); } catch { /* ignore */ }
+            return;
+          } else {
+            model = checked[0];
+            modelInput.value = model;
+          }
+        }
       }
-      if (!model) {
-        setApiKeySheetStatus('请填写模型 ID。', 'error');
-        try { modelInput.focus(); } catch { /* ignore */ }
-        return;
+      if (!key) {
+        const info = apiKeySheetState.info;
+        if (!IS_PHONE_LOCAL && info && info.provider === 'relay' && baseUrl && model &&
+            baseUrl === info.baseUrl && model === info.model) {
+          const collected = collectApiKeySheetBilling();
+          if (collected.error) { setApiKeySheetStatus(collected.error, 'error'); return; }
+          billingOnly = true;
+          payload = { billing: collected.billing };
+          if (checked && checked.length > 1) payload.models = checked;
+          const savedModels = Array.isArray(info.models) && info.models.length ? info.models : [info.model];
+          if (payload.models && payload.models.length === savedModels.length &&
+              payload.models.every(id => savedModels.includes(id))) {
+            delete payload.models;
+          }
+        } else {
+          setApiKeySheetStatus('请先粘贴 API Key。', 'error');
+          try { input.focus(); } catch { /* ignore */ }
+          return;
+        }
+      } else {
+        if (key.length > 512 || /[\s\u0000-\u001f\u007f]/.test(key)) {
+          setApiKeySheetStatus('Key 格式看起来不对：不能包含空格或换行。', 'error');
+          try { input.focus(); input.select(); } catch { /* ignore */ }
+          return;
+        }
+        if (!baseUrl) {
+          setApiKeySheetStatus('请填写接口地址（Base URL）。', 'error');
+          try { baseInput.focus(); } catch { /* ignore */ }
+          return;
+        }
+        if (!model) {
+          setApiKeySheetStatus('请选择默认模型 ID。', 'error');
+          try { modelInput.focus(); } catch { /* ignore */ }
+          return;
+        }
+        payload = { key, provider: 'relay', baseUrl, model };
+        if (!IS_PHONE_LOCAL && checked && checked.length > 1) payload.models = checked;
+        if (!IS_PHONE_LOCAL) {
+          const collected = collectApiKeySheetBilling();
+          if (collected.error) { setApiKeySheetStatus(collected.error, 'error'); return; }
+          const billing = collected.billing;
+          if (!(billing && billing.mode === 'auto' && !billing.group)) payload.billing = billing;
+        }
       }
-      payload = { key, provider: 'relay', baseUrl, model };
+    } else if (!key) {
+      setApiKeySheetStatus('请先粘贴 API Key。', 'error');
+      try { input.focus(); } catch { /* ignore */ }
+      return;
     } else if (key.length > 512 || !/^sk-[A-Za-z0-9_-]{10,}$/.test(key)) {
       setApiKeySheetStatus('Key 格式看起来不对，DeepSeek 的 Key 通常以 sk- 开头。', 'error');
       try { input.focus(); input.select(); } catch { /* ignore */ }
       return;
     }
     setApiKeySheetSaving(true);
-    setApiKeySheetStatus('正在验证并保存…', '');
+    setApiKeySheetStatus(billingOnly ? '正在保存计费设置…' : '正在验证并保存…', '');
     try {
       let data;
       if (IS_PHONE_LOCAL) {
@@ -1276,6 +1808,8 @@
         if (!data || data.ok === false) {
           throw new Error((data && (data.message || data.error)) || '保存 API Key 失败，请稍后重试。');
         }
+      } else if (billingOnly) {
+        data = await api('/api/deepseek-key/billing', { method: 'POST', body: JSON.stringify(payload), timeout: 20000 });
       } else {
         data = await api('/api/deepseek-key', { method: 'POST', body: JSON.stringify(payload), timeout: 50000 });
       }
@@ -1284,9 +1818,11 @@
       const balanceText = data && data.balance ? '（当前余额：' + data.balance + '）' : '';
       setApiKeySheetSaving(false);
       closeApiKeySheet();
-      toast(relay
-        ? '非官方 API Key 已保存，可以开始使用了'
-        : (noBalance ? 'API Key 已保存，但账户余额不足，请先充值' + balanceText : 'API Key 已保存，可以开始使用了'), noBalance ? 'err' : '');
+      toast(billingOnly
+        ? '计费设置已更新'
+        : (relay
+          ? '非官方 API Key 已保存，可以开始使用了'
+          : (noBalance ? 'API Key 已保存，但账户余额不足，请先充值' + balanceText : 'API Key 已保存，可以开始使用了')), noBalance ? 'err' : '');
       // 旧 Key 的余额查询可能还没回来：作废它，重新打开余额卡片时按新 Key 查询
       resetBalanceQuery();
       if (IS_PHONE_LOCAL) {
@@ -1294,6 +1830,7 @@
         void loadBalance(true);
       }
       try { await loadBoot(); } catch { /* ignore */ }
+      if (!IS_PHONE_LOCAL) syncRelayPricingMobile(true);
       if (onSaved) { try { onSaved(data); } catch (e) { console.error(e); } }
     } catch (e) {
       const sheet = $('#apiKeySheet');
@@ -1375,6 +1912,7 @@
     else if (top.id === 'balancePopover') closeBalancePopover();
     else if (top.id === 'confirmKeySwitch') resolveKeySwitchConfirm(false);
     else if (top.id === 'confirmKeyDelete') resolveKeyDeleteConfirm(false);
+    else if (top.id === 'confirmCloudUpload') resolveCloudUploadConfirm(false);
     else top.hidden = true;
     return true;
   }
@@ -3227,8 +3765,10 @@
   }
 
   /** 按每个子代理自身的模型计价，父代理只算自己的 usage，避免嵌套子代理重复计价 */
-  function subagentCostCnyMobile(roots, totalSub, ts, mainModel) {
+  function subagentCostCnyMobile(roots, totalSub, ts, mainModel, ctx) {
     if (!roots.length || !totalSub) return null;
+    const pctx = ctx || officialPricingCtxMobile();
+    if (pctx.kind === 'unknown') return null;
     const children = subagentChildrenMapMobile();
     const seen = new Set();
     let cost = 0;
@@ -3237,8 +3777,8 @@
       if (!a || seen.has(a.agentId)) return;
       seen.add(a.agentId);
       if (a.usage) {
-        const est = usageSplitCnyMobile(a.usagePeak, a.usageOffpeak, a.usage, ts, a.model || mainModel) ||
-          estimateCnyMobile(a.usage, ts, a.model || mainModel);
+        const est = usageSplitCnyMobile(a.usagePeak, a.usageOffpeak, a.usage, ts, a.model || mainModel, pctx) ||
+          estimateCnyMobile(a.usage, ts, a.model || mainModel, undefined, pctx);
         if (est) {
           cost += est.cny;
           counted = sumUsageMobile(counted, a.usage);
@@ -3248,7 +3788,7 @@
     };
     for (const a of roots) visit(a);
     if (usageTokenTotalMobile(totalSub) > usageTokenTotalMobile(counted) + 1) {
-      const est = estimateCnyMobile(subtractUsageMobile(totalSub, counted), ts, mainModel);
+      const est = estimateCnyMobile(subtractUsageMobile(totalSub, counted), ts, mainModel, undefined, pctx);
       if (est) cost += est.cny;
     }
     return cost;
@@ -3267,8 +3807,10 @@
     }
     const next = { ...(meta || {}) };
     if (block.usage) next.subUsage = block.usage;
-    const cost = subagentCostCnyMobile(roots, totalSub, meta && meta.ts, turnModelIdMobile(meta));
+    const ctx = pricingCtxForMetaMobile(meta);
+    const cost = subagentCostCnyMobile(roots, totalSub, meta && meta.ts, turnModelIdMobile(meta), ctx);
     if (cost != null) next.subCostCny = cost;
+    else delete next.subCostCny;
     return next;
   }
 
@@ -3927,7 +4469,14 @@
         t = t.slice(0, idx).trim();
       }
     }
-    return { text: t, quotes: parsed.quotes, ref, sources, files, fileRef };
+    // 云解析附件只是显示成只读快照卡片，原文和上传通道保持原样
+    let cloudLabel = '';
+    if (digest && typeof digest.splitCloudLabel === 'function') {
+      const cloud = digest.splitCloudLabel(t);
+      t = cloud.text;
+      cloudLabel = cloud.cloudLabel;
+    }
+    return { text: t, quotes: parsed.quotes, ref, sources, files, fileRef, cloudLabel };
   }
 
   function pathBaseName(p) {
@@ -3940,10 +4489,11 @@
   function userChips(items) {
     const row = el('div', 'user-chips');
     for (const item of items) {
-      const chip = el('span', 'user-chip');
+      const chip = el('span', 'user-chip' + (item.cls ? ' ' + item.cls : ''));
       chip.title = item.tip;
       chip.appendChild(el('span', 'user-chip-ic', item.icon));
       chip.appendChild(el('span', 'user-chip-name', item.label));
+      if (item.tag) chip.appendChild(el('span', 'user-chip-tag', item.tag));
       row.appendChild(chip);
     }
     return row;
@@ -4035,12 +4585,19 @@
     } else if (info.ref) {
       d.appendChild(el('span', 'ref-tag', '引用对话 · 已按问题筛选'));
     }
-    if (info.files.length) {
-      d.appendChild(userChips(info.files.map(f => ({
+    if (info.cloudLabel || info.files.length) {
+      const chips = [];
+      if (info.cloudLabel) {
+        const tip = (window.ClaudeRefDigest?.CLOUD_LABEL_TIP ||
+          '发送时上传到 DeepSeek 的文档快照，本地修改不会同步；需要更新请重新勾选云解析发送。云端默认保留 24 小时。') + '\n' + info.cloudLabel;
+        chips.push({ icon: '📄', label: info.cloudLabel, tip, tag: '云解析快照', cls: 'cloud-file' });
+      }
+      for (const f of info.files) chips.push({
         icon: f.isDir ? '📁' : '📄',
         label: pathBaseName(f.path) || f.path,
         tip: f.path + (f.isDir ? '（文件夹）' : '')
-      }))));
+      });
+      d.appendChild(userChips(chips));
     } else if (info.fileRef) {
       d.appendChild(el('span', 'ref-tag', '引用文件'));
     }
@@ -5383,6 +5940,111 @@
     }
   };
 
+  // 非官方 Key 的计费来源由服务端解析；取不到时只显示 tokens，不套用官方价。
+  const relayPricingStateM = { active: false, key: '', loading: false, seq: 0, data: null };
+
+  function officialPricingCtxMobile() {
+    return { kind: 'official', symbol: '¥', multiplier: 1 };
+  }
+
+  function pricingCtxFromDescriptorMobile(p) {
+    if (!p || !p.ok) return { kind: 'unknown', symbol: '¥', error: (p && p.error) || '未获取站点计价' };
+    if (p.mode === 'official_multiplier') {
+      const m = Number(p.multiplier);
+      if (!Number.isFinite(m) || m <= 0) return { kind: 'unknown', symbol: '¥' };
+      return { kind: 'multiplier', symbol: p.symbol || '¥', multiplier: m, label: p.label || '官方价折扣' };
+    }
+    const r = p.rates || {};
+    const rates = {};
+    for (const [key, field] of [['hit', 'cacheRead'], ['miss', 'input'], ['write', 'cacheWrite'], ['out', 'output']]) {
+      const n = Number(r[field]);
+      if (!Number.isFinite(n) || n < 0) return { kind: 'unknown', symbol: '¥' };
+      rates[key] = n;
+    }
+    const fixed = {
+      kind: 'fixed', symbol: p.symbol || '¥', rates,
+      label: p.label || (p.mode === 'manual' ? '手动单价' : '站点价'),
+      groupLabel: p.groupLabel || '', currency: p.currency || 'CNY', mode: p.mode || 'auto'
+    };
+    if (p.byModel && typeof p.byModel === 'object') fixed.byModel = p.byModel;
+    return fixed;
+  }
+
+  function pricingCtxForModelMobile(ctx, model) {
+    if (!ctx || !ctx.byModel || typeof ctx.byModel !== 'object') return ctx;
+    const want = String(model || '').trim();
+    const sub = want ? ctx.byModel[want] : null;
+    if (!sub) return { kind: 'unknown', symbol: ctx.symbol || '¥', error: '站点价目表里没有模型「' + want + '」' };
+    return pricingCtxFromDescriptorMobile(sub);
+  }
+
+  function mobileRelayActive() {
+    const settings = (S.boot && S.boot.settings) || {};
+    if (settings.cloudDocumentsAvailable === false) return true;
+    if (IS_PHONE_LOCAL) {
+      try {
+        const info = phoneKeyInfo();
+        if (info && info.configured && info.provider === 'relay') return true;
+      } catch { /* ignore */ }
+    }
+    return false;
+  }
+
+  function activePricingCtxMobile() {
+    if (!mobileRelayActive()) return officialPricingCtxMobile();
+    if (relayPricingStateM.data) return pricingCtxFromDescriptorMobile(relayPricingStateM.data);
+    return { kind: 'unknown', symbol: '¥', error: relayPricingStateM.loading ? '正在获取站点计价' : '未获取站点计价' };
+  }
+
+  function pricingCtxForMetaMobile(meta) {
+    const billing = meta && meta.billing;
+    if (billing && typeof billing === 'object') {
+      if (billing.provider === 'relay') return pricingCtxFromDescriptorMobile(billing);
+      if (billing.provider === 'official') return officialPricingCtxMobile();
+    }
+    return activePricingCtxMobile();
+  }
+
+  async function loadRelayPricingMobile(force = false) {
+    const settings = (S.boot && S.boot.settings) || {};
+    const relay = mobileRelayActive();
+    if (!relay) {
+      const had = relayPricingStateM.active || !!relayPricingStateM.data;
+      relayPricingStateM.seq++;
+      relayPricingStateM.active = false;
+      relayPricingStateM.key = '';
+      relayPricingStateM.loading = false;
+      relayPricingStateM.data = null;
+      if (had) refreshMobileTurnMetaEls();
+      return;
+    }
+    const key = String(settings.relayPricingKey || 'relay');
+    if (!force && relayPricingStateM.active && relayPricingStateM.key === key &&
+        (relayPricingStateM.loading || relayPricingStateM.data)) return;
+    relayPricingStateM.active = true;
+    relayPricingStateM.key = key;
+    relayPricingStateM.loading = true;
+    relayPricingStateM.data = null;
+    const seq = ++relayPricingStateM.seq;
+    refreshMobileTurnMetaEls();
+    try {
+      const data = await api('/api/deepseek-relay/pricing');
+      if (seq !== relayPricingStateM.seq) return;
+      relayPricingStateM.loading = false;
+      relayPricingStateM.data = data && data.ok && data.pricing
+        ? data.pricing : { ok: false, error: (data && data.error) || '未获取站点计价' };
+    } catch (e) {
+      if (seq !== relayPricingStateM.seq) return;
+      relayPricingStateM.loading = false;
+      relayPricingStateM.data = { ok: false, error: (e && e.message) || '未获取站点计价' };
+    }
+    refreshMobileTurnMetaEls();
+  }
+
+  function syncRelayPricingMobile(force = false) {
+    void loadRelayPricingMobile(force);
+  }
+
   function isPeakTimeMobile(ts) {
     const d = ts ? new Date(ts) : new Date();
     if (isNaN(d.getTime())) return false;
@@ -5396,35 +6058,55 @@
     return /v4-pro/i.test(String(model || '')) ? 'pro' : 'flash';
   }
 
-  function pricesForMobile(model, peak) {
-    return DS_PRICES_M[priceTierMobile(model)][peak ? 'peak' : 'offpeak'];
+  function pricesForMobile(model, peak, ctx) {
+    const base = DS_PRICES_M[priceTierMobile(model)][peak ? 'peak' : 'offpeak'];
+    const m = ctx && ctx.kind === 'multiplier' ? ctx.multiplier : 1;
+    return { hit: base.hit * m, miss: base.miss * m, out: base.out * m };
   }
 
-  function estimateCnyMobile(usage, ts, model, peakOverride) {
+  function estimateCnyMobile(usage, ts, model, peakOverride, ctx) {
     if (!usage) return null;
+    const pctx = ctx || officialPricingCtxMobile();
+    if (pctx.kind === 'unknown') return null;
     const hit = usage.cache_read_input_tokens || 0;
-    const miss = (usage.input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
+    const input = usage.input_tokens || 0;
+    const write = usage.cache_creation_input_tokens || 0;
+    const miss = input + write;
     const out = usage.output_tokens || 0;
     if (!hit && !miss && !out) return null;
+    if (pctx.kind === 'fixed') {
+      const mctx = pricingCtxForModelMobile(pctx, model);
+      if (mctx.kind !== 'fixed') return null;
+      const r = mctx.rates;
+      const cny = (hit * r.hit + input * r.miss + write * r.write + out * r.out) / 1e6;
+      return { cny, peak: false, tier: priceTierMobile(model), symbol: mctx.symbol, ctx: mctx, fixed: true };
+    }
     const peak = typeof peakOverride === 'boolean' ? peakOverride : isPeakTimeMobile(ts);
-    const p = pricesForMobile(model, peak);
-    return { cny: (hit * p.hit + miss * p.miss + out * p.out) / 1e6, peak, tier: priceTierMobile(model) };
+    const p = pricesForMobile(model, peak, pctx);
+    return { cny: (hit * p.hit + miss * p.miss + out * p.out) / 1e6, peak, tier: priceTierMobile(model), symbol: pctx.symbol, ctx: pctx };
   }
 
   /** 高峰/空闲桶分别计价；分桶没覆盖的旧数据按轮次结束时间兜底 */
-  function usageSplitCnyMobile(usagePeak, usageOffpeak, totalUsage, ts, model) {
+  function usageSplitCnyMobile(usagePeak, usageOffpeak, totalUsage, ts, model, ctx) {
     if (!usagePeak && !usageOffpeak) return null;
+    const pctx = ctx || officialPricingCtxMobile();
+    if (pctx.kind === 'unknown') return null;
+    if (pctx.kind === 'fixed') {
+      const total = totalUsage || sumUsageMobile(usagePeak, usageOffpeak);
+      const est = estimateCnyMobile(total, ts, model, false, pctx);
+      return est ? { ...est, split: false, peak: false } : null;
+    }
     let cny = 0;
     let covered = null;
-    const peakEst = estimateCnyMobile(usagePeak, ts, model, true);
-    const offpeakEst = estimateCnyMobile(usageOffpeak, ts, model, false);
+    const peakEst = estimateCnyMobile(usagePeak, ts, model, true, pctx);
+    const offpeakEst = estimateCnyMobile(usageOffpeak, ts, model, false, pctx);
     if (peakEst) { cny += peakEst.cny; covered = sumUsageMobile(covered, usagePeak); }
     if (offpeakEst) { cny += offpeakEst.cny; covered = sumUsageMobile(covered, usageOffpeak); }
     if (totalUsage && usageTokenTotalMobile(totalUsage) > usageTokenTotalMobile(covered) + 1) {
-      const rest = estimateCnyMobile(subtractUsageMobile(totalUsage, covered), ts, model);
+      const rest = estimateCnyMobile(subtractUsageMobile(totalUsage, covered), ts, model, undefined, pctx);
       if (rest) cny += rest.cny;
     }
-    return { cny, tier: priceTierMobile(model), peak: isPeakTimeMobile(ts) };
+    return { cny, tier: priceTierMobile(model), peak: isPeakTimeMobile(ts), symbol: pctx.symbol, ctx: pctx };
   }
 
   /** 这一轮实际使用的模型和推理档位；旧记录没按轮保存时回退到会话设置 */
@@ -5475,18 +6157,20 @@
         parts.push(`${rate}%`);
       }
     }
+    const pricingCtx = pricingCtxForMetaMobile(meta);
     const mainEst = !hideTokensCost
-      ? (usageSplitCnyMobile(meta.usagePeak, meta.usageOffpeak, baseT, meta.ts, model) ||
-        estimateCnyMobile(baseT, meta.ts, model))
+      ? (usageSplitCnyMobile(meta.usagePeak, meta.usageOffpeak, baseT, meta.ts, model, pricingCtx) ||
+        estimateCnyMobile(baseT, meta.ts, model, undefined, pricingCtx))
       : null;
     const subEst = !hideTokensCost && sub
       ? (typeof meta.subCostCny === 'number'
-        ? { cny: meta.subCostCny }
-        : estimateCnyMobile(sub, meta.ts, model))
+        ? { cny: meta.subCostCny, symbol: pricingCtx.symbol || '¥' }
+        : estimateCnyMobile(sub, meta.ts, model, undefined, pricingCtx))
       : null;
     const cny = (mainEst?.cny || 0) + (subEst?.cny || 0);
     if (!hideTokensCost && cny > 0.0005) {
-      parts.push(`≈¥${cny < 0.01 ? cny.toFixed(3) : cny.toFixed(2)}`);
+      const symbol = mainEst?.symbol || subEst?.symbol || pricingCtx.symbol || '¥';
+      parts.push(`≈${symbol}${cny < 0.01 ? cny.toFixed(3) : cny.toFixed(2)}`);
     }
     return parts.join(' · ');
   }
@@ -10516,7 +11200,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         openImageViewer(img.preview, S.pendingImages.map(x => x.preview), i);
       };
       d.appendChild(im);
-      const b = el('button', null, '×');
+      const b = el('button');
+      b.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6m0-6L3 9"/></svg>';
       b.type = 'button';
       b.title = '';
       b.setAttribute('aria-label', '移除');
@@ -11800,7 +12485,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         toggle.setAttribute('aria-pressed', String(!!f.cloud));
         documentSuggestions?.describe(toggle, f);
         toggle.onclick = () => {
-          if (S.sending) return;
+          if (S.sending || toggle.getAttribute('aria-disabled') === 'true') return;
           f.cloudManual = true;
           f.cloud = !f.cloud;
           renderPendingFiles();
@@ -12252,7 +12937,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const cloud = forCloud.length ? window.ClaudeRefDigest.cloudFileSelection(forCloud, files) : null;
       if (cloud) {
         if (text.startsWith('/')) throw new Error('斜杠命令不能附带云解析文档。');
-        if (!window.confirm(cloud.prompt)) return;
+        if (!await confirmCloudUpload(cloud)) return;
         finalText = [finalText, cloud.label].filter(Boolean).join('\n\n');
       }
       const filePaths = [];
@@ -13591,6 +14276,14 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
     if (confirmKeyDeleteSheet) confirmKeyDeleteSheet.addEventListener('click', e => {
       if (e.target === confirmKeyDeleteSheet) resolveKeyDeleteConfirm(false);
     });
+    const cancelCloudUpload = $('#cancelCloudUpload');
+    if (cancelCloudUpload) cancelCloudUpload.onclick = () => resolveCloudUploadConfirm(false);
+    const confirmCloudUploadBtn = $('#confirmCloudUploadBtn');
+    if (confirmCloudUploadBtn) confirmCloudUploadBtn.onclick = () => resolveCloudUploadConfirm(true);
+    const confirmCloudUploadSheet = $('#confirmCloudUpload');
+    if (confirmCloudUploadSheet) confirmCloudUploadSheet.addEventListener('click', e => {
+      if (e.target === confirmCloudUploadSheet) resolveCloudUploadConfirm(false);
+    });
     [['setMode', '权限模式'], ['setModel', '模型']].forEach(([id, title]) => {
       const btn = $('#' + id + 'Btn');
       if (btn) btn.onclick = () => pickSelectOption(id, title, () => {
@@ -13798,6 +14491,55 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       };
       const apiKeySheetFetchModels = $('#apiKeySheetFetchModels');
       if (apiKeySheetFetchModels) apiKeySheetFetchModels.onclick = () => { void fetchApiKeySheetModels(); };
+      const apiKeySheetModelsAll = $('#apiKeySheetModelsAll');
+      if (apiKeySheetModelsAll) apiKeySheetModelsAll.onclick = () => setApiKeySheetModelChecksAll(true);
+      const apiKeySheetModelsNone = $('#apiKeySheetModelsNone');
+      if (apiKeySheetModelsNone) apiKeySheetModelsNone.onclick = () => setApiKeySheetModelChecksAll(false);
+      const apiKeySheetBaseUrlInput = $('#apiKeySheetBaseUrl');
+      if (apiKeySheetBaseUrlInput) apiKeySheetBaseUrlInput.addEventListener('input', syncApiKeySheetModelChecksFromBase);
+      const apiKeySheetModelSync = $('#apiKeySheetModel');
+      if (apiKeySheetModelSync) apiKeySheetModelSync.addEventListener('change', () => {
+        const mode = ($('#apiKeySheetBillingMode') && $('#apiKeySheetBillingMode').value) || 'auto';
+        if (!IS_PHONE_LOCAL && apiKeySheetState.kind === 'relay' && !apiKeySheetState.saving &&
+            mode === 'auto' && apiKeySheetModelSync.value.trim()) {
+          void detectApiKeySheetPricing();
+        }
+      });
+      const apiKeySheetModelTrigger = $('#apiKeySheetModelTrigger');
+      if (apiKeySheetModelTrigger) {
+        apiKeySheetModelTrigger.addEventListener('click', toggleApiKeySheetModelMenu);
+        apiKeySheetModelTrigger.addEventListener('keydown', e => {
+          if (e.key === 'ArrowDown' && !e.currentTarget.disabled) {
+            e.preventDefault();
+            openApiKeySheetModelMenu();
+          } else if (e.key === 'Escape') {
+            e.stopPropagation();
+            closeApiKeySheetModelMenu();
+          }
+        });
+      }
+      const apiKeySheetModelMenu = $('#apiKeySheetModelMenu');
+      if (apiKeySheetModelMenu) apiKeySheetModelMenu.addEventListener('keydown', e => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeApiKeySheetModelMenu();
+          try { $('#apiKeySheetModelTrigger').focus(); } catch { /* ignore */ }
+        }
+      });
+      document.addEventListener('click', e => {
+        if (!(e.target && e.target.closest && e.target.closest('#apiKeySheetModelSelect'))) closeApiKeySheetModelMenu();
+      });
+      const apiKeySheetBillingMode = $('#apiKeySheetBillingMode');
+      if (apiKeySheetBillingMode) apiKeySheetBillingMode.addEventListener('change', syncApiKeySheetBillingBlocks);
+      const apiKeySheetDetectPricing = $('#apiKeySheetDetectPricing');
+      if (apiKeySheetDetectPricing) apiKeySheetDetectPricing.onclick = () => { void detectApiKeySheetPricing(); };
+      const apiKeySheetPricingGroup = $('#apiKeySheetPricingGroup');
+      if (apiKeySheetPricingGroup) apiKeySheetPricingGroup.addEventListener('change', () => {
+        if (apiKeySheetState.kind === 'relay' && $('#apiKeySheetBillingMode')?.value === 'auto' && apiKeySheetState.billingDetected) {
+          void detectApiKeySheetPricing();
+        }
+      });
       const apiKeySheetBaseUrl = $('#apiKeySheetBaseUrl');
       if (apiKeySheetBaseUrl) apiKeySheetBaseUrl.addEventListener('keydown', e => {
         if (e.key === 'Enter' && !e.isComposing) {
@@ -13805,10 +14547,6 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           const modelInput = $('#apiKeySheetModel');
           if (modelInput) { try { modelInput.focus(); } catch { /* ignore */ } }
         }
-      });
-      const apiKeySheetModelInput = $('#apiKeySheetModel');
-      if (apiKeySheetModelInput) apiKeySheetModelInput.addEventListener('keydown', e => {
-        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); void submitApiKeySheet(); }
       });
       const apiKeySheetShow = $('#apiKeySheetShow');
       if (apiKeySheetShow) apiKeySheetShow.onclick = () => {
@@ -14301,6 +15039,8 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       else if (el.id === 'mobileQuoteNote') closeMobileQuoteNote();
       else if (el.id === 'balancePopover') closeBalancePopover();
       else if (el.id === 'confirmKeySwitch') resolveKeySwitchConfirm(false);
+      else if (el.id === 'confirmKeyDelete') resolveKeyDeleteConfirm(false);
+      else if (el.id === 'confirmCloudUpload') resolveCloudUploadConfirm(false);
       else el.hidden = true;
       return 'handled';
     }

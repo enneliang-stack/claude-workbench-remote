@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="/icon-180.png?v=20261127j">
 <link rel="icon" href="/icon-192.png?v=20261127j" type="image/png">
 <title>Claude Code 工作台</title>
-<link rel="stylesheet" href="/m.css?v=20261228a">
+<link rel="stylesheet" href="/m.css?v=20261230g">
 <link rel="modulepreload" href="/artifact-files.js?v=20261214f">
 </head>
 <body>
@@ -200,12 +200,71 @@
           <input id="apiKeySheetBaseUrl" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://example.com" enterkeyhint="next">
         </div>
         <div class="api-key-sheet-hint">填到域名或路径前缀即可，不要带 /v1；实际请求「地址 + /v1/messages」。</div>
-        <label class="api-key-sheet-label" for="apiKeySheetModel">模型 ID</label>
+        <label class="api-key-sheet-label" for="apiKeySheetModel">默认模型 ID</label>
         <div class="api-key-sheet-field">
-          <input id="apiKeySheetModel" type="text" list="apiKeySheetModelList" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如 deepseek-flash" enterkeyhint="done">
+          <div class="api-key-sheet-model-select" id="apiKeySheetModelSelect">
+            <select id="apiKeySheetModel" tabindex="-1" aria-hidden="true"></select>
+            <button type="button" id="apiKeySheetModelTrigger" class="api-key-sheet-model-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="默认模型 ID" disabled>
+              <span class="api-key-sheet-model-value" id="apiKeySheetModelValue">请先点击「获取模型」</span>
+              <svg class="api-key-sheet-model-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+            </button>
+            <div id="apiKeySheetModelMenu" class="api-key-sheet-model-menu" role="listbox" aria-label="默认模型" hidden></div>
+          </div>
           <button type="button" id="apiKeySheetFetchModels" class="api-key-sheet-show api-key-sheet-fetch">获取模型</button>
         </div>
-        <datalist id="apiKeySheetModelList"></datalist>
+        <div class="api-key-sheet-hint">作为默认模型；下拉框选项来自获取到的模型。</div>
+        <div id="apiKeySheetModelChecksWrap" hidden>
+          <div class="api-key-sheet-models-head">
+            <span>支持的模型（默认全选）</span>
+            <span class="api-key-sheet-models-tools">
+              <span id="apiKeySheetModelChecksCount"></span>
+              <button type="button" class="api-key-sheet-mini" id="apiKeySheetModelsAll">全选</button>
+              <button type="button" class="api-key-sheet-mini" id="apiKeySheetModelsNone">清空</button>
+            </span>
+          </div>
+          <div id="apiKeySheetModelChecks" class="api-key-sheet-model-checks"></div>
+        </div>
+        <div id="apiKeySheetBillingSection">
+          <label class="api-key-sheet-label" for="apiKeySheetBillingMode">计费标准（用于每轮费用估算）</label>
+          <div class="api-key-sheet-field">
+            <select id="apiKeySheetBillingMode">
+              <option value="auto">自动识别站点价（new-api / one-api）</option>
+              <option value="manual">手动填写单价</option>
+              <option value="official_multiplier">按官方价折扣</option>
+            </select>
+            <button type="button" id="apiKeySheetDetectPricing" class="api-key-sheet-show api-key-sheet-fetch">检测站点价</button>
+          </div>
+          <div id="apiKeySheetBillingAuto">
+            <label class="api-key-sheet-label" for="apiKeySheetPricingGroup">站点分组</label>
+            <div class="api-key-sheet-field">
+              <select id="apiKeySheetPricingGroup"><option value="">默认分组（自动选择）</option></select>
+            </div>
+            <div class="api-key-sheet-hint" id="apiKeySheetPricingStatus">自动读取站点的 /api/pricing；取不到时不会套用官方价。</div>
+          </div>
+          <div id="apiKeySheetBillingManual" hidden>
+            <div class="api-key-sheet-rate-grid">
+              <label for="apiKeySheetRateInput">输入<input id="apiKeySheetRateInput" type="number" min="0" step="any" placeholder="0"></label>
+              <label for="apiKeySheetRateCacheRead">缓存命中<input id="apiKeySheetRateCacheRead" type="number" min="0" step="any" placeholder="0"></label>
+              <label for="apiKeySheetRateCacheWrite">缓存写入<input id="apiKeySheetRateCacheWrite" type="number" min="0" step="any" placeholder="0"></label>
+              <label for="apiKeySheetRateOutput">输出<input id="apiKeySheetRateOutput" type="number" min="0" step="any" placeholder="0"></label>
+            </div>
+            <div class="api-key-sheet-field api-key-sheet-rate-currency">
+              <span class="api-key-sheet-hint-inline">币种</span>
+              <select id="apiKeySheetRateCurrency" aria-label="手动单价币种">
+                <option value="CNY">人民币（¥）</option>
+                <option value="USD">美元（$）</option>
+              </select>
+              <span class="api-key-sheet-hint-inline">单位：每百万 token</span>
+            </div>
+          </div>
+          <div id="apiKeySheetBillingMultiplier" hidden>
+            <label class="api-key-sheet-label" for="apiKeySheetMultiplierInput">官方价倍率</label>
+            <div class="api-key-sheet-field">
+              <input id="apiKeySheetMultiplierInput" type="number" min="0" step="any" placeholder="例如 0.5 = 官方价 5 折">
+            </div>
+            <div class="api-key-sheet-hint">按 DeepSeek 官方人民币价（含高峰/空闲时段）乘以这个倍率估算。</div>
+          </div>
+        </div>
       </div>
       <div class="sheet-note" id="apiKeySheetNote">密钥只保存在本机；验证和调用时会发送给 DeepSeek。</div>
       <div class="api-key-sheet-status" id="apiKeySheetStatus" role="status" aria-live="polite"></div>
@@ -337,6 +396,22 @@
       <div class="confirm-actions">
         <button id="cancelKeyDelete" type="button" class="btn">取消</button>
         <button id="confirmKeyDeleteBtn" type="button" class="btn danger-solid">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="confirmCloudUpload" class="sheet confirm-sheet" role="alertdialog" aria-modal="true" aria-labelledby="confirmCloudUploadTitle" hidden>
+    <div class="confirm-card cloud-confirm-card">
+      <b id="confirmCloudUploadTitle">确认上传云解析文档？</b>
+      <p class="cloud-confirm-desc" id="confirmCloudUploadDesc"></p>
+      <ul class="cloud-confirm-list" id="confirmCloudUploadList" aria-label="将上传的文档"></ul>
+      <div class="cloud-confirm-notes">
+        <p id="confirmCloudUploadNote"></p>
+        <p id="confirmCloudUploadFootnote"></p>
+      </div>
+      <div class="confirm-actions">
+        <button id="cancelCloudUpload" type="button" class="btn">取消</button>
+        <button id="confirmCloudUploadBtn" type="button" class="btn primary">确认上传</button>
       </div>
     </div>
   </div>
@@ -534,6 +609,6 @@
 <script src="/ref-digest.js?v=20261219b"></script>
 <script src="/quote-locator.js?v=20261219b"></script>
 <script src="/reply-markup.js?v=20261219b"></script>
-<script src="/m.js?v=20261228a" onerror="document.getElementById('pageLoadError').hidden=false"></script>
+<script src="/m.js?v=20261230g" onerror="document.getElementById('pageLoadError').hidden=false"></script>
 </body>
 </html>

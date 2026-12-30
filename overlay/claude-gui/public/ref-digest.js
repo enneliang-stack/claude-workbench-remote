@@ -15,6 +15,8 @@
   const REF_OPEN = '<gui-reference-context>';
   const REF_CLOSE = '</gui-reference-context>';
   const MAX_BLOCK_CHARS = 12000;
+  // 云解析附件只是发送时上传的云端快照，卡片仅作展示，不提供打开本地文件。
+  const CLOUD_LABEL_TIP = '发送时上传到 DeepSeek 的文档快照，本地修改不会同步；需要更新请重新勾选云解析发送。云端默认保留 24 小时。';
 
   const CJK_STOP = new Set([
     '我们', '你们', '他们', '她们', '它们', '这个', '那个', '这些', '那些', '一个', '一些',
@@ -113,22 +115,50 @@
     // 本地确认框按全部附件辨认重名文件。模型只收到原文件名，不附加目录信息。
     const paths = attachments.map(f => String(f.path || f.name || '').replace(/[\r\n]/g, ' ').split(/[\\/]/));
     const keys = paths.map(parts => parts[parts.length - 1].toLowerCase());
-    const confirmation = names.map((name, i) => {
+    const items = names.map((name, i) => {
       const f = selected[i], key = name.toLowerCase();
-      const suggested = f.cloudAdvice?.recommended && !f.cloudManual ? '（智能推荐）' : '';
-      if (keys.indexOf(key) === keys.lastIndexOf(key)) return name + suggested;
-      const index = attachments.indexOf(f);
-      const folder = paths[index]?.[paths[index].length - 2];
-      return '附件 ' + (index + 1) + ' · ' + (folder ? folder + '/' : '') + name + suggested;
+      const suggested = !!(f.cloudAdvice?.recommended && !f.cloudManual);
+      const duplicate = keys.indexOf(key) !== keys.lastIndexOf(key);
+      const index = duplicate ? attachments.indexOf(f) : -1;
+      const folder = duplicate ? paths[index]?.[paths[index].length - 2] : '';
+      return {
+        name,
+        suggested,
+        prefix: duplicate ? '附件 ' + (index + 1) + ' · ' : '',
+        folder: folder ? folder + '/' : ''
+      };
     });
+    const confirmation = items.map(item =>
+      item.prefix + item.folder + item.name + (item.suggested ? '（智能推荐）' : ''));
+    const intro = '请确认要上传到 DeepSeek 的文档，含隐私的文件请取消勾选。';
+    const notes = [
+      'PDF、Word 和 PPT 按页计费。云端默认保留 24 小时，过期后需重新选择。Excel 单个上限 32 MiB，所有文档合计上限 100 MiB。',
+      '取消可返回编辑。未勾选的文档不走原件上传通道，本地提取的文字仍可能发送给模型。'
+    ];
     return {
       selected,
       label: '[云解析附件] ' + names.join('、'),
-      prompt: '请确认要上传到 DeepSeek 的文档，含隐私的文件请取消勾选。\n\n' +
-        confirmation.join('\n') +
-        '\n\nPDF、Word 和 PPT 按页计费。云端默认保留 24 小时，过期后需重新选择。' +
-        'Excel 单个上限 32 MiB，所有文档合计上限 100 MiB。\n\n取消可返回编辑。未勾选的文档不走原件上传通道，本地提取的文字仍可能发送给模型。'
+      title: '确认上传云解析文档？',
+      intro,
+      items,
+      notes,
+      prompt: intro + '\n\n' + confirmation.join('\n') + '\n\n' + notes[0] + '\n\n' + notes[1]
     };
+  }
+
+  /** 拆分用户消息里的云解析标签行，供界面显示为只读快照卡片；匹配不到时保持原文。 */
+  function splitCloudLabel(text) {
+    const src = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    const re = /^\[云解析附件\][ \t]+([^\r\n]+)$/gm;
+    let span = null;
+    let m;
+    while ((m = re.exec(src))) span = { start: m.index, end: m.index + m[0].length, label: m[1].trim() };
+    if (!span || !span.label) return { text: src, cloudLabel: '' };
+    const rest = (src.slice(0, span.start) + src.slice(span.end))
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    return { text: rest, cloudLabel: span.label };
   }
 
   /** 去掉末尾的文件引用块，返回显示文字和文件清单 */
@@ -410,6 +440,7 @@
     REF_OPEN,
     REF_CLOSE,
     MAX_BLOCK_CHARS,
+    CLOUD_LABEL_TIP,
     buildBlock,
     stripBlock,
     excerpt,
@@ -417,6 +448,7 @@
     hasBlock,
     refSources,
     stripFileRefs,
+    splitCloudLabel,
     canParseCloudFile,
     restoreDraftFiles,
     cloudFileSelection,

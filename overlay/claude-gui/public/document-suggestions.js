@@ -18,7 +18,10 @@
     const jobs = new WeakSet();
     const preference = document.querySelector('#smartDocumentPreference');
     const enabled = () => ready && settings()?.smartDocuments !== false && (!changing || preference?.checked);
-    const available = () => settings()?.cloudDocumentsAvailable !== false &&
+    // 非官方 Key（中转站）不经过工作台云解析网关：按钮直接置灰，勾选和发送都不可用。
+    const cloudDisabled = () => settings()?.cloudDocumentsAvailable === false;
+    const cloudBlockReason = '云解析仅支持官方 DeepSeek Key';
+    const available = () => !cloudDisabled() &&
       /^deepseek-(?:v4-)?flash(?:-vision-exp)?(?:\[1m\])?$/i.test(model() || '');
     const allowed = () => enabled() && available() && !localTask(input.value);
     const canInspect = f => window.ClaudeRefDigest?.canParseCloudFile(f) && !manual(f);
@@ -46,6 +49,13 @@
     function refresh() {
       if (preference) preference.checked = enabled();
       if (!ready || sending() || !files().length) return;
+      if (cloudDisabled()) {
+        // 非官方 Key 下不允许云解析：连同手动勾选一起取消，按普通路径引用发送。
+        for (const f of files().slice()) {
+          if (f.cloud) patch(f, { cloud: false });
+        }
+        return;
+      }
       const allow = allowed();
       for (const f of files().slice()) {
         if (!canInspect(f)) continue;
@@ -56,8 +66,11 @@
     }
 
     function describe(button, f) {
-      const action = f.cloud ? '点击取消云解析' : '点击勾选，发送前确认上传';
-      const reason = manual(f) ? '已按你的选择设置'
+      const disabled = cloudDisabled();
+      button.setAttribute('aria-disabled', String(disabled));
+      const action = disabled ? '当前不可用' : f.cloud ? '点击取消云解析' : '点击勾选，发送前确认上传';
+      const reason = disabled ? cloudBlockReason
+        : manual(f) ? '已按你的选择设置'
         : !enabled() ? '智能推荐已关闭'
         : !available() ? '云解析仅适用于已接入的 DS-Flash'
         : localTask(input.value) ? '本次请求可能涉及隐私，默认不勾选'
@@ -76,7 +89,16 @@
       for (const name of ['pointerup', 'pointercancel', 'pointerleave']) button.addEventListener(name, cancel);
       button.addEventListener('contextmenu', e => { if (timer) e.preventDefault(); });
       button.addEventListener('click', e => {
-        if (held && e.detail) { held = false; e.preventDefault(); e.stopImmediatePropagation(); }
+        const heldClick = held && e.detail;
+        if (heldClick) held = false;
+        if (cloudDisabled()) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          // 长按松手时已经提示过原因，不重复弹提示。
+          if (!heldClick) notify(cloudBlockReason);
+          return;
+        }
+        if (heldClick) { e.preventDefault(); e.stopImmediatePropagation(); }
       }, true);
       inspect(f);
     }
@@ -98,9 +120,11 @@
     input.addEventListener('input', () => { if (files().length) refresh(); });
     return {
       describe, refresh,
+      cloudDisabled,
       boot() { ready = true; refresh(); },
       // 用户点击发送后，即使先前的异步检查刚刚完成，也不追加新勾选。
       useCloud(f, text) {
+        if (cloudDisabled()) return false;
         return !!f.cloud && (manual(f) || (enabled() && available() && !localTask(text)));
       }
     };
