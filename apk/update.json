@@ -1,12 +1,12 @@
 {
   "versionCode": 304,
   "versionName": "2.4.263",
-  "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.242/ClaudeWorkbench-full.apk",
-  "sha256": "882985b687964759398f884a0304db74d2eb07aee5ffcd8d3dbc489a36be8311",
-  "fullVersionCode": 283,
-  "fullVersionName": "2.4.242",
+  "apk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.263/ClaudeWorkbench-full.apk",
+  "sha256": "18253d9ff2ef904e9257b68a31eca9c0acd1f1b1167fe39e36a846bf7440e049",
+  "fullVersionCode": 304,
+  "fullVersionName": "2.4.263",
   "slimApk": "https://github.com/enneliang-stack/claude-workbench-remote/releases/download/v2.4.263/ClaudeWorkbench-slim.apk",
   "slimSha256": "c2441ebe5c4fd9d3dd9084b046ebd626a0e7556e7b537dd5b896ed1c0cb39f7a",
   "important": true,
-  "notes": "Android 2.4.263\n\n- 手机页同步电脑端 1.2.215：单张图片不再显示左下角序号，仅在多张图片时显示；待发图片与已发送消息中的多张图片序号徽标统一为文字居中的半透明圆形样式；修正余额切换菜单中删除图标的对齐。\n- 输入框单次最多图片数量从 5 张放宽到 8 张，手机页与手机本机服务端同步。\n- 覆盖安装后本机资源更新至 274。远程模式配套电脑工作台 1.2.215，完整包仍为 2.4.242。"
+  "notes": "Android 2.4.263\n\n- 手机页同步电脑端 1.2.215：单张图片不再显示左下角序号，仅在多张图片时显示；待发图片与已发送消息中的多张图片序号徽标统一为文字居中的半透明圆形样式；修正余额切换菜单中删除图标的对齐。\n- 输入框单次最多图片数量从 5 张放宽到 8 张，手机页与手机本机服务端同步。\n- 覆盖安装后本机资源更新至 274。远程模式配套电脑工作台 1.2.215，完整包同步更新至 2.4.263（内置 Claude Code 2.1.358）。"
 }

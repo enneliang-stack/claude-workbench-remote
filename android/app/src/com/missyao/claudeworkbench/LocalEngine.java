@@ -68,10 +68,10 @@ public final class LocalEngine {
     private static final int ASSET_VERSION = 274;
     private static final String GCS_BASE =
             "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases";
-    private static final String FALLBACK_CLAUDE_VERSION = "2.1.346";
-    private static final long FALLBACK_CLAUDE_SIZE = 323383592L;
+    private static final String FALLBACK_CLAUDE_VERSION = "2.1.358";
+    private static final long FALLBACK_CLAUDE_SIZE = 341996568L;
     private static final String FALLBACK_CLAUDE_SHA256 =
-            "316c7820a6f841eb7cffb2613ac39fe37d921d8e440a47d4b8f9c003c67ccbb5";
+            "a2230d0f55f27861ab333ed08f6ca78b995e67e7834e4de0f19c07c3f909ae96";
     private static final Object LOCK = new Object();
     private static final Object GUI_TOKEN_LOCK = new Object();
     private static String cachedGuiToken = "";
