@@ -1721,14 +1721,12 @@ button.status-ov-row:active { background: var(--panel-2); }
 }
 .api-key-get:active { opacity: .85; }
 .api-key-sheet-field { display: flex; align-items: center; gap: 8px; padding: 0 16px 8px; }
-.api-key-sheet-field input,
-.api-key-sheet-field select {
+.api-key-sheet-field input {
   flex: 1; min-width: 0; height: 42px; padding: 0 12px; border-radius: 10px;
   border: 1px solid var(--line); background: var(--bg); color: var(--text);
   font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 15px; outline: none;
 }
-.api-key-sheet-field select { font-family: inherit; font-size: 13.5px; padding: 0 8px; }
-.api-key-sheet-field input:focus, .api-key-sheet-field select:focus { border-color: var(--accent); }
+.api-key-sheet-field input:focus { border-color: var(--accent); }
 #apiKeySheetModelChecksWrap { display: flex; flex-direction: column; gap: 5px; padding: 0 16px 8px; }
 .api-key-sheet-models-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
 .api-key-sheet-models-tools { display: inline-flex; align-items: center; gap: 8px; color: var(--faint); font-size: 12px; }
@@ -1738,13 +1736,18 @@ button.status-ov-row:active { background: var(--panel-2); }
 .api-key-sheet-model-check { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 0; font-size: 13px; color: var(--text); cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .api-key-sheet-model-check input { flex: 0 0 auto; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .api-key-sheet-model-check span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#apiKeySheetBillingSection { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--line); }
+#apiKeySheetBillingSection { display: flex; flex-direction: column; gap: 2px; margin: 4px 16px 8px; padding: 10px 12px 2px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
+#apiKeySheetBillingSection .api-key-sheet-label { padding: 0 2px 6px; }
+#apiKeySheetBillingSection .api-key-sheet-field { padding: 0 2px 8px; }
+#apiKeySheetBillingSection .api-key-sheet-rate-grid { padding: 0 0 8px; }
+#apiKeySheetBillingSection .api-key-sheet-hint { padding: 0 2px 10px; margin-top: -2px; }
 #apiKeySheetBillingAuto, #apiKeySheetBillingManual, #apiKeySheetBillingMultiplier { display: flex; flex-direction: column; }
 .api-key-sheet-rate-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 0 16px 8px; }
 .api-key-sheet-rate-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 .api-key-sheet-rate-grid input { width: 100%; box-sizing: border-box; height: 38px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 14px; outline: none; }
 .api-key-sheet-rate-grid input:focus { border-color: var(--accent); }
 .api-key-sheet-hint-inline { font-size: 12px; color: var(--muted); flex: 0 0 auto; }
+.api-key-sheet-rate-currency .api-key-sheet-select { flex: 1 1 120px; min-width: 88px; max-width: 150px; }
 .api-key-sheet-hint.error { color: var(--red); }
 .api-key-sheet-hint.ok { color: var(--green); }
 .api-key-sheet-show {
@@ -1791,6 +1794,36 @@ button.status-ov-row:active { background: var(--panel-2); }
 .api-key-sheet-model-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .api-key-sheet-model-option-check { flex: 0 0 auto; width: 14px; text-align: center; color: var(--accent); font-size: 13px; opacity: 0; }
 .api-key-sheet-model-option[aria-selected="true"] .api-key-sheet-model-option-check { opacity: 1; }
+.api-key-sheet-select { position: relative; flex: 1; min-width: 0; }
+.api-key-sheet-select select { display: none; }
+.api-key-sheet-select-trigger {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 42px; padding: 0 10px 0 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text);
+  font-family: inherit; font-size: 13.5px; text-align: left; cursor: pointer; outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.api-key-sheet-select-trigger:focus-visible { border-color: var(--accent); }
+.api-key-sheet-select-trigger:disabled { color: var(--faint); cursor: default; opacity: .82; }
+.api-key-sheet-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.api-key-sheet-select-chevron { flex: 0 0 auto; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; color: var(--faint); transition: transform .12s ease; }
+.api-key-sheet-select-trigger[aria-expanded="true"] .api-key-sheet-select-chevron { transform: rotate(180deg); }
+.api-key-sheet-select-menu {
+  position: absolute; z-index: 26; left: 0; right: 0; top: calc(100% + 4px); box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; padding: 5px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: 0 10px 26px rgba(0, 0, 0, .42);
+}
+.api-key-sheet-select-menu.drop-up { top: auto; bottom: calc(100% + 4px); }
+.api-key-sheet-select-option {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text); font-family: inherit; font-size: 13px; line-height: 1.4;
+  text-align: left; cursor: pointer; outline: none; -webkit-tap-highlight-color: transparent;
+}
+.api-key-sheet-select-option:active, .api-key-sheet-select-option:focus-visible { background: var(--panel-2); }
+.api-key-sheet-select-option[aria-selected="true"] { background: rgba(224, 138, 95, .14); }
+.api-key-sheet-select-option:disabled { opacity: .42; cursor: not-allowed; }
+.api-key-sheet-select-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.api-key-sheet-select-option-check { flex: 0 0 auto; width: 14px; text-align: center; color: var(--accent); font-size: 13px; opacity: 0; }
+.api-key-sheet-select-option[aria-selected="true"] .api-key-sheet-select-option-check { opacity: 1; }
 .api-key-sheet-fetch { font-family: inherit; font-weight: 600; flex: 0 0 auto; }
 .api-key-sheet-fetch:disabled, .api-key-sheet-show:disabled { opacity: .55; }
 .confirm-card .new-folder-parent {

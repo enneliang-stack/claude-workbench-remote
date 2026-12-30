@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="/icon-180.png?v=20261127j">
 <link rel="icon" href="/icon-192.png?v=20261127j" type="image/png">
 <title>Claude Code 工作台</title>
-<link rel="stylesheet" href="/m.css?v=20261230g">
+<link rel="stylesheet" href="/m.css?v=20261230h">
 <link rel="modulepreload" href="/artifact-files.js?v=20261214f">
 </head>
 <body>
@@ -225,19 +225,33 @@
           <div id="apiKeySheetModelChecks" class="api-key-sheet-model-checks"></div>
         </div>
         <div id="apiKeySheetBillingSection">
-          <label class="api-key-sheet-label" for="apiKeySheetBillingMode">计费标准（用于每轮费用估算）</label>
+          <label class="api-key-sheet-label" id="apiKeySheetBillingModeLabel" for="apiKeySheetBillingModeTrigger">计费标准（用于每轮费用估算）</label>
           <div class="api-key-sheet-field">
-            <select id="apiKeySheetBillingMode">
-              <option value="auto">自动识别站点价（new-api / one-api）</option>
-              <option value="manual">手动填写单价</option>
-              <option value="official_multiplier">按官方价折扣</option>
-            </select>
+            <div class="api-key-sheet-select" id="apiKeySheetBillingModeSelect">
+              <select id="apiKeySheetBillingMode" tabindex="-1" aria-hidden="true">
+                <option value="auto">自动识别站点价（new-api / one-api）</option>
+                <option value="manual">手动填写单价</option>
+                <option value="official_multiplier">按官方价折扣</option>
+              </select>
+              <button type="button" id="apiKeySheetBillingModeTrigger" class="api-key-sheet-select-trigger" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="apiKeySheetBillingModeLabel">
+                <span class="api-key-sheet-select-value" id="apiKeySheetBillingModeValue">自动识别站点价（new-api / one-api）</span>
+                <svg class="api-key-sheet-select-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+              </button>
+              <div id="apiKeySheetBillingModeMenu" class="api-key-sheet-select-menu" role="listbox" aria-labelledby="apiKeySheetBillingModeLabel" hidden></div>
+            </div>
             <button type="button" id="apiKeySheetDetectPricing" class="api-key-sheet-show api-key-sheet-fetch">检测站点价</button>
           </div>
           <div id="apiKeySheetBillingAuto">
-            <label class="api-key-sheet-label" for="apiKeySheetPricingGroup">站点分组</label>
+            <label class="api-key-sheet-label" id="apiKeySheetPricingGroupLabel" for="apiKeySheetPricingGroupTrigger">站点分组</label>
             <div class="api-key-sheet-field">
-              <select id="apiKeySheetPricingGroup"><option value="">默认分组（自动选择）</option></select>
+              <div class="api-key-sheet-select" id="apiKeySheetPricingGroupSelect">
+                <select id="apiKeySheetPricingGroup" tabindex="-1" aria-hidden="true"><option value="">默认分组（自动选择）</option></select>
+                <button type="button" id="apiKeySheetPricingGroupTrigger" class="api-key-sheet-select-trigger" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="apiKeySheetPricingGroupLabel">
+                  <span class="api-key-sheet-select-value" id="apiKeySheetPricingGroupValue">默认分组（自动选择）</span>
+                  <svg class="api-key-sheet-select-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+                </button>
+                <div id="apiKeySheetPricingGroupMenu" class="api-key-sheet-select-menu" role="listbox" aria-labelledby="apiKeySheetPricingGroupLabel" hidden></div>
+              </div>
             </div>
             <div class="api-key-sheet-hint" id="apiKeySheetPricingStatus">自动读取站点的 /api/pricing；取不到时不会套用官方价。</div>
           </div>
@@ -250,10 +264,17 @@
             </div>
             <div class="api-key-sheet-field api-key-sheet-rate-currency">
               <span class="api-key-sheet-hint-inline">币种</span>
-              <select id="apiKeySheetRateCurrency" aria-label="手动单价币种">
-                <option value="CNY">人民币（¥）</option>
-                <option value="USD">美元（$）</option>
-              </select>
+              <div class="api-key-sheet-select" id="apiKeySheetRateCurrencySelect">
+                <select id="apiKeySheetRateCurrency" tabindex="-1" aria-hidden="true">
+                  <option value="CNY">人民币（¥）</option>
+                  <option value="USD">美元（$）</option>
+                </select>
+                <button type="button" id="apiKeySheetRateCurrencyTrigger" class="api-key-sheet-select-trigger" aria-haspopup="listbox" aria-expanded="false" aria-label="手动单价币种">
+                  <span class="api-key-sheet-select-value" id="apiKeySheetRateCurrencyValue">人民币（¥）</span>
+                  <svg class="api-key-sheet-select-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+                </button>
+                <div id="apiKeySheetRateCurrencyMenu" class="api-key-sheet-select-menu" role="listbox" aria-label="手动单价币种" hidden></div>
+              </div>
               <span class="api-key-sheet-hint-inline">单位：每百万 token</span>
             </div>
           </div>
@@ -609,6 +630,6 @@
 <script src="/ref-digest.js?v=20261219b"></script>
 <script src="/quote-locator.js?v=20261219b"></script>
 <script src="/reply-markup.js?v=20261219b"></script>
-<script src="/m.js?v=20261230g" onerror="document.getElementById('pageLoadError').hidden=false"></script>
+<script src="/m.js?v=20261230h" onerror="document.getElementById('pageLoadError').hidden=false"></script>
 </body>
 </html>

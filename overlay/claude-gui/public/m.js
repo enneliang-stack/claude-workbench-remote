@@ -1093,6 +1093,11 @@
     detectingPricing: false, billingSeq: 0, billingDetected: null, modelChecksBase: ''
   };
   const API_KEY_SHEET_BILLING_HINT = '自动读取站点的 /api/pricing；取不到时不会套用官方价。';
+  const API_KEY_SHEET_CUSTOM_SELECTS = [
+    { select: '#apiKeySheetBillingMode', wrapper: '#apiKeySheetBillingModeSelect', trigger: '#apiKeySheetBillingModeTrigger', value: '#apiKeySheetBillingModeValue', menu: '#apiKeySheetBillingModeMenu', triggerLabels: { auto: '自动识别站点价' } },
+    { select: '#apiKeySheetPricingGroup', wrapper: '#apiKeySheetPricingGroupSelect', trigger: '#apiKeySheetPricingGroupTrigger', value: '#apiKeySheetPricingGroupValue', menu: '#apiKeySheetPricingGroupMenu' },
+    { select: '#apiKeySheetRateCurrency', wrapper: '#apiKeySheetRateCurrencySelect', trigger: '#apiKeySheetRateCurrencyTrigger', value: '#apiKeySheetRateCurrencyValue', menu: '#apiKeySheetRateCurrencyMenu' }
+  ];
 
   function setApiKeySheetStatus(message, kind) {
     const status = $('#apiKeySheetStatus');
@@ -1116,6 +1121,7 @@
     const manual = $('#apiKeySheetBillingManual'); if (manual) manual.hidden = mode !== 'manual';
     const mult = $('#apiKeySheetBillingMultiplier'); if (mult) mult.hidden = mode !== 'official_multiplier';
     const detect = $('#apiKeySheetDetectPricing'); if (detect) detect.hidden = mode !== 'auto';
+    syncApiKeySheetCustomSelects();
   }
 
   function setApiKeySheetPricingGroups(groups, selected) {
@@ -1148,6 +1154,7 @@
     }
     if (prev && [...sel.options].some(o => o.value === prev && !o.disabled)) sel.value = prev;
     else sel.value = '';
+    syncApiKeySheetCustomSelects();
   }
 
   function resetApiKeySheetBillingForm() {
@@ -1404,6 +1411,128 @@
     else closeApiKeySheetModelMenu();
   }
 
+  function closeApiKeySheetCustomMenu(cfg) {
+    const menu = $(cfg.menu);
+    const trigger = $(cfg.trigger);
+    if (menu) menu.hidden = true;
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  }
+
+  function closeApiKeySheetCustomMenus() {
+    for (const cfg of API_KEY_SHEET_CUSTOM_SELECTS) closeApiKeySheetCustomMenu(cfg);
+  }
+
+  function renderApiKeySheetCustomSelect(cfg) {
+    const select = $(cfg.select);
+    const menu = $(cfg.menu);
+    const trigger = $(cfg.trigger);
+    const valueEl = $(cfg.value);
+    if (!select || !menu || !trigger || !valueEl) return;
+    const options = [...select.options];
+    const current = options.find(o => o.value === select.value) || options[0];
+    valueEl.textContent = current
+      ? ((cfg.triggerLabels && cfg.triggerLabels[current.value]) || current.textContent || '')
+      : '';
+    trigger.title = current ? (current.textContent || '') : '';
+    trigger.disabled = select.disabled || !!apiKeySheetState.saving || !options.length;
+    if (trigger.disabled) closeApiKeySheetCustomMenu(cfg);
+    menu.innerHTML = '';
+    for (const opt of options) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'api-key-sheet-select-option';
+      btn.setAttribute('role', 'option');
+      btn.dataset.value = opt.value;
+      btn.setAttribute('aria-selected', String(opt.value === select.value));
+      btn.disabled = !!opt.disabled;
+      btn.title = opt.title || opt.textContent || '';
+      const label = document.createElement('span');
+      label.className = 'api-key-sheet-select-option-label';
+      label.textContent = opt.textContent || '';
+      const check = document.createElement('span');
+      check.className = 'api-key-sheet-select-option-check';
+      check.textContent = '✓';
+      btn.append(label, check);
+      btn.addEventListener('click', () => {
+        if (opt.disabled) return;
+        select.value = opt.value;
+        closeApiKeySheetCustomMenu(cfg);
+        renderApiKeySheetCustomSelect(cfg);
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        try { trigger.focus({ preventScroll: true }); } catch { /* ignore */ }
+      });
+      menu.appendChild(btn);
+    }
+  }
+
+  function syncApiKeySheetCustomSelects() {
+    for (const cfg of API_KEY_SHEET_CUSTOM_SELECTS) renderApiKeySheetCustomSelect(cfg);
+  }
+
+  function openApiKeySheetCustomMenu(cfg) {
+    const menu = $(cfg.menu);
+    const trigger = $(cfg.trigger);
+    if (!menu || !trigger || trigger.disabled) return;
+    closeApiKeySheetModelMenu();
+    for (const other of API_KEY_SHEET_CUSTOM_SELECTS) {
+      if (other !== cfg) closeApiKeySheetCustomMenu(other);
+    }
+    renderApiKeySheetCustomSelect(cfg);
+    if (trigger.disabled) return;
+    menu.hidden = false;
+    trigger.setAttribute('aria-expanded', 'true');
+    const rect = trigger.getBoundingClientRect();
+    const box = (trigger.closest('.api-key-sheet') || document.documentElement).getBoundingClientRect();
+    const spaceBelow = Math.min(window.innerHeight, box.bottom) - rect.bottom;
+    const spaceAbove = rect.top - Math.max(0, box.top);
+    menu.classList.toggle('drop-up', spaceBelow < Math.min(menu.scrollHeight, 220) + 12 && spaceAbove > spaceBelow);
+    const selected = menu.querySelector('[aria-selected="true"]:not(:disabled)') || menu.querySelector('.api-key-sheet-select-option:not(:disabled)');
+    if (selected) {
+      try { selected.focus({ preventScroll: true }); } catch { /* ignore */ }
+      menu.scrollTop = Math.max(0, selected.offsetTop - menu.clientHeight / 2 + selected.offsetHeight / 2);
+    }
+  }
+
+  function toggleApiKeySheetCustomMenu(cfg) {
+    const menu = $(cfg.menu);
+    if (!menu) return;
+    if (menu.hidden) openApiKeySheetCustomMenu(cfg);
+    else closeApiKeySheetCustomMenu(cfg);
+  }
+
+  function bindApiKeySheetCustomSelect(cfg) {
+    const trigger = $(cfg.trigger);
+    const menu = $(cfg.menu);
+    if (!trigger || !menu) return;
+    trigger.addEventListener('click', () => toggleApiKeySheetCustomMenu(cfg));
+    trigger.addEventListener('keydown', e => {
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.currentTarget.disabled) {
+        e.preventDefault();
+        openApiKeySheetCustomMenu(cfg);
+      } else if (e.key === 'Escape') {
+        e.stopPropagation();
+        closeApiKeySheetCustomMenu(cfg);
+      }
+    });
+    menu.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeApiKeySheetCustomMenu(cfg);
+        try { trigger.focus(); } catch { /* ignore */ }
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const items = [...menu.querySelectorAll('.api-key-sheet-select-option:not(:disabled)')];
+        if (!items.length) return;
+        const idx = items.indexOf(document.activeElement);
+        const next = e.key === 'ArrowDown'
+          ? (idx + 1) % items.length
+          : (idx <= 0 ? items.length - 1 : idx - 1);
+        try { items[next].focus({ preventScroll: true }); } catch { /* ignore */ }
+      }
+    });
+  }
+
   function syncApiKeySheetModelSelectToChecks() {
     const checked = apiKeySheetCheckedModels();
     if (checked === null) return;
@@ -1492,6 +1621,7 @@
       }
     }
     renderApiKeySheetModelMenu();
+    syncApiKeySheetCustomSelects();
   }
 
   function updateApiKeySheetHintText() {
@@ -1635,6 +1765,7 @@
     if (!sheet || sheet.hidden) return;
     sheet.hidden = true;
     closeApiKeySheetModelMenu();
+    closeApiKeySheetCustomMenus();
     apiKeySheetState.onSaved = null;
     apiKeySheetState.info = null;
     apiKeySheetState.seq++;
@@ -14527,8 +14658,13 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
           try { $('#apiKeySheetModelTrigger').focus(); } catch { /* ignore */ }
         }
       });
+      for (const cfg of API_KEY_SHEET_CUSTOM_SELECTS) bindApiKeySheetCustomSelect(cfg);
       document.addEventListener('click', e => {
-        if (!(e.target && e.target.closest && e.target.closest('#apiKeySheetModelSelect'))) closeApiKeySheetModelMenu();
+        const inEl = sel => !!(e.target && e.target.closest && e.target.closest(sel));
+        if (!inEl('#apiKeySheetModelSelect')) closeApiKeySheetModelMenu();
+        for (const cfg of API_KEY_SHEET_CUSTOM_SELECTS) {
+          if (!inEl(cfg.wrapper)) closeApiKeySheetCustomMenu(cfg);
+        }
       });
       const apiKeySheetBillingMode = $('#apiKeySheetBillingMode');
       if (apiKeySheetBillingMode) apiKeySheetBillingMode.addEventListener('change', syncApiKeySheetBillingBlocks);
