@@ -326,7 +326,7 @@ def build_server():
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "server.js").write_bytes(text.encode("utf-8"))
     for module in ("edit-preview.js", "conversation-move.js", "pinned-history.js", "quote-positions.js", "turn-meta.js", "transcript-cache.js", "bundled-skills.js",
-                   "deepseek-gateway.js", "deepseek-attachments.js"):
+                   "deepseek-gateway.js", "deepseek-attachments.js", "relay-pricing.js"):
         shutil.copyfile(SRC_SERVER.with_name(module), OUT / module)
     # 更新已有 assets 时也移除旧检索模块。
     (OUT / 'deepseek-web.js').unlink(missing_ok=True)

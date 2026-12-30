@@ -33,7 +33,7 @@ test((pc ? 'PC' : 'packaged phone') + ' server sends only edit summaries until t
     'tools/subagent-transcripts.js', 'tools/desktop-history.js', 'tools/conversation-move.js', 'tools/pinned-history.js',
     'tools/quote-positions.js', 'tools/turn-meta.js', 'tools/conversation-effort.js', 'tools/delegation-compatibility.json',
     'tools/deepseek-gateway.js', 'tools/deepseek-attachments.js', 'tools/bundled-skills.js'] :
-    ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'quote-positions.js', 'turn-meta.js', 'transcript-cache.js', 'deepseek-gateway.js', 'deepseek-attachments.js', 'bundled-skills.js'];
+    ['edit-preview.js', 'conversation-move.js', 'pinned-history.js', 'quote-positions.js', 'turn-meta.js', 'transcript-cache.js', 'deepseek-gateway.js', 'deepseek-attachments.js', 'bundled-skills.js', 'relay-pricing.js'];
   for (const name of modules) {
     await fs.copyFile(path.join(assets, name), path.join(root, name));
   }

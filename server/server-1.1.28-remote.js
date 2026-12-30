@@ -26,6 +26,7 @@ const { createQuotePositions } = require('./quote-positions.js');
 const { createTurnMeta, isPeakTime, createTurnTiming } = require('./turn-meta.js');
 const { createDeepSeekGateway, isDeepSeekBase, cliSettingsRevision, ASK_USER_GUIDE, TOOL_PROGRESS_GUIDE } = require('./deepseek-gateway.js');
 const { prepareCloudFiles, stripCloudMarker, resolveCloudFiles } = require('./deepseek-attachments.js');
+const { createRelayPricing } = require('./relay-pricing.js');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -46,6 +47,8 @@ const IS_PHONE = process.env.WORKBENCH_PHONE === '1';
 const CHROME_BROWSER_JS = path.join(ROOT, 'chrome-browser.js');
 const CHROME_CONFIG = path.join(DATA_DIR, 'chrome-path.json');
 const BUNDLED_CLI_DIR = path.join(ROOT, 'tools', 'playwright-cli');
+// 非官方 Key 记录、计费标准与站点价（与电脑端逻辑一致）
+const relayPricing = createRelayPricing({ dataDir: DATA_DIR, readClaudeSettings, isDeepSeekBase });
 
 // 安装包自带的 Playwright CLI 优先于系统里其他版本；Claude 子进程会继承这个 PATH，
 // 这样技能里的 playwright-cli 命令和顶栏浏览器按钮用的是同一套 CLI。
@@ -2555,6 +2558,7 @@ function withTurnMeta(messages, convId) {
     if (rec.effort || m.effort) meta.effort = rec.effort || m.effort;
     if (rec.usagePeak) meta.usagePeak = rec.usagePeak;
     if (rec.usageOffpeak) meta.usageOffpeak = rec.usageOffpeak;
+    if (rec.billing && typeof rec.billing === 'object') meta.billing = rec.billing;
     if (rec.stopped === true) meta.stopped = true;
     if (rec.error) meta.error = rec.error;
     return { ...m, meta, ...(rec.webActivity && { webActivity:rec.webActivity }) };
@@ -4750,6 +4754,7 @@ class Runner {
       ...(this.effort && { effort: this.effort }),
       ...(this.runUsagePeak && { usagePeak: this.runUsagePeak }),
       ...(this.runUsageOffpeak && { usageOffpeak: this.runUsageOffpeak }),
+      billing: relayPricing.currentTurnBilling(model),
       duration, costUsd, usage, ts: new Date().toISOString()
     });
   }
@@ -5120,6 +5125,8 @@ async function scanBootstrap(nextIndex) {
       ...state.settings,
       smartDocuments: state.settings.smartDocuments !== false,
       cloudDocumentsAvailable: !!deepseekGatewayBase(),
+      // 非官方 Key 的计费配置指纹：变化时前端重新获取站点计价
+      relayPricingKey: relayPricing.activeRelayPricingKey(),
       // 新建对话用工作台默认值，已有对话的空选择跟随 CLI。
       defaultModel: state.settings.defaultModel || cliModel,
       defaultModelChoice: state.settings.defaultModel || '',
@@ -5161,8 +5168,8 @@ function envEffort() {
 }
 
 // 本机 ~/.claude/settings.json 里配置的模型，按「默认」优先去重后提供给下拉框
-function localModels() {
-  const s = readClaudeSettings();
+function localModels(settings) {
+  const s = settings || readClaudeSettings();
   const env = s.env || {};
   const entries = [
     [s.model, '默认'],
@@ -5179,6 +5186,12 @@ function localModels() {
     if (!id) continue;
     if (!map.has(id)) map.set(id, []);
     if (role && !map.get(id).includes(role)) map.get(id).push(role);
+  }
+  // 非官方 Key 保存的其它已勾选模型也进入模型选择器
+  const relayEntry = relayPricing.relayKeyEntryForSettings(s);
+  for (const id of relayEntry?.models || []) {
+    if (!id) continue;
+    if (!map.has(id)) map.set(id, []);
   }
   // 没配置任何模型时退回 Claude Code 自带别名
   if (!map.size) {
@@ -5564,6 +5577,51 @@ async function buildWorkbenchStatus(conv) {
   };
 }
 
+/** 当前 CLI 服务商/模型配置指纹（不含 Key 本身），用来判断切换/保存 Key 是否更换了模型集合。 */
+function providerModelFingerprint(settings) {
+  const env = settings?.env || {};
+  return JSON.stringify([
+    String(env.ANTHROPIC_BASE_URL || '').trim().replace(/\/+$/, ''),
+    env.ANTHROPIC_MODEL || '',
+    env.ANTHROPIC_DEFAULT_OPUS_MODEL || '',
+    env.ANTHROPIC_DEFAULT_SONNET_MODEL || '',
+    env.ANTHROPIC_DEFAULT_HAIKU_MODEL || '',
+    env.ANTHROPIC_SMALL_FAST_MODEL || '',
+    env.CLAUDE_CODE_SUBAGENT_MODEL || '',
+    settings?.model || ''
+  ]);
+}
+
+/** 保存/同步非官方 Key 模型后让模型跟随接口：把新接口不可用的显式模型选择恢复为“跟随默认模型”。 */
+function reconcileModelsAfterKeySwitch(beforeSettings, beforeModelIds) {
+  const after = readClaudeSettings();
+  const beforeModels = Array.isArray(beforeModelIds)
+    ? beforeModelIds : localModels(beforeSettings).map(m => m.id);
+  const available = new Set(localModels(after).map(m => m.id));
+  const sameModels = beforeModels.length === available.size && beforeModels.every(id => available.has(id));
+  if (providerModelFingerprint(beforeSettings) === providerModelFingerprint(after) && sameModels) return [];
+  let changed = false;
+  if (state.settings.defaultModel && state.settings.defaultModel !== 'default' && !available.has(state.settings.defaultModel)) {
+    state.settings.defaultModel = '';
+    changed = true;
+  }
+  const changedConvs = [];
+  for (const [id, record] of Object.entries(state.conversations || {})) {
+    if (!record || typeof record.model !== 'string' || !record.model || available.has(record.model)) continue;
+    record.model = '';
+    changed = true;
+    changedConvs.push({ id, effort: record.effort || '' });
+  }
+  if (changed) saveState();
+  return changedConvs;
+}
+
+function broadcastConversationModels(changedConvs) {
+  for (const item of changedConvs) {
+    broadcast({ t: 'conv_meta', id: item.id, model: '', effort: item.effort });
+  }
+}
+
 async function handleApi(req, res, url) {
   const p = url.pathname;
 
@@ -5579,6 +5637,76 @@ async function handleApi(req, res, url) {
 
   const token = requestToken(req, url);
   if (token !== TOKEN) return json(res, { error: '未授权' }, 401);
+
+  // 非官方 Key 计费设置、站点价与模型展示（手机本机服务的 Key 由 App 原生管理，元数据经下方接口同步）
+  if (p === '/api/deepseek-key' && req.method === 'GET') {
+    return json(res, { ok: true, ...relayPricing.deepseekKeyInfo() });
+  }
+
+  if (p === '/api/deepseek-key/billing' && req.method === 'POST') {
+    let body;
+    try { body = await readJson(req, 8 * 1024); } catch (e) { return json(res, { ok: false, error: e.message }, 400); }
+    const cur = relayPricing.currentApiKeyState();
+    if (!cur || cur.provider !== 'relay') return json(res, { ok: false, error: '当前没有使用非官方 Key。' }, 400);
+    const parsed = relayPricing.parseRelayBilling(body?.billing, true);
+    if (parsed.error) return json(res, { ok: false, error: parsed.error }, 400);
+    const { keys } = relayPricing.deepseekKeyStore();
+    const entry = keys.find(e => e.id === cur.id);
+    if (!entry) return json(res, { ok: false, error: '找不到当前非官方 Key，请重新保存。' }, 404);
+    const beforeSettings = readClaudeSettings();
+    const beforeModelIds = localModels(beforeSettings).map(m => m.id);
+    let modelChanged = false;
+    if (body?.model !== undefined) {
+      const cleanModel = relayPricing.cleanRelayModel(body.model);
+      if (cleanModel.error) return json(res, { ok: false, error: cleanModel.error }, 400);
+      if (entry.model !== cleanModel.model) {
+        entry.model = cleanModel.model;
+        modelChanged = true;
+      }
+    }
+    let models = null;
+    if (body?.models !== undefined) {
+      const parsedModels = relayPricing.parseRelayModels(body.models, entry.model);
+      if (parsedModels.error) return json(res, { ok: false, error: parsedModels.error }, 400);
+      models = parsedModels.models;
+    }
+    entry.billing = parsed.billing;
+    if (models) entry.models = models;
+    else if (modelChanged) entry.models = relayPricing.normalizeRelayModels(entry.models, entry.model);
+    relayPricing.writeDeepSeekKeyStore(keys);
+    relayPricing.warmRelayPricing(entry);
+    if (models || modelChanged) broadcastConversationModels(reconcileModelsAfterKeySwitch(beforeSettings, beforeModelIds));
+    console.log('[api-key] 已更新非官方 Key 计费设置（' + relayPricing.deepseekKeyHint(entry.key) + '，' + entry.baseUrl + '）');
+    return json(res, { ok: true, ...relayPricing.deepseekKeyInfo() });
+  }
+
+  if (p === '/api/deepseek-relay/pricing' && req.method === 'GET') {
+    const cur = relayPricing.currentApiKeyState();
+    if (!cur || cur.provider !== 'relay') return json(res, { ok: false, error: '当前没有使用非官方 Key。' }, 400);
+    const { keys } = relayPricing.deepseekKeyStore();
+    const entry = keys.find(e => e.id === cur.id)
+      || { id: cur.id, key: cur.key, provider: 'relay', baseUrl: cur.baseUrl, model: cur.model, billing: { mode: 'auto' } };
+    const pricing = await relayPricing.resolveRelayPricing(entry, { force: url.searchParams.get('refresh') === '1' });
+    if (pricing.ok) return json(res, { ok: true, pricing });
+    return json(res, { ok: false, mode: pricing.mode || 'auto', unsupported: !!pricing.unsupported, error: pricing.error || '未获取到站点计价。' });
+  }
+
+  if (p === '/api/deepseek-relay/pricing' && req.method === 'POST') {
+    let body;
+    try { body = await readJson(req, 8 * 1024); } catch (e) { return json(res, { ok: false, error: e.message }, 400); }
+    const base = relayPricing.normalizeRelayBaseUrl(body?.baseUrl);
+    if (base.error) return json(res, { ok: false, error: base.error }, 400);
+    let key = typeof body?.key === 'string' ? body.key.trim() : '';
+    if (!key && body?.useCurrentKey) {
+      const cur = relayPricing.currentApiKeyState();
+      if (cur && cur.provider === 'relay' && relayPricing.normalizeRelayBaseUrl(cur.baseUrl).baseUrl === base.baseUrl) key = cur.key;
+    }
+    const model = typeof body?.model === 'string' ? body.model.trim() : '';
+    const group = typeof body?.group === 'string' ? body.group.trim() : '';
+    const result = await relayPricing.probeRelayPricing(base.baseUrl, key, model, group, body?.billing);
+    if (result.error && !result.ok && !result.unsupported && !result.detected) return json(res, { ok: false, error: result.error }, 400);
+    return json(res, result);
+  }
 
   if (p === '/api/scheduled-task' && ['POST', 'PATCH', 'DELETE'].includes(req.method)) {
     const conv = lookupConv(String(url.searchParams.get('conv') || ''));

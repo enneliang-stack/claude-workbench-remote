@@ -107,9 +107,15 @@ public class DownloadsBridge {
         return activity.deletePhoneApiKey(id);
     }
 
-    /** 手机本机模式：异步验证并保存 Key，结果通过 __wbPhoneBridgeResult 回传 */
-    public boolean saveApiKey(String callbackId, String key, String provider, String baseUrl, String model) {
-        return activity.savePhoneApiKeyAsync(callbackId, key, provider, baseUrl, model);
+    /** 手机本机模式：异步验证并保存 Key（含已勾选模型与计费设置），结果通过 __wbPhoneBridgeResult 回传 */
+    public boolean saveApiKey(String callbackId, String key, String provider, String baseUrl, String model,
+                              String modelsJson, String billingJson) {
+        return activity.savePhoneApiKeyAsync(callbackId, key, provider, baseUrl, model, modelsJson, billingJson);
+    }
+
+    /** 手机本机模式：更新当前非官方 Key 的计费设置与已勾选模型，不重新验证 Key */
+    public boolean updateRelayBilling(String callbackId, String modelsJson, String billingJson) {
+        return activity.updatePhoneRelayBillingAsync(callbackId, modelsJson, billingJson);
     }
 
     /** 手机本机模式：异步获取非官方接口模型列表 */

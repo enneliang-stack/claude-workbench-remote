@@ -132,18 +132,37 @@ public final class LocalConfig {
         return key.length() >= 8 ? "尾号 " + key.substring(key.length() - 4) : "";
     }
 
-    /** 一条已保存的 Key：官方 Key 沿用默认地址和当前官方模型；非官方 Key 记录自己的接口地址与模型。 */
+    /** 一条已保存的 Key：官方 Key 沿用默认地址和当前官方模型；非官方 Key 记录接口地址、模型、已勾选模型列表与计费设置。 */
     private static final class KeyEntry {
         final String key;
         final String provider;
         final String baseUrl;
         final String model;
+        final List<String> models;
+        final JSONObject billing;
 
         KeyEntry(String key, String provider, String baseUrl, String model) {
+            this(key, provider, baseUrl, model, null, null);
+        }
+
+        KeyEntry(String key, String provider, String baseUrl, String model, JSONArray modelsInput, JSONObject billingInput) {
             this.key = key;
             this.provider = provider;
             this.baseUrl = baseUrl;
             this.model = model;
+            if ("relay".equals(provider)) {
+                JSONArray norm = PhoneKeyTools.normalizeRelayModels(modelsInput, model);
+                List<String> list = new ArrayList<>();
+                for (int i = 0; i < norm.length(); i++) {
+                    String item = norm.optString(i, "").trim();
+                    if (!item.isEmpty() && !list.contains(item)) list.add(item);
+                }
+                this.models = list;
+                this.billing = PhoneKeyTools.normalizeRelayBilling(billingInput);
+            } else {
+                this.models = new ArrayList<>();
+                this.billing = null;
+            }
         }
 
         boolean relay() {
@@ -152,6 +171,23 @@ public final class LocalConfig {
 
         String id() {
             return relay() ? keyId(key, baseUrl) : keyId(key);
+        }
+
+        JSONArray modelsJson() {
+            JSONArray arr = new JSONArray();
+            for (String item : models) {
+                if (item != null && !item.isEmpty()) arr.put(item);
+            }
+            return arr;
+        }
+    }
+
+    private static JSONObject copyJson(JSONObject value) {
+        if (value == null) return new JSONObject();
+        try {
+            return new JSONObject(value.toString());
+        } catch (Exception e) {
+            return new JSONObject();
         }
     }
 
@@ -186,6 +222,8 @@ public final class LocalConfig {
                 String provider = "official";
                 String base = "";
                 String model = "";
+                JSONArray storedModels = null;
+                JSONObject storedBilling = null;
                 if (item instanceof JSONObject) {
                     JSONObject o = (JSONObject) item;
                     key = o.optString("key", "").trim();
@@ -193,6 +231,8 @@ public final class LocalConfig {
                         provider = "relay";
                         base = o.optString("baseUrl", "").trim();
                         model = o.optString("model", "").trim();
+                        storedModels = o.optJSONArray("models");
+                        storedBilling = o.optJSONObject("billing");
                     }
                 } else if (item instanceof String) {
                     String legacy = ((String) item).trim();
@@ -214,7 +254,7 @@ public final class LocalConfig {
                     PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(base);
                     PhoneKeyTools.TextCheck clean = PhoneKeyTools.cleanRelayModel(model);
                     if (!norm.error.isEmpty() || !clean.error.isEmpty()) continue;
-                    entry = new KeyEntry(key, "relay", norm.value, clean.value);
+                    entry = new KeyEntry(key, "relay", norm.value, clean.value, storedModels, storedBilling);
                 } else {
                     entry = new KeyEntry(key, "official", DEFAULT_BASE_URL, "");
                 }
@@ -246,6 +286,8 @@ public final class LocalConfig {
             if (entry.relay()) {
                 put(o, "baseUrl", entry.baseUrl);
                 put(o, "model", entry.model);
+                put(o, "models", entry.modelsJson());
+                put(o, "billing", copyJson(entry.billing));
             }
             arr.put(o);
         }
@@ -273,6 +315,24 @@ public final class LocalConfig {
             PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(base);
             put(root, "baseUrl", norm.error.isEmpty() ? norm.value : base);
             put(root, "model", model);
+            KeyEntry active = currentEntry(key, base, model);
+            KeyEntry stored = null;
+            if (active != null) {
+                String id = active.id();
+                for (KeyEntry entry : savedEntries(prefs(c))) {
+                    if (id.equals(entry.id())) {
+                        stored = entry;
+                        break;
+                    }
+                }
+            }
+            KeyEntry meta = stored != null ? stored : active;
+            JSONArray models = meta != null
+                ? PhoneKeyTools.normalizeRelayModels(meta.modelsJson(), model)
+                : PhoneKeyTools.normalizeRelayModels(null, model);
+            put(root, "models", models);
+            put(root, "billing", meta != null && meta.billing != null
+                ? copyJson(meta.billing) : PhoneKeyTools.normalizeRelayBilling(null));
         }
         return root.toString();
     }
@@ -301,6 +361,8 @@ public final class LocalConfig {
             if (entry.relay()) {
                 put(item, "baseUrl", entry.baseUrl);
                 put(item, "model", entry.model);
+                put(item, "models", entry.modelsJson());
+                put(item, "billing", copyJson(entry.billing));
             }
             list.put(item);
         }
@@ -374,12 +436,12 @@ public final class LocalConfig {
 
     /** 保存并切换到新 Key；官方 Key 使用官方地址和默认模型（当前已是官方接口时保留自定义官方模型）。 */
     public static synchronized void saveKey(Context c, String apiKey, String provider, String baseUrl,
-                                            String model, String effort) {
+                                            String model, JSONArray models, JSONObject billing) {
         SharedPreferences p = prefs(c);
         String cleanKey = apiKey == null ? "" : apiKey.trim();
         String curBase = baseUrl(c);
         String curModel = model(c);
-        String eff = effort == null || effort.trim().isEmpty() ? effort(c) : effort.trim();
+        String eff = effort(c);
         String prov;
         String newBase;
         String newModel;
@@ -400,8 +462,22 @@ public final class LocalConfig {
             newBase = DEFAULT_BASE_URL;
             newModel = isOfficialBase(curBase) && !curModel.isEmpty() ? curModel : DEFAULT_MODEL;
         }
-        KeyEntry entry = new KeyEntry(cleanKey, prov, newBase, newModel);
         List<KeyEntry> previous = savedEntries(p);
+        // 原生配置窗口只改 Key/地址/模型时不丢失网页弹窗里保存过的多模型与计费设置
+        JSONArray useModels = models;
+        JSONObject useBilling = billing;
+        if ("relay".equals(prov) && !cleanKey.isEmpty() && useModels == null && useBilling == null) {
+            String id = keyId(cleanKey, newBase);
+            for (KeyEntry old : previous) {
+                if (id.equals(old.id())) {
+                    useModels = old.modelsJson();
+                    useBilling = copyJson(old.billing);
+                    break;
+                }
+            }
+        }
+        KeyEntry entry = new KeyEntry(cleanKey, prov, newBase, newModel,
+            "relay".equals(prov) ? useModels : null, "relay".equals(prov) ? useBilling : null);
         List<KeyEntry> next = new ArrayList<>();
         if (!cleanKey.isEmpty()) next.add(entry);
         String newId = entry.id();
@@ -428,7 +504,42 @@ public final class LocalConfig {
     }
 
     public static synchronized void saveKey(Context c, String apiKey, String provider, String baseUrl, String model) {
-        saveKey(c, apiKey, provider, baseUrl, model, null);
+        saveKey(c, apiKey, provider, baseUrl, model, null, null);
+    }
+
+    /** 更新当前非官方 Key 的计费设置与已勾选模型（不改接口地址和默认模型）。 */
+    public static synchronized boolean updateRelayBilling(Context c, JSONArray modelsInput, JSONObject billingInput) {
+        SharedPreferences p = prefs(c);
+        String key = apiKey(c);
+        if (key.isEmpty() || key.length() > 512 || PhoneKeyTools.containsSpaceOrControl(key)) return false;
+        String rawBase = baseUrl(c);
+        if (isOfficialBase(rawBase)) return false;
+        PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(rawBase);
+        if (!norm.error.isEmpty()) return false;
+        String currentModel = model(c);
+        PhoneKeyTools.TextCheck clean = PhoneKeyTools.cleanRelayModel(currentModel);
+        if (!clean.error.isEmpty()) return false;
+        List<KeyEntry> entries = savedEntries(p);
+        String id = keyId(key, norm.value);
+        JSONArray models = modelsInput;
+        if (models == null) {
+            for (KeyEntry entry : entries) {
+                if (id.equals(entry.id())) {
+                    models = entry.modelsJson();
+                    break;
+                }
+            }
+        }
+        KeyEntry updated = new KeyEntry(key, "relay", norm.value, clean.value, models, billingInput);
+        List<KeyEntry> next = new ArrayList<>();
+        next.add(updated);
+        for (KeyEntry entry : entries) {
+            if (next.size() >= MAX_KEYS) break;
+            if (id.equals(entry.id())) continue;
+            next.add(entry);
+        }
+        p.edit().putString("api_keys", entriesJson(next).toString()).apply();
+        return true;
     }
 
     /** 删除本机已保存的非当前 Key；返回与电脑端接口同形的 JSON 字符串。 */

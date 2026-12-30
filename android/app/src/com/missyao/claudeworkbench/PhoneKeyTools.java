@@ -2,6 +2,7 @@ package com.missyao.claudeworkbench;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -589,5 +590,210 @@ final class PhoneKeyTools {
         put(out, "ok", true);
         put(out, "display", formatRelayQuota(quota, statusData));
         return out;
+    }
+    // ------------------------------------------------------------ 非官方 Key 多模型与计费设置
+
+    static final int RELAY_MODELS_MAX = 100;
+
+    private static String cleanRelayGroup(String value) {
+        StringBuilder sb = new StringBuilder();
+        String text = value == null ? "" : value;
+        for (int i = 0; i < text.length() && sb.length() < 80; i++) {
+            char c = text.charAt(i);
+            if (c <= 0x1f || c == 0x7f) continue;
+            sb.append(c);
+        }
+        return sb.toString().trim();
+    }
+
+    private static Double strictNumber(Object value) {
+        if (value instanceof Number) {
+            double d = ((Number) value).doubleValue();
+            return Double.isNaN(d) || Double.isInfinite(d) ? null : d;
+        }
+        if (value instanceof String) {
+            String s = ((String) value).trim();
+            if (s.isEmpty()) return null;
+            try {
+                double d = Double.parseDouble(s);
+                return Double.isNaN(d) || Double.isInfinite(d) ? null : d;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Double relayPricingNumber(Object value) {
+        Double n = strictNumber(value);
+        return n != null && n >= 0 ? n : null;
+    }
+
+    private static Object parseJsonValue(String json) {
+        String text = json == null ? "" : json.trim();
+        if (text.isEmpty() || "null".equals(text)) return null;
+        try {
+            return new JSONTokener(text).nextValue();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 与电脑端 normalizeRelayModels 一致：容错地去重并确保默认模型在列表里。 */
+    static JSONArray normalizeRelayModels(JSONArray value, String primary) {
+        JSONArray out = new JSONArray();
+        if (value != null) {
+            for (int i = 0; i < value.length() && out.length() < RELAY_MODELS_MAX; i++) {
+                Object item = value.opt(i);
+                if (!(item instanceof String)) continue;
+                TextCheck clean = cleanRelayModel((String) item);
+                if (!clean.error.isEmpty() || arrayContains(out, clean.value)) continue;
+                out.put(clean.value);
+            }
+        }
+        TextCheck p = cleanRelayModel(primary);
+        if (p.error.isEmpty() && !arrayContains(out, p.value)) {
+            JSONArray next = new JSONArray();
+            next.put(p.value);
+            int limit = Math.min(out.length(), RELAY_MODELS_MAX - 1);
+            for (int i = 0; i < limit; i++) next.put(out.optString(i, ""));
+            out = next;
+        }
+        return out;
+    }
+
+    /** 解析页面传来的模型列表 JSON；空值按未提供处理，返回 {models:[...]} 或 {error}。 */
+    static JSONObject parseRelayModels(String json, String primary) {
+        String text = json == null ? "" : json.trim();
+        if (text.isEmpty() || "null".equals(text)) {
+            JSONArray one = new JSONArray();
+            one.put(primary == null ? "" : primary);
+            return put(new JSONObject(), "models", one);
+        }
+        Object parsed = parseJsonValue(text);
+        if (!(parsed instanceof JSONArray)) return errorJson("模型列表格式不正确。");
+        JSONArray source = (JSONArray) parsed;
+        JSONArray models = new JSONArray();
+        for (int i = 0; i < source.length(); i++) {
+            Object item = source.opt(i);
+            if (!(item instanceof String)) return errorJson("模型列表格式不正确。");
+            TextCheck clean = cleanRelayModel((String) item);
+            if (!clean.error.isEmpty()) return errorJson(clean.error);
+            if (!arrayContains(models, clean.value)) models.put(clean.value);
+            if (models.length() > RELAY_MODELS_MAX) {
+                return errorJson("模型数量过多，最多保存 " + RELAY_MODELS_MAX + " 个。");
+            }
+        }
+        if (models.length() == 0) return errorJson("请至少勾选一个模型。");
+        TextCheck p = cleanRelayModel(primary);
+        if (p.error.isEmpty() && !arrayContains(models, p.value)) {
+            if (models.length() >= RELAY_MODELS_MAX) {
+                return errorJson("模型数量过多，最多保存 " + RELAY_MODELS_MAX + " 个。");
+            }
+            JSONArray next = new JSONArray();
+            next.put(p.value);
+            for (int i = 0; i < models.length(); i++) next.put(models.optString(i, ""));
+            models = next;
+        }
+        return put(new JSONObject(), "models", models);
+    }
+
+    /** 与电脑端 normalizeRelayBilling 一致：容错读取已保存/返回的计费设置。 */
+    static JSONObject normalizeRelayBilling(JSONObject value) {
+        JSONObject auto = new JSONObject();
+        put(auto, "mode", "auto");
+        if (value == null) return auto;
+        String mode = value.optString("mode", "");
+        if ("manual".equals(mode)) {
+            JSONObject src = value.optJSONObject("rates");
+            if (src == null) src = new JSONObject();
+            JSONObject rates = new JSONObject();
+            String[] fields = {"input", "cacheRead", "cacheWrite", "output"};
+            boolean any = false;
+            double max = 0;
+            for (String field : fields) {
+                Double n = relayPricingNumber(src.opt(field));
+                if (n == null) return auto;
+                put(rates, field, n);
+                if (n > 0) any = true;
+                if (n > max) max = n;
+            }
+            if (!any || max > 1e9) return auto;
+            JSONObject out = new JSONObject();
+            put(out, "mode", "manual");
+            put(out, "currency", "USD".equals(value.opt("currency")) ? "USD" : "CNY");
+            put(out, "rates", rates);
+            return out;
+        }
+        if ("official_multiplier".equals(mode)) {
+            Double m = strictNumber(value.opt("multiplier"));
+            if (m == null || m <= 0 || m > 1000) return auto;
+            JSONObject out = new JSONObject();
+            put(out, "mode", "official_multiplier");
+            put(out, "multiplier", Math.round(m * 1e6) / 1e6);
+            return out;
+        }
+        String group = value.isNull("group") ? "" : (value.opt("group") instanceof String ? cleanRelayGroup((String) value.opt("group")) : "");
+        JSONObject out = new JSONObject();
+        put(out, "mode", "auto");
+        if (!group.isEmpty()) put(out, "group", group);
+        return out;
+    }
+
+    /** 校验页面传来的计费设置 JSON；返回 {billing:{...}} 或 {error}。 */
+    static JSONObject parseRelayBilling(String json, boolean required) {
+        String text = json == null ? "" : json.trim();
+        Object parsed = parseJsonValue(text);
+        if (parsed == null && !text.isEmpty() && !"null".equals(text)) {
+            return errorJson("计费设置格式不正确。");
+        }
+        if (parsed == null) {
+            if (required) return errorJson("缺少计费设置。");
+            JSONObject out = new JSONObject();
+            JSONObject auto = new JSONObject();
+            put(auto, "mode", "auto");
+            put(out, "billing", auto);
+            return out;
+        }
+        if (!(parsed instanceof JSONObject)) return errorJson("计费设置格式不正确。");
+        JSONObject value = (JSONObject) parsed;
+        String mode = value.optString("mode", "");
+        if ("manual".equals(mode)) {
+            JSONObject src = value.optJSONObject("rates");
+            if (src == null) src = new JSONObject();
+            JSONObject rates = new JSONObject();
+            boolean any = false;
+            for (String field : new String[]{"input", "cacheRead", "cacheWrite", "output"}) {
+                Double n = strictNumber(src.opt(field));
+                if (n == null || n < 0 || n > 1e9) {
+                    return errorJson("手动单价需要填写有效的非负数字（每百万 token）。");
+                }
+                put(rates, field, n);
+                if (n > 0) any = true;
+            }
+            if (!any) return errorJson("手动单价不能全部为 0。");
+            JSONObject billing = new JSONObject();
+            put(billing, "mode", "manual");
+            put(billing, "currency", "USD".equals(value.opt("currency")) ? "USD" : "CNY");
+            put(billing, "rates", rates);
+            return put(new JSONObject(), "billing", billing);
+        }
+        if ("official_multiplier".equals(mode)) {
+            Double m = strictNumber(value.opt("multiplier"));
+            if (m == null || m <= 0 || m > 1000) {
+                return errorJson("官方价倍率需要是大于 0 且不超过 1000 的数字。");
+            }
+            JSONObject billing = new JSONObject();
+            put(billing, "mode", "official_multiplier");
+            put(billing, "multiplier", Math.round(m * 1e6) / 1e6);
+            return put(new JSONObject(), "billing", billing);
+        }
+        if (!"auto".equals(mode)) return errorJson("计费方式无效。");
+        Object g = value.opt("group");
+        if (g != null && g != JSONObject.NULL && !(g instanceof String)) return errorJson("站点分组格式不正确。");
+        String group = g instanceof String ? cleanRelayGroup((String) g) : "";
+        JSONObject billing = new JSONObject();
+        put(billing, "mode", "auto");
+        if (!group.isEmpty()) put(billing, "group", group);
+        return put(new JSONObject(), "billing", billing);
     }
 }

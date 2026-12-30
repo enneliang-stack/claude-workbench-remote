@@ -1666,6 +1666,22 @@ public class MainActivity extends Activity {
         showPhoneConfigDialog(false, true);
     }
 
+    /** 设置里的「API Key 与模型」：手机本机页运行中时打开与电脑端一致的网页弹窗，打不开再退回原生窗口 */
+    private void openPhoneApiKeySettings() {
+        if ("phone".equals(mode) && phonePort > 0 && webView != null && webView.getUrl() != null) {
+            dismissSettingsDialog();
+            webView.evaluateJavascript(
+                "(window.__wbOpenApiKeySheetFromNative&&window.__wbOpenApiKeySheetFromNative())===true",
+                value -> {
+                    if (!"true".equals(value) && !isFinishing() && !isDestroyed() && "phone".equals(mode)) {
+                        showPhoneConfigDialog(false);
+                    }
+                });
+            return;
+        }
+        showPhoneConfigDialog(false);
+    }
+
     /** 手机本机页余额弹窗切换菜单：列出本机保存的 Key（只返回尾号、类型和标识） */
     String listPhoneApiKeys() {
         if (!"phone".equals(mode)) return null;
@@ -1723,9 +1739,10 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** 手机本机页的网页添加弹窗：异步验证并保存官方/非官方 Key，结果回传页面 */
+    /** 手机本机页的网页添加弹窗：异步验证并保存官方/非官方 Key（含已勾选模型与计费设置），结果回传页面 */
     boolean savePhoneApiKeyAsync(final String cbId, final String key, final String provider,
-                                 final String baseUrl, final String model) {
+                                 final String baseUrl, final String model,
+                                 final String modelsJson, final String billingJson) {
         if (!"phone".equals(mode) || !validBridgeCallback(cbId)) return false;
         final int port = phonePort;
         new Thread(() -> {
@@ -1734,11 +1751,22 @@ public class MainActivity extends Activity {
                 boolean relay = "relay".equals(provider);
                 String savedBase = "";
                 String savedModel = "";
+                JSONArray savedModels = null;
+                JSONObject savedBilling = null;
                 if (relay) {
                     String keyErr = PhoneKeyTools.relayKeyError(key);
                     PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(baseUrl);
                     PhoneKeyTools.TextCheck clean = PhoneKeyTools.cleanRelayModel(model);
+                    JSONObject parsedModels = norm.error.isEmpty() && clean.error.isEmpty()
+                        ? PhoneKeyTools.parseRelayModels(modelsJson, clean.value) : null;
+                    JSONObject parsedBilling = PhoneKeyTools.parseRelayBilling(billingJson, false);
                     String err = !keyErr.isEmpty() ? keyErr : (!norm.error.isEmpty() ? norm.error : clean.error);
+                    if (err.isEmpty() && parsedModels != null && parsedModels.has("error")) {
+                        err = parsedModels.optString("error", "");
+                    }
+                    if (err.isEmpty() && parsedBilling.has("error")) {
+                        err = parsedBilling.optString("error", "");
+                    }
                     if (!err.isEmpty()) {
                         result = new JSONObject();
                         result.put("ok", false);
@@ -1747,6 +1775,8 @@ public class MainActivity extends Activity {
                     } else {
                         savedBase = norm.value;
                         savedModel = clean.value;
+                        savedModels = parsedModels == null ? null : parsedModels.optJSONArray("models");
+                        savedBilling = parsedBilling.optJSONObject("billing");
                         result = PhoneKeyTools.probeRelayKey(savedBase, key.trim(), savedModel);
                     }
                 } else {
@@ -1761,7 +1791,8 @@ public class MainActivity extends Activity {
                     }
                 }
                 if (result.optBoolean("ok")) {
-                    LocalConfig.saveKey(this, key, relay ? "relay" : "official", savedBase, savedModel);
+                    LocalConfig.saveKey(this, key, relay ? "relay" : "official", savedBase, savedModel,
+                        relay ? savedModels : null, relay ? savedBilling : null);
                     if (port > 0) {
                         try {
                             LocalEngine.refreshPhoneSettings(this, port);
@@ -1788,6 +1819,59 @@ public class MainActivity extends Activity {
             }
             postPhoneBridgeResult(cbId, result.toString());
         }, "phone-key-save").start();
+        return true;
+    }
+
+    /** 手机本机页：只更新当前非官方 Key 的计费设置与已勾选模型，不重新验证或更换 Key */
+    boolean updatePhoneRelayBillingAsync(final String cbId, final String modelsJson, final String billingJson) {
+        if (!"phone".equals(mode) || !validBridgeCallback(cbId)) return false;
+        new Thread(() -> {
+            JSONObject result = new JSONObject();
+            try {
+                String key = LocalConfig.apiKey(this);
+                String rawBase = LocalConfig.baseUrl(this);
+                if (key.isEmpty() || LocalConfig.isOfficialBase(rawBase)) {
+                    result.put("ok", false);
+                    result.put("error", "当前没有使用非官方 Key。");
+                } else {
+                    String currentModel = LocalConfig.model(this);
+                    PhoneKeyTools.TextCheck norm = PhoneKeyTools.normalizeRelayBaseUrl(rawBase);
+                    PhoneKeyTools.TextCheck clean = PhoneKeyTools.cleanRelayModel(currentModel);
+                    String err = !norm.error.isEmpty() ? norm.error : clean.error;
+                    JSONObject parsedModels = null;
+                    if (err.isEmpty()) {
+                        parsedModels = PhoneKeyTools.parseRelayModels(modelsJson, clean.value);
+                        if (parsedModels.has("error")) err = parsedModels.optString("error", "");
+                    }
+                    JSONObject parsedBilling = PhoneKeyTools.parseRelayBilling(billingJson, true);
+                    if (err.isEmpty() && parsedBilling.has("error")) err = parsedBilling.optString("error", "");
+                    if (!err.isEmpty()) {
+                        result.put("ok", false);
+                        result.put("error", err);
+                    } else if (LocalConfig.updateRelayBilling(this,
+                        parsedModels.optJSONArray("models"), parsedBilling.optJSONObject("billing"))) {
+                        result.put("ok", true);
+                        JSONObject info = new JSONObject(LocalConfig.apiKeyInfoJson(this));
+                        java.util.Iterator<String> names = info.keys();
+                        while (names.hasNext()) {
+                            String name = names.next();
+                            if (!result.has(name)) result.put(name, info.opt(name));
+                        }
+                        runOnUiThread(this::refreshHomeStatus);
+                    } else {
+                        result.put("ok", false);
+                        result.put("error", "找不到当前非官方 Key，请重新保存。");
+                    }
+                }
+            } catch (Exception e) {
+                try {
+                    result.put("ok", false);
+                    result.put("error", "保存计费设置失败，请稍后重试。");
+                } catch (Exception ignored) {
+                }
+            }
+            postPhoneBridgeResult(cbId, result.toString());
+        }, "phone-relay-billing").start();
         return true;
     }
 
@@ -2482,8 +2566,8 @@ public class MainActivity extends Activity {
             pcUrls.isEmpty() ? ORANGE : GREEN, () -> showSetupDialog(true));
         g1.addView(pcAddrRow);
         g1.addView(settingsDivider());
-        g1.addView(settingsRow("API Key 与模型", "DeepSeek 地址、Key、默认模型", null, 0,
-            () -> showPhoneConfigDialog(false)));
+        g1.addView(settingsRow("API Key 与模型", "DeepSeek 地址、Key、计费与模型", null, 0,
+            this::openPhoneApiKeySettings));
         g1.addView(settingsDivider());
         SettingsRow controlRow = settingsRow("手机控制", "无障碍点按与读屏", controlStatus, controlColor,
             this::showPhoneControlDialog);
@@ -4022,7 +4106,7 @@ public class MainActivity extends Activity {
         setup.setText("配置");
         stylePlainButton(setup);
         setup.setOnClickListener(v -> {
-            if ("phone".equals(mode)) showPhoneConfigDialog(false);
+            if ("phone".equals(mode)) openPhoneApiKeySettings();
             else showSetupDialog();
         });
         box.addView(setup, bp);

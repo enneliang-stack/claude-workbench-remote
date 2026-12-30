@@ -41,8 +41,12 @@ final class PageBridge {
     @JavascriptInterface public boolean switchApiKey(String k, String id) { return valid(k) && delegate.switchApiKey(id); }
     @JavascriptInterface public String apiKeyInfo(String k) { return valid(k) ? delegate.apiKeyInfo() : null; }
     @JavascriptInterface public String deleteApiKey(String k, String id) { return valid(k) ? delegate.deleteApiKey(id) : null; }
-    @JavascriptInterface public boolean saveApiKey(String k, String cbId, String key, String provider, String baseUrl, String model) {
-        return valid(k) && delegate.saveApiKey(cbId, key, provider, baseUrl, model);
+    @JavascriptInterface public boolean saveApiKey(String k, String cbId, String key, String provider, String baseUrl, String model,
+                                                   String modelsJson, String billingJson) {
+        return valid(k) && delegate.saveApiKey(cbId, key, provider, baseUrl, model, modelsJson, billingJson);
+    }
+    @JavascriptInterface public boolean updateRelayBilling(String k, String cbId, String modelsJson, String billingJson) {
+        return valid(k) && delegate.updateRelayBilling(cbId, modelsJson, billingJson);
     }
     @JavascriptInterface public boolean fetchRelayModels(String k, String cbId, String baseUrl, String key) {
         return valid(k) && delegate.fetchRelayModels(cbId, baseUrl, key);

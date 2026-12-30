@@ -555,6 +555,20 @@
     return IS_PHONE_LOCAL ? phoneBridgeSync('apiKeyInfo') : null;
   }
 
+  /** 手机本机：把原生保存的非官方 Key 计费/模型元数据同步给本机服务端，供站点价和每轮费用估算使用 */
+  async function syncPhoneRelayMeta(info) {
+    if (!IS_PHONE_LOCAL || !info || info.provider !== 'relay' || !info.baseUrl || !info.model) return;
+    const billing = info.billing && typeof info.billing === 'object' ? info.billing : { mode: 'auto' };
+    const models = Array.isArray(info.models) && info.models.length ? info.models : [info.model];
+    try {
+      await api('/api/deepseek-key/billing', {
+        method: 'POST',
+        body: JSON.stringify({ billing, models, model: info.model }),
+        timeout: 20000
+      });
+    } catch { /* 本机服务暂不可用时忽略，下次保存会再次同步 */ }
+  }
+
   /** 新版 App 支持原生保存/删除/获取模型：手机本机也使用与连接电脑端相同的网页弹窗 */
   function phoneCanUseWebKeySheet() {
     return phoneBridgeHas('apiKeyInfo') && phoneBridgeHas('listApiKeys') && phoneBridgeHas('switchApiKey') &&
@@ -885,6 +899,7 @@
         if (!bridge) throw new Error('当前 App 版本不支持切换 API Key，请更新 App 后重试');
         if (!bridge.switchApiKey(id)) throw new Error('切换 API Key 失败');
         data = { ok: true, activeId: id };
+        await syncPhoneRelayMeta(phoneKeyInfo());
       } else {
         data = await api('/api/deepseek-key/switch', { method: 'POST', body: JSON.stringify({ id }), timeout: 50000 });
       }
@@ -898,11 +913,9 @@
       renderBalanceKeyMenu();
       toast('已切换 API Key（' + balanceKeyLabel(item) + '）', '');
       resetBalanceQuery();
-      if (IS_PHONE_LOCAL) {
-        void loadBalanceKeys(true);
-      } else {
-        loadBoot().catch(() => {});
-      }
+      if (IS_PHONE_LOCAL) void loadBalanceKeys(true);
+      loadBoot().catch(() => {});
+      syncRelayPricingMobile(true);
       void loadBalance(true);
     } catch (e) {
       balanceKeys.switching = '';
@@ -1114,8 +1127,6 @@
   }
 
   function syncApiKeySheetBillingBlocks() {
-    const section = $('#apiKeySheetBillingSection');
-    if (section) section.hidden = IS_PHONE_LOCAL;
     const mode = $('#apiKeySheetBillingMode')?.value || 'auto';
     const auto = $('#apiKeySheetBillingAuto'); if (auto) auto.hidden = mode !== 'auto';
     const manual = $('#apiKeySheetBillingManual'); if (manual) manual.hidden = mode !== 'manual';
@@ -1196,7 +1207,6 @@
   }
 
   function collectApiKeySheetBilling() {
-    if (IS_PHONE_LOCAL) return { billing: null };
     const mode = $('#apiKeySheetBillingMode')?.value || 'auto';
     if (mode === 'auto') {
       const group = ($('#apiKeySheetPricingGroup')?.value || '').trim();
@@ -1242,7 +1252,7 @@
   }
 
   async function detectApiKeySheetPricing() {
-    if (IS_PHONE_LOCAL || apiKeySheetState.detectingPricing || apiKeySheetState.saving || apiKeySheetState.kind !== 'relay') return;
+    if (apiKeySheetState.detectingPricing || apiKeySheetState.saving || apiKeySheetState.kind !== 'relay') return;
     const baseInput = $('#apiKeySheetBaseUrl');
     const modelInput = $('#apiKeySheetModel');
     const keyInput = $('#apiKeySheetInput');
@@ -1543,7 +1553,6 @@
     const wrap = $('#apiKeySheetModelChecksWrap');
     const box = $('#apiKeySheetModelChecks');
     if (!wrap || !box) return;
-    if (IS_PHONE_LOCAL) { resetApiKeySheetModelChecks(); return; }
     const unique = [];
     for (const raw of models || []) {
       const id = String(raw == null ? '' : raw).trim();
@@ -1574,7 +1583,6 @@
   }
 
   function setApiKeySheetModelChecksAll(checked) {
-    if (IS_PHONE_LOCAL) return;
     const box = $('#apiKeySheetModelChecks');
     if (!box) return;
     for (const input of box.querySelectorAll('input[type="checkbox"]')) input.checked = !!checked;
@@ -1583,7 +1591,6 @@
   }
 
   function apiKeySheetCheckedModels() {
-    if (IS_PHONE_LOCAL) return null;
     const box = $('#apiKeySheetModelChecks');
     if (!box) return null;
     const inputs = [...box.querySelectorAll('input[type="checkbox"]')];
@@ -1688,7 +1695,6 @@
         if (baseInput && !baseInput.value.trim() && info.baseUrl) baseInput.value = info.baseUrl;
         const infoModels = Array.isArray(info.models) && info.models.length ? info.models : (info.model ? [info.model] : []);
         renderApiKeySheetModelChecks(infoModels, info.baseUrl || '');
-        apiKeySheetState.modelChecksBase = String(info.baseUrl || '').trim();
         setApiKeySheetModelOptions(infoModels, info.model || '', { preferFlash: true, placeholder: '请先点击「获取模型」' });
         fillApiKeySheetBillingForm(info.billing);
         setApiKeySheetKind('relay');
@@ -1722,13 +1728,26 @@
   /** App 原生「手机端配置」保存并同步到本机服务后回调 */
   window.__wbApiKeySaved = function () {
     resetBalanceQuery();
+    const info = phoneKeyInfo();
     if (IS_PHONE_LOCAL) {
       void loadBalanceKeys(true);
       void loadBalance(true);
+      // 先把原生保存的计费/模型元数据同步给本机服务端，再刷新页面使用的模型列表与站点价
+      void syncPhoneRelayMeta(info).then(() => {
+        loadBoot().catch(() => {});
+        syncRelayPricingMobile(true);
+      });
+    } else {
+      loadBoot().catch(() => {});
+      syncRelayPricingMobile(true);
     }
-    loadBoot().catch(() => {});
-    const info = phoneKeyInfo();
     toast(info && info.provider === 'relay' ? '非官方 API Key 已保存，可以开始使用了' : 'API Key 已保存，可以开始使用了', '');
+  };
+
+  /** 手机本机页 App 设置里的「API Key 与模型」：页面可用时直接打开与电脑端一致的网页弹窗 */
+  window.__wbOpenApiKeySheetFromNative = function () {
+    if (!phoneCanUseWebKeySheet()) return false;
+    try { openApiKeySheet({}); return true; } catch { return false; }
   };
 
   function openApiKeySheet(opts = {}) {
@@ -1817,11 +1836,10 @@
       const chosen = setApiKeySheetModelOptions(models, previous, { preferFlash: true });
       const picked = !previous || !models.includes(previous) ? chosen : '';
       const mode = ($('#apiKeySheetBillingMode') && $('#apiKeySheetBillingMode').value) || 'auto';
-      autoDetect = !IS_PHONE_LOCAL && mode === 'auto' && !!modelInput.value.trim();
+      autoDetect = mode === 'auto' && !!modelInput.value.trim();
       setApiKeySheetStatus(picked
-        ? '已获取 ' + models.length + ' 个模型，已默认选用 ' + picked + (IS_PHONE_LOCAL ? '。' : '，全部模型已勾选。')
-        : (IS_PHONE_LOCAL ? '已获取 ' + models.length + ' 个模型。'
-          : '已获取 ' + models.length + ' 个模型，已全部勾选。'), 'ok');
+        ? '已获取 ' + models.length + ' 个模型，已默认选用 ' + picked + '，全部模型已勾选。'
+        : '已获取 ' + models.length + ' 个模型，已全部勾选。', 'ok');
     } catch (e) {
       const sheet = $('#apiKeySheet');
       if (sheet && !sheet.hidden && apiKeySheetState.kind === 'relay') {
@@ -1845,6 +1863,8 @@
     const key = input.value.trim();
     let payload = { key };
     let billingOnly = false;
+    let checkedModels = null;
+    let infoSnapshot = null;
     if (relay) {
       const baseInput = $('#apiKeySheetBaseUrl');
       const modelInput = $('#apiKeySheetModel');
@@ -1854,6 +1874,7 @@
       const normBase = v => String(v || '').trim().replace(/\/+$/, '');
       const checksBase = apiKeySheetState.modelChecksBase;
       const checked = rawChecked && (!checksBase || normBase(checksBase) === normBase(baseUrl)) ? rawChecked : null;
+      checkedModels = checked;
       if (checked) {
         if (!checked.length) {
           setApiKeySheetStatus('请至少勾选一个支持的模型。', 'error');
@@ -1876,17 +1897,16 @@
       }
       if (!key) {
         const info = apiKeySheetState.info;
-        if (!IS_PHONE_LOCAL && info && info.provider === 'relay' && baseUrl && model &&
+        if (info && info.provider === 'relay' && baseUrl && model &&
             baseUrl === info.baseUrl && model === info.model) {
+          infoSnapshot = info;
           const collected = collectApiKeySheetBilling();
           if (collected.error) { setApiKeySheetStatus(collected.error, 'error'); return; }
           billingOnly = true;
           payload = { billing: collected.billing };
-          if (checked && checked.length > 1) payload.models = checked;
           const savedModels = Array.isArray(info.models) && info.models.length ? info.models : [info.model];
-          if (payload.models && payload.models.length === savedModels.length &&
-              payload.models.every(id => savedModels.includes(id))) {
-            delete payload.models;
+          if (checked && (checked.length !== savedModels.length || checked.some(id => !savedModels.includes(id)))) {
+            payload.models = checked;
           }
         } else {
           setApiKeySheetStatus('请先粘贴 API Key。', 'error');
@@ -1910,13 +1930,11 @@
           return;
         }
         payload = { key, provider: 'relay', baseUrl, model };
-        if (!IS_PHONE_LOCAL && checked && checked.length > 1) payload.models = checked;
-        if (!IS_PHONE_LOCAL) {
-          const collected = collectApiKeySheetBilling();
-          if (collected.error) { setApiKeySheetStatus(collected.error, 'error'); return; }
-          const billing = collected.billing;
-          if (!(billing && billing.mode === 'auto' && !billing.group)) payload.billing = billing;
-        }
+        if (checked && checked.length > 1) payload.models = checked;
+        const collected = collectApiKeySheetBilling();
+        if (collected.error) { setApiKeySheetStatus(collected.error, 'error'); return; }
+        const billing = collected.billing;
+        if (!(billing && billing.mode === 'auto' && !billing.group)) payload.billing = billing;
       }
     } else if (!key) {
       setApiKeySheetStatus('请先粘贴 API Key。', 'error');
@@ -1932,13 +1950,25 @@
     try {
       let data;
       if (IS_PHONE_LOCAL) {
-        data = await phoneBridgeCall('saveApiKey', key,
-          relay ? 'relay' : 'official',
-          relay ? payload.baseUrl : '',
-          relay ? payload.model : '');
-        if (!data || data.ok === false) {
-          throw new Error((data && (data.message || data.error)) || '保存 API Key 失败，请稍后重试。');
+        if (billingOnly) {
+          const info = infoSnapshot;
+          const savedModels = payload.models && payload.models.length ? payload.models
+            : (Array.isArray(info && info.models) && info.models.length ? info.models : [info && info.model || '']);
+          data = await phoneBridgeCall('updateRelayBilling', JSON.stringify(savedModels.filter(Boolean)),
+            JSON.stringify(payload.billing || { mode: 'auto' }));
+        } else {
+          const sendModels = relay ? (checkedModels && checkedModels.length ? checkedModels : (payload.model ? [payload.model] : [])) : [];
+          data = await phoneBridgeCall('saveApiKey', key,
+            relay ? 'relay' : 'official',
+            relay ? payload.baseUrl : '',
+            relay ? payload.model : '',
+            relay ? JSON.stringify(sendModels) : '',
+            relay ? JSON.stringify(payload.billing || { mode: 'auto' }) : '');
         }
+        if (!data || data.ok === false) {
+          throw new Error((data && (data.message || data.error)) || (billingOnly ? '保存计费设置失败，请稍后重试。' : '保存 API Key 失败，请稍后重试。'));
+        }
+        if (relay) await syncPhoneRelayMeta(phoneKeyInfo() || data);
       } else if (billingOnly) {
         data = await api('/api/deepseek-key/billing', { method: 'POST', body: JSON.stringify(payload), timeout: 20000 });
       } else {
@@ -1961,7 +1991,7 @@
         void loadBalance(true);
       }
       try { await loadBoot(); } catch { /* ignore */ }
-      if (!IS_PHONE_LOCAL) syncRelayPricingMobile(true);
+      syncRelayPricingMobile(true);
       if (onSaved) { try { onSaved(data); } catch (e) { console.error(e); } }
     } catch (e) {
       const sheet = $('#apiKeySheet');
@@ -4742,6 +4772,7 @@
         : `data:${img.media_type || 'image/png'};base64,${img.data}`);
       const full = imgs.map((img, idx) => img.full_url ? toolImageSrc(img.full_url) : inline[idx]);
       inline.forEach((src, idx) => {
+        const wrap = el('div', 'user-image');
         const i = el('img');
         i.src = src;
         i.loading = 'lazy';
@@ -4754,7 +4785,8 @@
           i.src = full[idx];
         };
         i.onclick = () => openImageViewer(full[idx], full, idx);
-        grid.appendChild(i);
+        wrap.append(i, el('span', 'img-num', String(idx + 1)));
+        grid.appendChild(wrap);
       });
       d.appendChild(grid);
     }
@@ -11331,6 +11363,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
         openImageViewer(img.preview, S.pendingImages.map(x => x.preview), i);
       };
       d.appendChild(im);
+      d.appendChild(el('span', 'attach-num', String(i + 1)));
       const b = el('button');
       b.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6m0-6L3 9"/></svg>';
       b.type = 'button';
@@ -14631,7 +14664,7 @@ details.sa-group[open] > summary { border-bottom: 1px solid var(--line); }
       const apiKeySheetModelSync = $('#apiKeySheetModel');
       if (apiKeySheetModelSync) apiKeySheetModelSync.addEventListener('change', () => {
         const mode = ($('#apiKeySheetBillingMode') && $('#apiKeySheetBillingMode').value) || 'auto';
-        if (!IS_PHONE_LOCAL && apiKeySheetState.kind === 'relay' && !apiKeySheetState.saving &&
+        if (apiKeySheetState.kind === 'relay' && !apiKeySheetState.saving &&
             mode === 'auto' && apiKeySheetModelSync.value.trim()) {
           void detectApiKeySheetPricing();
         }
